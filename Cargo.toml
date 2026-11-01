@@ -11,11 +11,34 @@ repository = "https://github.com/rookery-gg/rookery"
 authors = ["Rookery contributors"]
 
 [workspace.dependencies]
-rookery-id = { path = "crates/rookery-id" }
+rookery-api = { path = "crates/rookery-api" }
+rookery-auth = { path = "crates/rookery-auth" }
+rookery-core = { path = "crates/rookery-core" }
+rookery-gateway = { path = "crates/rookery-gateway" }
+rookery-id = { path = "crates/rookery-id", features = ["serde"] }
+rookery-proto = { path = "crates/rookery-proto" }
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["ws"] }
+async-trait = "0.1"
+base64 = "0.22"
+futures-util = "0.3"
+http-body-util = "0.1"
+getrandom = "0.2"
+# Nur fuer das Argon2-Salz; "getrandom" schaltet OsRng frei, das
+# argon2 selbst nicht aktiviert.
+password-hash = { version = "0.5", features = ["getrandom", "std"] }
+http = "1.1"
+prost = "0.13"
+sha2 = "0.10"
+subtle = "2.6"
+tokio-tungstenite = "0.24"
+tower = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [profile.release]
 lto = "thin"

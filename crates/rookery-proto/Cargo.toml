@@ -1,0 +1,12 @@
+[package]
+name = "rookery-proto"
+description = "Drahtdarstellung von Rookery, erzeugt aus proto/rookery/v1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+prost = { workspace = true }

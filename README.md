@@ -10,15 +10,31 @@ Infrastruktur und Dokumentation liegen in eigenen Repositories der
 
 ## Stand
 
-Phase 0 — Fundament. Was hier steht, ist Gerüst und ein fertiger Baustein:
+Phase 0 — Fundament. Das Abnahmekriterium ist erreicht: **ein Nutzer kann
+sich registrieren, anmelden und einen WebSocket aufbauen, der `READY`
+liefert.** Der Weg ist in
+`crates/rookery-gateway/tests/handshake.rs` als Test festgehalten.
 
 | Teil | Zustand |
 | --- | --- |
 | Cargo-Workspace, Toolchain, CI | steht |
-| `proto/` — Gateway-, Nachrichten- und Basisschema | steht, noch keine Codegenerierung |
-| `crates/rookery-id` — Snowflake-IDs | fertig, mit Tests |
-| `api`, `gateway`, `data-service` | noch nicht angelegt |
+| `proto/` — Gateway-, Nachrichten- und Basisschema | steht, Rust und TypeScript werden erzeugt |
+| `rookery-id` — Snowflake-IDs | fertig, mit Tests |
+| `rookery-proto` — erzeugte Drahttypen | fertig |
+| `rookery-core` — Konfiguration, Fehlerformat, Tracing | fertig |
+| `rookery-auth` — Registrierung, Anmeldung, Sitzungen | fertig, Speicher im Arbeitsspeicher |
+| `rookery-api` — `/api/v1/auth/*`, `/api/v1/users/@me` | steht, ohne Gilden und Nachrichten |
+| `rookery-gateway` — `HELLO`, `IDENTIFY`, `READY`, Herzschlag | steht, ohne Resume und Dispatch |
+| `rookery-server` — Binary für beides | steht |
+| Postgres, Scylla, Redis, NATS | noch nicht angebunden |
+| Passkeys, E-Mail-Bestätigung, Ratelimits | noch nicht gebaut |
 | Web-Client | noch nicht angelegt |
+
+Was **nicht** persistent ist: der ganze Zustand liegt im Arbeitsspeicher und
+ist beim Neustart weg. Deshalb laufen API und Gateway auch in einem Prozess —
+ein getrenntes Gateway könnte kein Token prüfen, das die API ausgegeben hat.
+Mit Postgres und Redis fällt dieser Grund weg; der Zuschnitt in zwei Kisten
+mit je eigenem Router ist schon darauf angelegt.
 
 ## Aufbau
 
@@ -32,10 +48,21 @@ rookery/
 │   ├── message.proto       Nachrichten, Anhänge, Reaktionen
 │   └── gateway.proto       Opcodes, Frames, Dispatch-Ereignisse
 ├── crates/
-│   └── rookery-id/         Snowflake-Generator
+│   ├── rookery-id/         Snowflake-Generator
+│   ├── rookery-proto/      aus proto/ erzeugte Typen, src/gen/ eingecheckt
+│   ├── rookery-core/       Konfiguration, Fehlerformat, Tracing
+│   ├── rookery-auth/       Passwörter, Token, Sitzungen, Speicher-Interfaces
+│   ├── rookery-api/        REST-Router
+│   ├── rookery-gateway/    WebSocket-Router und Protokollautomat
+│   └── rookery-server/     Binary, startet beide Router
 ├── clients/                (geplant) Web-Client und geteilter client-core
 └── deploy/                 lokaler Entwicklungsstack
 ```
+
+Der erzeugte Rust-Code unter `crates/rookery-proto/src/gen/` ist eingecheckt.
+Das kostet Platz im Diff, nimmt dem Build aber jede Abhängigkeit von `protoc`
+und von Netzzugang; dass die Fassung zum Schema passt, prüft die CI, indem sie
+neu erzeugt und auf Unterschiede sieht.
 
 Das Protobuf-Schema ist die Quelle der Wahrheit: Server und Clients erzeugen
 ihre Typen daraus, damit eine Protokolländerung beide Seiten in einem Commit
@@ -50,9 +77,22 @@ Docker für den Entwicklungsstack.
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
-buf lint
+buf lint && buf format --diff --exit-code
+buf generate          # schreibt crates/rookery-proto/src/gen und gen/ts
 docker compose -f deploy/docker-compose.dev.yml up -d
 ```
+
+Starten:
+
+```bash
+ROOKERY_NODE_ID=1 cargo run -p rookery-server
+```
+
+Die REST-API lauscht dann auf `:8080`, das Gateway auf `:8081`. Alle Schalter
+tragen das Präfix `ROOKERY_`; die Liste mit Standardwerten und Grenzen steht in
+`crates/rookery-core/src/config.rs`. Ohne `ROOKERY_NODE_ID` gilt 0, und der
+Server warnt davor: zwei Prozesse mit derselben Knoten-ID erzeugen in
+derselben Millisekunde dieselben IDs.
 
 Der Entwicklungsstack bringt ScyllaDB, PostgreSQL, Redis, NATS, MinIO,
 Meilisearch, LiveKit und coturn mit. Er ist nicht für den Produktivbetrieb

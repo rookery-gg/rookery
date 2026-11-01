@@ -6,4 +6,6 @@ dist/
 .env.*
 !.env.example
 .DS_Store
-gen/
+# Nur die TypeScript-Ausgabe von buf; der erzeugte Rust-Code unter
+# crates/rookery-proto/src/gen ist eingecheckt.
+/gen/

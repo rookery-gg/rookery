@@ -1,0 +1,24 @@
+[package]
+name = "rookery-api"
+description = "REST-API von Rookery unter /api/v1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+http = { workspace = true }
+rookery-auth = { workspace = true }
+rookery-core = { workspace = true, features = ["axum"] }
+rookery-id = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tower = { workspace = true }

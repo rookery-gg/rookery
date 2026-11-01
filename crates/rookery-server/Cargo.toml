@@ -1,0 +1,23 @@
+[package]
+name = "rookery-server"
+description = "Startet REST-API und Gateway in einem Prozess"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "rookery-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = { workspace = true }
+futures-util = { workspace = true }
+rookery-api = { workspace = true }
+rookery-auth = { workspace = true }
+rookery-core = { workspace = true }
+rookery-gateway = { workspace = true }
+tokio = { workspace = true, features = ["macros"] }
+tracing = { workspace = true }

@@ -1,0 +1,29 @@
+[package]
+name = "rookery-gateway"
+description = "WebSocket-Gateway von Rookery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+prost = { workspace = true }
+rookery-auth = { workspace = true }
+rookery-core = { workspace = true, features = ["axum"] }
+rookery-id = { workspace = true }
+rookery-proto = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+http-body-util = { workspace = true }
+rookery-api = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio-tungstenite = { workspace = true }
+tower = { workspace = true }

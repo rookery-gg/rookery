@@ -44,6 +44,13 @@ jobs:
         run: buf lint
       - name: Format
         run: buf format --diff --exit-code
+      - name: Erzeugter Rust-Code ist aktuell
+        # crates/rookery-proto/src/gen ist eingecheckt, damit cargo build
+        # ohne protoc und ohne Netz auskommt. Dieser Schritt stellt sicher,
+        # dass die eingecheckte Fassung zum Schema passt.
+        run: |
+          buf generate
+          git diff --exit-code -- crates/rookery-proto/src/gen
       - name: Breaking changes
         if: github.event_name == 'pull_request'
         run: buf breaking --against "https://github.com/${{ github.repository }}.git#branch=main"

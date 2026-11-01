@@ -1,0 +1,279 @@
+//! Registrierung, Anmeldung, Pruefung und Abmeldung.
+
+use std::time::Duration;
+
+use rookery_core::Error;
+use rookery_id::{Generator, Snowflake};
+
+use crate::clock::Clock;
+use crate::model::{self, Session, User};
+use crate::password::Passwords;
+use crate::store::{SessionStore, UserStore};
+use crate::token::{self, Token};
+
+/// Angaben einer Registrierung, noch unnormalisiert.
+#[derive(Debug, Clone)]
+pub struct Register {
+    /// Gewuenschter Nutzername.
+    pub username: String,
+    /// Anzeigename; leer heisst: der Nutzername wird angezeigt.
+    pub display_name: String,
+    /// E-Mail-Adresse.
+    pub email: String,
+    /// Passwort im Klartext. Wird nicht gespeichert und nicht protokolliert.
+    pub password: String,
+}
+
+/// Dieselbe Meldung fuer unbekannten Nutzer und falsches Passwort.
+const WRONG: &str = "Nutzername, E-Mail-Adresse oder Passwort falsch";
+
+/// Der Anmeldedienst.
+pub struct Auth<U, S, C> {
+    users: U,
+    sessions: S,
+    clock: C,
+    passwords: Passwords,
+    ids: Generator,
+    session_ttl: Duration,
+    /// Hash eines Passworts, das niemand kennt. Siehe [`Auth::login`].
+    decoy_hash: String,
+    /// Erst nach dieser Spanne ohne Benutzung wird eine Sitzung
+    /// fortgeschrieben.
+    touch_after: Duration,
+}
+
+impl<U, S, C> Auth<U, S, C>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    /// Baut den Dienst auf.
+    ///
+    /// `node_id` muss prozessweit eindeutig sein, sonst entstehen doppelte
+    /// Snowflakes. Der Aufruf berechnet einen Argon2-Hash, dauert also mit
+    /// den Betriebsparametern einen Moment.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`], wenn `node_id` ausserhalb der 10 Bit der
+    /// Snowflake liegt oder Argon2 scheitert.
+    pub fn new(
+        users: U,
+        sessions: S,
+        clock: C,
+        passwords: Passwords,
+        node_id: u16,
+        session_ttl: Duration,
+    ) -> Result<Self, Error> {
+        let ids = Generator::new(node_id).map_err(Error::internal)?;
+        // Ein Hash ueber ein Geheimnis, das diesen Aufruf nie verlaesst. Er
+        // dient allein dazu, dem Anmeldepfad fuer unbekannte Nutzer dieselbe
+        // Rechenzeit zu geben wie fuer bekannte.
+        let decoy = token::mint(ids.next_id()).0;
+        let decoy_hash = passwords.hash(decoy.expose())?;
+        Ok(Self {
+            users,
+            sessions,
+            clock,
+            passwords,
+            ids,
+            session_ttl,
+            decoy_hash,
+            touch_after: Duration::from_secs(3600),
+        })
+    }
+
+    /// Legt einen Nutzer an.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`], wenn eine Angabe die Regeln verletzt;
+    /// [`Error::Conflict`], wenn Nutzername oder E-Mail-Adresse belegt sind.
+    pub async fn register(&self, req: Register) -> Result<User, Error> {
+        let username = model::normalize_username(&req.username)?;
+        let display_name = model::normalize_display_name(&req.display_name, &username)?;
+        let email = model::normalize_email(&req.email)?;
+        Passwords::check(&req.password)?;
+
+        // Vorpruefung nur fuer eine brauchbare Fehlermeldung. Verbindlich ist
+        // die Eindeutigkeitspruefung im Speicher, die auch dann greift, wenn
+        // zwei Registrierungen gleichzeitig durchlaufen.
+        if self.users.by_username(&username).await?.is_some() {
+            return Err(Error::Conflict(format!(
+                "Nutzername {username} ist vergeben"
+            )));
+        }
+        if self.users.by_email(&email).await?.is_some() {
+            // Dass eine Adresse vergeben ist, verraet, wer hier ein Konto
+            // hat. Ein Formular, das das verschweigt, muesste die Auskunft
+            // per E-Mail nachschicken, statt sie anzuzeigen — das gehoert in
+            // denselben Schritt wie die Bestaetigungsmail.
+            return Err(Error::Conflict("E-Mail-Adresse ist vergeben".to_owned()));
+        }
+
+        let user = User {
+            id: self.ids.next_id(),
+            username,
+            display_name,
+            email,
+            password_hash: self.passwords.hash(&req.password)?,
+        };
+        self.users.insert(user.clone()).await?;
+        tracing::info!(user_id = %user.id, "Nutzer registriert");
+        Ok(user)
+    }
+
+    /// Meldet an und gibt ein frisches Token zurueck.
+    ///
+    /// `identifier` ist Nutzername oder E-Mail-Adresse; entschieden wird am
+    /// `@`. `client` ist die Selbstauskunft des Clients fuer die
+    /// Geraeteliste und wird nicht geprueft.
+    ///
+    /// Alle Fehlschlaege geben dieselbe Meldung und laufen durch dieselbe
+    /// Argon2-Berechnung. Sonst liesse sich an der Antwortzeit ablesen, ob
+    /// ein Konto existiert: der Pfad "Nutzer nicht gefunden" waere um die
+    /// Dauer eines Hashes kuerzer als der Pfad "Passwort falsch".
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Unauthenticated`] bei jedem Fehlschlag.
+    pub async fn login(
+        &self,
+        identifier: &str,
+        password: &str,
+        client: &str,
+    ) -> Result<(User, Token), Error> {
+        let found = self.lookup(identifier).await?;
+
+        let Some(user) = found else {
+            // Kein Konto: trotzdem rechnen, dann dieselbe Antwort.
+            let _ = self.passwords.verify(password, &self.decoy_hash);
+            return Err(Error::Unauthenticated(WRONG.to_owned()));
+        };
+
+        if !self.passwords.verify(password, &user.password_hash) {
+            tracing::info!(user_id = %user.id, "Anmeldung mit falschem Passwort");
+            return Err(Error::Unauthenticated(WRONG.to_owned()));
+        }
+
+        let now = self.clock.now_ms();
+        let id = self.ids.next_id();
+        let (raw, secret_hash) = token::mint(id);
+        let session = Session {
+            id,
+            user_id: user.id,
+            secret_hash,
+            last_seen_ms: now,
+            expires_at_ms: now.saturating_add(ms(self.session_ttl)),
+            client: client.chars().take(256).collect(),
+        };
+        self.sessions.insert(session).await?;
+        tracing::info!(user_id = %user.id, session_id = %id, "angemeldet");
+        Ok((user, raw))
+    }
+
+    /// Prueft ein Token und gibt Nutzer und Sitzung zurueck.
+    ///
+    /// Bei Erfolg wird das Ablaufdatum verlaengert — aber nicht bei jeder
+    /// Anfrage. Ein Schreibvorgang pro Anfrage waere bei 50 Anfragen je
+    /// Sekunde je Nutzer die haeufigste Schreiblast des ganzen Systems,
+    /// ohne dass jemand den Unterschied bemerkt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Unauthenticated`], wenn das Token unbrauchbar, die Sitzung
+    /// unbekannt, abgelaufen oder das Geheimnis falsch ist.
+    pub async fn authenticate(&self, raw_token: &str) -> Result<(User, Session), Error> {
+        let (session_id, secret) = token::parse(raw_token)?;
+        let unauthenticated = || Error::Unauthenticated("Sitzung ungueltig".to_owned());
+
+        let Some(session) = self.sessions.by_id(session_id).await? else {
+            return Err(unauthenticated());
+        };
+
+        let now = self.clock.now_ms();
+        if session.is_expired(now) {
+            self.sessions.delete(session_id).await?;
+            return Err(unauthenticated());
+        }
+        if !token::verify(&secret, &session.secret_hash) {
+            // Richtige Sitzungs-ID, falsches Geheimnis. Entweder ein alter
+            // Token nach einer Neuanmeldung oder ein Rateversuch.
+            tracing::warn!(session_id = %session_id, "Token-Geheimnis passt nicht");
+            return Err(unauthenticated());
+        }
+
+        let Some(user) = self.users.by_id(session.user_id).await? else {
+            // Sitzung ohne Nutzer: der Speicher ist inkonsistent.
+            tracing::error!(
+                session_id = %session_id,
+                user_id = %session.user_id,
+                "Sitzung verweist auf einen Nutzer, den es nicht gibt",
+            );
+            self.sessions.delete(session_id).await?;
+            return Err(unauthenticated());
+        };
+
+        if now.saturating_sub(session.last_seen_ms) >= ms(self.touch_after) {
+            self.sessions
+                .touch(session_id, now, now.saturating_add(ms(self.session_ttl)))
+                .await?;
+        }
+        Ok((user, session))
+    }
+
+    /// Meldet eine einzelne Sitzung ab.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn logout(&self, session_id: Snowflake) -> Result<(), Error> {
+        self.sessions.delete(session_id).await
+    }
+
+    /// Meldet alle Sitzungen eines Nutzers ab und gibt deren Zahl zurueck.
+    ///
+    /// Das ist der Pfad hinter "von allen Geraeten abmelden" und gehoert an
+    /// jede Passwortaenderung.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn logout_all(&self, user_id: Snowflake) -> Result<u64, Error> {
+        let n = self.sessions.delete_for_user(user_id).await?;
+        tracing::info!(user_id = %user_id, sitzungen = n, "alle Sitzungen beendet");
+        Ok(n)
+    }
+
+    /// Der Snowflake-Generator dieses Dienstes.
+    #[must_use]
+    pub const fn ids(&self) -> &Generator {
+        &self.ids
+    }
+
+    /// Sucht den Nutzer zu einer Anmeldeangabe.
+    ///
+    /// Eine Angabe, die schon die Formregeln verletzt, ergibt `None` statt
+    /// eines Fehlers: `Error::InvalidArgument` wuerde dem Aufrufer sagen,
+    /// dass es diesen Nutzernamen so gar nicht geben kann.
+    async fn lookup(&self, identifier: &str) -> Result<Option<User>, Error> {
+        let identifier = identifier.trim();
+        if identifier.contains('@') {
+            match model::normalize_email(identifier) {
+                Ok(email) => self.users.by_email(&email).await,
+                Err(_) => Ok(None),
+            }
+        } else {
+            match model::normalize_username(identifier) {
+                Ok(name) => self.users.by_username(&name).await,
+                Err(_) => Ok(None),
+            }
+        }
+    }
+}
+
+/// [`Duration`] in Millisekunden, gesaettigt.
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
