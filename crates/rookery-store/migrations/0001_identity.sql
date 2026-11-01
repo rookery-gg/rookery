@@ -8,7 +8,12 @@
 -- der Datenbank: ein Dienst muss die ID einer Nachricht kennen, bevor er sie
 -- schreibt, weil sie in dasselbe NATS-Ereignis gehoert.
 
-CREATE EXTENSION IF NOT EXISTS citext;
+-- Ausdruecklich in public, nicht in das erste Schema des Suchpfads.
+-- Erweiterungen sind datenbankweit, ihr Typ aber schemagebunden: ohne
+-- WITH SCHEMA landet citext dort, wo der erste Lauf zufaellig arbeitete,
+-- und jeder spaetere Lauf in einem anderen Schema sieht nur noch
+-- "existiert schon" und findet den Typ nicht.
+CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public;
 
 CREATE TABLE users (
     id              bigint PRIMARY KEY,

@@ -36,6 +36,13 @@ impl Db {
         let schema = format!("test_{name}");
 
         let admin = PgPool::connect(&url).await.expect("Verbindung");
+        // Erweiterungen sind datenbankweit und gehoeren zur Einrichtung,
+        // nicht zum Test. Hier angelegt, damit nicht zehn parallele Tests
+        // gleichzeitig dasselbe CREATE EXTENSION versuchen.
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public")
+            .execute(&admin)
+            .await
+            .expect("citext");
         sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .execute(&admin)
             .await
@@ -45,9 +52,7 @@ impl Db {
             .await
             .expect("Schema anlegen");
 
-        // citext legt die Migration im aktuellen Schema an; der Suchpfad
-        // nimmt public mit, damit die Erweiterung gefunden wird, falls sie
-        // dort schon steht.
+        // public muss im Suchpfad bleiben: dort steht citext.
         let pfad = format!("SET search_path TO {schema}, public");
         let pool = PgPoolOptions::new()
             .max_connections(4)
