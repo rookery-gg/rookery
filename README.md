@@ -22,19 +22,24 @@ liefert.** Der Weg ist in
 | `rookery-id` — Snowflake-IDs | fertig, mit Tests |
 | `rookery-proto` — erzeugte Drahttypen | fertig |
 | `rookery-core` — Konfiguration, Fehlerformat, Tracing | fertig |
-| `rookery-auth` — Registrierung, Anmeldung, Sitzungen | fertig, Speicher im Arbeitsspeicher |
+| `rookery-auth` — Registrierung, Anmeldung, Sitzungen | fertig |
 | `rookery-api` — `/api/v1/auth/*`, `/api/v1/users/@me` | steht, ohne Gilden und Nachrichten |
 | `rookery-gateway` — `HELLO`, `IDENTIFY`, `READY`, Herzschlag | steht, ohne Resume und Dispatch |
+| `rookery-store` — Nutzer und Sitzungen in PostgreSQL | fertig, Tests gegen echtes Postgres |
 | `rookery-server` — Binary für beides | steht |
-| Postgres, Scylla, Redis, NATS | noch nicht angebunden |
+| Scylla, Redis, NATS | noch nicht angebunden |
 | Passkeys, E-Mail-Bestätigung, Ratelimits | noch nicht gebaut |
 | Web-Client | noch nicht angelegt |
 
-Was **nicht** persistent ist: der ganze Zustand liegt im Arbeitsspeicher und
-ist beim Neustart weg. Deshalb laufen API und Gateway auch in einem Prozess —
-ein getrenntes Gateway könnte kein Token prüfen, das die API ausgegeben hat.
-Mit Postgres und Redis fällt dieser Grund weg; der Zuschnitt in zwei Kisten
-mit je eigenem Router ist schon darauf angelegt.
+Mit `ROOKERY_DATABASE_URL` liegen Nutzer und Sitzungen in PostgreSQL, und
+damit sind API und Gateway unabhängig: zwei Prozesse, auch auf zwei
+Maschinen, sehen denselben Zustand. Dass sie noch zusammen starten, ist ab
+hier nur Bequemlichkeit. Ohne die Variable läuft alles im Arbeitsspeicher —
+zum Ausprobieren brauchbar, beim Neustart weg.
+
+Redis ist absichtlich noch nicht angebunden. Es hat im Plan drei Aufgaben —
+Resume-Puffer des Gateways, Ratelimits als Token-Bucket, Rechte-Cache —, und
+alle drei sind eigene Funktionen und nicht Speicher für diesen Schritt.
 
 ## Aufbau
 
@@ -52,6 +57,7 @@ rookery/
 │   ├── rookery-proto/      aus proto/ erzeugte Typen, src/gen/ eingecheckt
 │   ├── rookery-core/       Konfiguration, Fehlerformat, Tracing
 │   ├── rookery-auth/       Passwörter, Token, Sitzungen, Speicher-Interfaces
+│   ├── rookery-store/      PostgreSQL dahinter, mit Migrationen
 │   ├── rookery-api/        REST-Router
 │   ├── rookery-gateway/    WebSocket-Router und Protokollautomat
 │   └── rookery-server/     Binary, startet beide Router
@@ -82,10 +88,27 @@ buf generate          # schreibt crates/rookery-proto/src/gen und gen/ts
 docker compose -f deploy/docker-compose.dev.yml up -d
 ```
 
-Starten:
+Starten, ohne Datenbank:
 
 ```bash
 ROOKERY_NODE_ID=1 cargo run -p rookery-server
+```
+
+Starten mit PostgreSQL — die Migrationen laufen beim Start selbst:
+
+```bash
+docker compose -f deploy/docker-compose.dev.yml up -d postgres
+ROOKERY_NODE_ID=1 \
+ROOKERY_DATABASE_URL=postgres://rookery:rookery@localhost:5432/rookery \
+  cargo run -p rookery-server
+```
+
+Die Tests von `rookery-store` brauchen eine Datenbank und lassen sich ohne
+eine aus. Mit einer laufen sie wirklich, jeder in seinem eigenen Schema:
+
+```bash
+ROOKERY_TEST_DATABASE_URL=postgres://rookery:rookery@localhost:5432/rookery \
+  cargo test -p rookery-store
 ```
 
 Die REST-API lauscht dann auf `:8080`, das Gateway auf `:8081`. Alle Schalter

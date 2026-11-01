@@ -68,6 +68,27 @@ impl SecretHash {
         })
     }
 
+    /// Die 32 rohen Bytes, fuer eine `bytea`-Spalte.
+    #[must_use]
+    pub const fn to_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
+    /// Liest die rohen Bytes zurueck.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`], wenn es nicht genau 32 sind — dann ist die Zeile
+    /// beschaedigt, und das ist kein Anmeldefehler, sondern ein Defekt.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, Error> {
+        <[u8; 32]>::try_from(raw).map(Self).map_err(|_| {
+            Error::internal(format!(
+                "SecretHash: 32 Bytes erwartet, {} erhalten",
+                raw.len()
+            ))
+        })
+    }
+
     /// Liest die Hexadezimalfassung zurueck.
     ///
     /// # Fehler

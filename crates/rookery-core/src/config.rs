@@ -43,6 +43,19 @@ pub struct Config {
     pub log_filter: String,
     /// Eine Zeile JSON je Protokolleintrag statt der lesbaren Fassung.
     pub log_json: bool,
+    /// Verbindung zu PostgreSQL, zum Beispiel
+    /// `postgres://rookery:rookery@localhost:5432/rookery`.
+    ///
+    /// Fehlt der Wert, laeuft der Dienst mit dem Speicher im
+    /// Arbeitsspeicher: brauchbar zum Ausprobieren, beim Neustart ist alles
+    /// weg, und mehr als ein Prozess geht nicht.
+    pub database_url: Option<String>,
+    /// Obergrenze des Verbindungspools je Prozess.
+    ///
+    /// Die Zahl zaehlt pro Instanz, nicht pro Cluster: PostgreSQL vertraegt
+    /// einige hundert Verbindungen, und zehn Instanzen mit je 50 sind schon
+    /// darueber. Ab da gehoert ein Pooler wie PgBouncer davor.
+    pub database_max_connections: u32,
 }
 
 impl Default for Config {
@@ -58,6 +71,8 @@ impl Default for Config {
             session_ttl: Duration::from_secs(30 * 24 * 60 * 60),
             log_filter: "info".to_owned(),
             log_json: false,
+            database_url: None,
+            database_max_connections: 10,
         }
     }
 }
@@ -153,6 +168,12 @@ impl Config {
             ),
             log_filter: env.get("LOG").cloned().unwrap_or(fallback.log_filter),
             log_json: parse_bool(&env, "LOG_JSON", fallback.log_json)?,
+            database_url: env.get("DATABASE_URL").cloned(),
+            database_max_connections: parse(
+                &env,
+                "DATABASE_MAX_CONNECTIONS",
+                fallback.database_max_connections,
+            )?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -187,6 +208,13 @@ impl Config {
                 ),
             });
         }
+        if self.database_max_connections == 0 || self.database_max_connections > 1000 {
+            return Err(ConfigError::OutOfRange {
+                key: "DATABASE_MAX_CONNECTIONS".to_owned(),
+                value: self.database_max_connections.to_string(),
+                allowed: "1..=1000".to_owned(),
+            });
+        }
         if self.session_ttl < Duration::from_secs(86_400) {
             return Err(ConfigError::OutOfRange {
                 key: "SESSION_TTL_DAYS".to_owned(),
@@ -195,6 +223,12 @@ impl Config {
             });
         }
         Ok(())
+    }
+
+    /// Ob der Dienst dauerhaft speichert.
+    #[must_use]
+    pub const fn is_persistent(&self) -> bool {
+        self.database_url.is_some()
     }
 
     /// Ob die Knoten-ID noch der Standardwert ist.

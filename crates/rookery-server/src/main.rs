@@ -1,13 +1,14 @@
 //! Startet REST-API und Gateway.
 //!
-//! Beides in einem Prozess, und das ist in dieser Stufe keine Bequemlichkeit,
-//! sondern notwendig: der Speicher liegt im Arbeitsspeicher, also muessen
-//! beide Haelften denselben benutzen. Ein Gateway in einem eigenen Prozess
-//! koennte kein Token pruefen, das die API ausgegeben hat.
+//! Mit `ROOKERY_DATABASE_URL` liegt der Zustand in PostgreSQL, und dann sind
+//! die beiden Haelften unabhaengig: zwei Prozesse, auch auf zwei Maschinen,
+//! sehen dieselben Nutzer und Sitzungen. Dass sie hier noch zusammen
+//! starten, ist ab diesem Punkt nur noch Bequemlichkeit — fuer die Trennung
+//! muss diese Datei aufgeteilt werden, nicht mehr.
 //!
-//! Mit Postgres und Redis faellt dieser Grund weg, und dann trennen sich die
-//! beiden — der Zuschnitt in zwei Kisten mit je eigenem Router ist schon so,
-//! dass dafuer nur diese Datei aufgeteilt werden muss.
+//! Ohne `ROOKERY_DATABASE_URL` laeuft alles im Arbeitsspeicher. Das ist zum
+//! Ausprobieren gedacht: beim Neustart ist der Zustand weg, und ein zweiter
+//! Prozess hat seinen eigenen.
 
 #![forbid(unsafe_code)]
 
@@ -18,9 +19,11 @@ use std::sync::Arc;
 use futures_util::future::FutureExt as _;
 
 use rookery_auth::password::Passwords;
-use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
+use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, UserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_core::{telemetry, Config};
+use rookery_store::PgStore;
+use sqlx::postgres::PgPoolOptions;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -51,9 +54,41 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
+    // Der Speicher entscheidet sich hier und nur hier. Alles dahinter kennt
+    // nur die Interfaces aus rookery-auth.
+    if let Some(url) = cfg.database_url.clone() {
+        let pool = PgPoolOptions::new()
+            .max_connections(cfg.database_max_connections)
+            .connect(&url)
+            .await?;
+        rookery_store::migrate(&pool).await?;
+        let store = PgStore::new(pool);
+        tracing::info!("Zustand liegt in PostgreSQL");
+        serve(cfg, store.users(), store.sessions()).await
+    } else {
+        tracing::warn!(
+            "ROOKERY_DATABASE_URL ist nicht gesetzt. Der Zustand liegt im \
+             Arbeitsspeicher und ist beim Neustart weg; ein zweiter Prozess \
+             hat seinen eigenen."
+        );
+        serve(
+            cfg,
+            Arc::new(MemoryUserStore::new()),
+            Arc::new(MemorySessionStore::new()),
+        )
+        .await
+    }
+}
+
+/// Baut die Router um einen Speicher und bedient sie, bis ein Signal kommt.
+async fn serve<U, S>(cfg: Config, users: U, sessions: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    U: UserStore,
+    S: SessionStore,
+{
     let auth = Arc::new(Auth::new(
-        Arc::new(MemoryUserStore::new()),
-        Arc::new(MemorySessionStore::new()),
+        users,
+        sessions,
         SystemClock,
         Passwords::new(),
         cfg.node_id,
@@ -74,6 +109,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         api = %api_listener.local_addr()?,
         gateway = %gw_listener.local_addr()?,
         node_id = cfg.node_id,
+        dauerhaft = cfg.is_persistent(),
         "Rookery laeuft",
     );
 

@@ -19,5 +19,7 @@ rookery-api = { workspace = true }
 rookery-auth = { workspace = true }
 rookery-core = { workspace = true }
 rookery-gateway = { workspace = true }
+rookery-store = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true, features = ["macros"] }
 tracing = { workspace = true }

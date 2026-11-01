@@ -132,6 +132,37 @@ fn wahrheitswerte_in_den_ueblichen_schreibweisen() {
 }
 
 #[test]
+fn datenbank_ist_freiwillig() {
+    assert_eq!(cfg(&[]).unwrap().database_url, None);
+    assert!(!cfg(&[]).unwrap().is_persistent());
+
+    let c = cfg(&[("ROOKERY_DATABASE_URL", "postgres://a:b@host:5432/rookery")]).unwrap();
+    assert_eq!(
+        c.database_url.as_deref(),
+        Some("postgres://a:b@host:5432/rookery")
+    );
+    assert!(c.is_persistent());
+    assert_eq!(c.database_max_connections, 10);
+}
+
+#[test]
+fn pool_grenze_hat_grenzen() {
+    assert_eq!(
+        cfg(&[("ROOKERY_DATABASE_MAX_CONNECTIONS", "50")])
+            .unwrap()
+            .database_max_connections,
+        50,
+    );
+    for bad in ["0", "1001"] {
+        let err = cfg(&[("ROOKERY_DATABASE_MAX_CONNECTIONS", bad)]).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::OutOfRange { .. }),
+            "{bad}: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn standard_knoten_id_ist_erkennbar() {
     assert!(cfg(&[]).unwrap().node_id_is_default());
     assert!(!cfg(&[("ROOKERY_NODE_ID", "1")])

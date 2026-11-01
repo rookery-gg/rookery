@@ -17,6 +17,7 @@ rookery-core = { path = "crates/rookery-core" }
 rookery-gateway = { path = "crates/rookery-gateway" }
 rookery-id = { path = "crates/rookery-id", features = ["serde"] }
 rookery-proto = { path = "crates/rookery-proto" }
+rookery-store = { path = "crates/rookery-store" }
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["ws"] }
 async-trait = "0.1"
@@ -30,6 +31,7 @@ password-hash = { version = "0.5", features = ["getrandom", "std"] }
 http = "1.1"
 prost = "0.13"
 sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros"] }
 subtle = "2.6"
 tokio-tungstenite = "0.24"
 tower = "0.5"

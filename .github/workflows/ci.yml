@@ -17,6 +17,26 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
+    services:
+      # Die Tests von rookery-store laufen gegen ein echtes PostgreSQL. Ohne
+      # das pruefen sie nichts — ROOKERY_REQUIRE_DB sorgt dafuer, dass eine
+      # fehlende Verbindungszeichenfolge hier auffaellt und nicht in einem
+      # gruenen Lauf verschwindet.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rookery
+          POSTGRES_PASSWORD: rookery
+          POSTGRES_DB: rookery_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rookery"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ROOKERY_TEST_DATABASE_URL: postgres://rookery:rookery@localhost:5432/rookery_test
+      ROOKERY_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
