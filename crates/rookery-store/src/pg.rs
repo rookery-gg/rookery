@@ -156,12 +156,12 @@ impl UserStore for PgUserStore {
     }
 
     async fn by_username(&self, username: &str) -> Result<Option<User>, Error> {
-        self.eine(sqlx::query(&format!("{SELECT_USER} username = $1")).bind(username))
+        self.eine(sqlx::query(&format!("{SELECT_USER} username = $1::citext")).bind(username))
             .await
     }
 
     async fn by_email(&self, email: &str) -> Result<Option<User>, Error> {
-        self.eine(sqlx::query(&format!("{SELECT_USER} email = $1")).bind(email))
+        self.eine(sqlx::query(&format!("{SELECT_USER} email = $1::citext")).bind(email))
             .await
     }
 }
@@ -173,6 +173,13 @@ impl UserStore for PgUserStore {
 /// anmelden koennen. Dass die Bedingung im gemeinsamen Teil steht, ist
 /// Absicht — sie an drei Stellen zu wiederholen heisst, sie irgendwann an
 /// einer zu vergessen.
+// Das ::citext an den Vergleichen ist keine Zierde. citext darf implizit
+// zu text werden, text aber nicht zu citext; sqlx bindet &str als text.
+// Also loest Postgres "citext = $1" als text = text auf — buchstabengetreu,
+// obwohl die Spalte citext ist. Der Unique-Index merkt davon nichts, der
+// vergleicht citext mit citext: eintragen schlaegt dann richtig fehl,
+// nur finden nicht mehr. Diese Schieflage hat ein Test gegen echtes
+// Postgres gefunden, kein Gedanke am Schreibtisch.
 const SELECT_USER: &str = "SELECT id, username, display_name, email, password_hash
      FROM users WHERE deleted_at IS NULL AND";
 
