@@ -37,12 +37,23 @@ impl Db {
 
         let admin = PgPool::connect(&url).await.expect("Verbindung");
         // Erweiterungen sind datenbankweit und gehoeren zur Einrichtung,
-        // nicht zum Test. Hier angelegt, damit nicht zehn parallele Tests
-        // gleichzeitig dasselbe CREATE EXTENSION versuchen.
-        sqlx::query("CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public")
+        // nicht zum Test.
+        //
+        // IF NOT EXISTS ist dabei kein Schutz vor Nebenlaeufigkeit: pruefen
+        // und anlegen sind zwei Schritte, und zwischen ihnen kann ein
+        // anderer Test fertig werden. Dann kommt 23505 auf
+        // pg_extension_name_index — und das heisst genau das, was wir
+        // wollten. Im Betrieb stellt sich die Frage nicht: dort laeuft
+        // CREATE EXTENSION in der Migration, und die haelt eine Advisory
+        // Lock.
+        match sqlx::query("CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA public")
             .execute(&admin)
             .await
-            .expect("citext");
+        {
+            Ok(_) => {}
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("23505") => {}
+            Err(e) => panic!("citext: {e}"),
+        }
         sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .execute(&admin)
             .await
