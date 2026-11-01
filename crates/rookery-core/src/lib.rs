@@ -13,6 +13,7 @@ pub mod error;
 #[cfg(feature = "axum")]
 pub mod response;
 pub mod telemetry;
+pub mod text;
 
 pub use config::{Config, ConfigError};
 pub use error::{Error, Problem, Result};

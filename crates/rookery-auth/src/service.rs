@@ -1,5 +1,6 @@
 //! Registrierung, Anmeldung, Pruefung und Abmeldung.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rookery_core::Error;
@@ -33,7 +34,7 @@ pub struct Auth<U, S, C> {
     sessions: S,
     clock: C,
     passwords: Passwords,
-    ids: Generator,
+    ids: Arc<Generator>,
     session_ttl: Duration,
     /// Hash eines Passworts, das niemand kennt. Siehe [`Auth::login`].
     decoy_hash: String,
@@ -66,7 +67,7 @@ where
         node_id: u16,
         session_ttl: Duration,
     ) -> Result<Self, Error> {
-        let ids = Generator::new(node_id).map_err(Error::internal)?;
+        let ids = Arc::new(Generator::new(node_id).map_err(Error::internal)?);
         // Ein Hash ueber ein Geheimnis, das diesen Aufruf nie verlaesst. Er
         // dient allein dazu, dem Anmeldepfad fuer unbekannte Nutzer dieselbe
         // Rechenzeit zu geben wie fuer bekannte.
@@ -248,8 +249,20 @@ where
 
     /// Der Snowflake-Generator dieses Dienstes.
     #[must_use]
-    pub const fn ids(&self) -> &Generator {
+    pub fn ids(&self) -> &Generator {
         &self.ids
+    }
+
+    /// Derselbe Generator, zum Teilen mit anderen Diensten im Prozess.
+    ///
+    /// Es darf im Prozess nur **einen** Generator je Knoten-ID geben. Jeder
+    /// haelt seinen eigenen Sequenzzaehler, und zwei Zaehler, die bei 0
+    /// beginnen, erzeugen in derselben Millisekunde dieselben IDs — genau
+    /// der Fehler, vor dem die Warnung zu `ROOKERY_NODE_ID` steht, nur
+    /// innerhalb eines Prozesses und ohne zweite Maschine.
+    #[must_use]
+    pub fn ids_shared(&self) -> Arc<Generator> {
+        Arc::clone(&self.ids)
     }
 
     /// Sucht den Nutzer zu einer Anmeldeangabe.

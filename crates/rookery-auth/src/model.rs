@@ -141,36 +141,13 @@ pub fn normalize_display_name(raw: &str, username: &str) -> Result<String, Error
             format!("hoechstens {DISPLAY_NAME_MAX} Zeichen"),
         ));
     }
-    if name.chars().any(is_unsichtbar) {
+    if rookery_core::text::has_invisible(name) {
         return Err(Error::invalid(
             "display_name",
             "keine Steuer- oder Richtungszeichen",
         ));
     }
     Ok(name.to_owned())
-}
-
-/// Zeichen, die einen Namen anders aussehen lassen, als er ist.
-///
-/// `char::is_control` deckt nur die Unicode-Kategorie Cc ab, also die alten
-/// ASCII-Steuerzeichen. Die gefaehrlicheren Zeichen stehen in Cf: U+202E
-/// dreht die Leserichtung um, sodass eine Zeichenkette als etwas voellig
-/// anderes erscheint, als sie ist, und die Nullbreitenzeichen erlauben zwei
-/// Namen, die identisch aussehen und verschieden sind. In einer
-/// Mitgliederliste ist beides eine Einladung zur Verwechslung.
-///
-/// Wie ernst das gemeint ist, zeigt der Compiler selbst: ein echtes U+202E
-/// in diesem Kommentar laesst `rustc` die Uebersetzung mit
-/// `text_direction_codepoint_in_literal` abbrechen.
-fn is_unsichtbar(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-            '\u{200b}'..='\u{200f}'   // Nullbreite und Richtungsmarken
-            | '\u{202a}'..='\u{202e}' // Einbettung und Ueberschreibung
-            | '\u{2060}'..='\u{2064}' // Verbinder ohne Breite
-            | '\u{2066}'..='\u{2069}' // isolierte Richtungswechsel
-            | '\u{feff}'               // Byte-Order-Mark
-        )
 }
 
 /// Prueft und normalisiert eine E-Mail-Adresse.
