@@ -76,7 +76,16 @@ nach der Epoche.
 
 ## Lizenz
 
-AGPL-3.0-or-later — vorläufig gesetzt, noch nicht entschieden. Für eine
-Plattform, die andere selbst hosten sollen, ist die AGPL die übliche Wahl;
-wer später eine gehostete Variante anbieten will, sollte vor dem ersten
-externen Beitrag umstellen, denn danach wird es aufwendig.
+[AGPL-3.0-or-later](LICENSE). Für eine Plattform, die andere selbst hosten
+sollen, ist das die übliche Wahl: wer eine veränderte Rookery-Instanz betreibt,
+muss den veränderten Quelltext den Nutzern dieser Instanz zugänglich machen —
+genau das unterscheidet die AGPL von der GPL.
+
+Die Lizenz überträgt Urheberrechte, keine Markenrechte. Name und Logo sind
+nicht Teil der Gewährung: ein Fork darf den Code verwenden und verändern, aber
+nicht als Rookery auftreten. Die Markendateien und ihre Regeln liegen in
+[rookery-gg/.github](https://github.com/rookery-gg/.github/tree/main/brand).
+
+Wer später eine gehostete Variante ohne diese Quelltextpflicht anbieten will,
+muss vor dem ersten externen Beitrag umstellen — danach müsste jede beitragende
+Person einzeln zustimmen.
