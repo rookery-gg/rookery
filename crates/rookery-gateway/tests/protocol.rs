@@ -66,7 +66,8 @@ fn hello_traegt_intervall_und_knoten() {
 fn ready_nennt_die_sitzung_als_string() {
     let session = Snowflake::from_parts(1_767_225_600_000, 3, 1).unwrap();
     let user = Snowflake::from_parts(1_767_225_600_000, 3, 2).unwrap();
-    let f = protocol::ready(session, user, 120);
+    let gilde = Snowflake::from_parts(1_767_225_600_000, 3, 3).unwrap();
+    let f = protocol::ready(session, user, &[gilde], 120);
 
     let Some(v1::frame::Payload::Ready(r)) = f.payload else {
         panic!("keine Nutzlast");
@@ -76,7 +77,43 @@ fn ready_nennt_die_sitzung_als_string() {
     assert_eq!(r.session_id, session.to_string());
     assert_eq!(r.user_id, user.raw());
     assert_eq!(r.resume_window_s, 120);
-    assert!(r.guild_ids.is_empty());
+    // Die Gilden sind rohe fixed64, nicht Dezimalstrings: das ist Protobuf
+    // und nicht JSON.
+    assert_eq!(r.guild_ids, vec![gilde.raw()]);
+    assert_eq!(f.seq, protocol::READY_SEQ);
+}
+
+#[test]
+fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
+    let message = rookery_chat::Message {
+        id: Snowflake::from_parts(1_767_225_600_000, 3, 7).unwrap(),
+        channel_id: Snowflake::from_parts(1_767_225_600_000, 3, 8).unwrap(),
+        guild_id: Snowflake::from_parts(1_767_225_600_000, 3, 9).unwrap(),
+        author_id: Snowflake::from_parts(1_767_225_600_000, 3, 10).unwrap(),
+        content: "hallo".to_owned(),
+        nonce: "abc".to_owned(),
+    };
+    let f = protocol::dispatch(7, &rookery_chat::Event::MessageCreate(message.clone()));
+
+    assert_eq!(f.op(), v1::Opcode::Dispatch);
+    assert_eq!(f.seq, 7);
+    let Some(v1::frame::Payload::Dispatch(d)) = f.payload else {
+        panic!("keine Nutzlast");
+    };
+    let Some(v1::dispatch::Event::MessageCreate(m)) = d.event else {
+        panic!("kein MESSAGE_CREATE");
+    };
+    assert_eq!(m.id, message.id.raw());
+    assert_eq!(m.channel_id, message.channel_id.raw());
+    assert_eq!(m.guild_id, message.guild_id.raw());
+    assert_eq!(m.author_id, message.author_id.raw());
+    assert_eq!(m.content, "hallo");
+    assert_eq!(m.nonce, "abc");
+    assert_eq!(m.kind(), v1::MessageKind::Default);
+    // Was der Dienst noch nicht fuellt, bleibt leer und wird nicht geraten.
+    assert_eq!(m.edited_at_ms, 0);
+    assert!(m.attachments.is_empty());
+    assert!(m.reactions.is_empty());
 }
 
 #[test]

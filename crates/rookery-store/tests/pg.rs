@@ -17,8 +17,13 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{SessionStore as _, UserStore as _};
 use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
+use rookery_chat::model::Page;
+use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
+use rookery_chat::{Channel, ChannelKind, Chat, Guild, LocalEvents, Message};
 use rookery_id::{Generator, Snowflake};
-use rookery_store::{PgSessionStore, PgStore, PgUserStore};
+use rookery_store::{
+    PgChannelStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
+};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 const START: u64 = 1_767_225_600_000;
@@ -95,6 +100,42 @@ impl Db {
 
     fn sessions(&self) -> PgSessionStore {
         self.store.sessions()
+    }
+
+    fn guilds(&self) -> PgGuildStore {
+        self.store.guilds()
+    }
+
+    fn channels(&self) -> PgChannelStore {
+        self.store.channels()
+    }
+
+    fn messages(&self) -> PgMessageStore {
+        self.store.messages()
+    }
+
+    /// Ein Chat-Dienst auf diesem Schema.
+    fn chat(&self) -> Chat {
+        Chat::new(
+            Arc::new(self.store.guilds()),
+            Arc::new(self.store.channels()),
+            Arc::new(self.store.messages()),
+            Arc::new(ids()),
+            LocalEvents::new(),
+        )
+    }
+
+    /// Legt einen Nutzer an und gibt dessen ID zurueck.
+    ///
+    /// Gilden, Kanaele und Nachrichten verweisen auf `users`; ohne eine
+    /// Zeile dort scheitert jeder Fremdschluessel.
+    async fn nutzer_anlegen(&self, g: &Generator, name: &str) -> Snowflake {
+        let id = g.next_id();
+        self.users()
+            .insert(nutzer(id, name, &format!("{name}@example.com")))
+            .await
+            .unwrap();
+        id
     }
 
     async fn aufraeumen(self) {
@@ -488,6 +529,585 @@ async fn der_ganze_anmeldeweg_gegen_postgres() {
     assert!(auth.authenticate(t2.expose()).await.is_ok());
     assert_eq!(auth.logout_all(angelegt.id).await.unwrap(), 1);
     assert!(auth.authenticate(t2.expose()).await.is_err());
+
+    db.aufraeumen().await;
+}
+
+// ── Gilden, Kanaele, Nachrichten ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn gilde_und_mitgliedschaft_ueberleben_die_datenbank() {
+    let db = db!("gilde");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let zweiter = db.nutzer_anlegen(&g, "dohle").await;
+
+    let guilds = db.guilds();
+    let gilde = Guild {
+        id: g.next_id(),
+        name: "Die Kraehen".to_owned(),
+        owner_id: besitzer,
+    };
+    guilds.insert(gilde.clone()).await.unwrap();
+    assert_eq!(guilds.by_id(gilde.id).await.unwrap(), Some(gilde.clone()));
+    assert!(guilds.by_id(g.next_id()).await.unwrap().is_none());
+
+    // Dieselbe ID zweimal ist ein Konflikt, kein Serverfehler.
+    let err = guilds.insert(gilde.clone()).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 409, "{err}");
+
+    // Beitreten ist idempotent, und der zweite Versuch darf den
+    // Beitrittszeitpunkt nicht ueberschreiben.
+    let erst = guilds.add_member(gilde.id, besitzer).await.unwrap();
+    let nochmal = guilds.add_member(gilde.id, besitzer).await.unwrap();
+    assert_eq!(erst, nochmal);
+    assert!(erst.joined_at_ms > 0, "DEFAULT now() muss greifen");
+    assert_eq!(erst.guild_id, gilde.id);
+    assert_eq!(erst.user_id, besitzer);
+
+    assert_eq!(
+        guilds.member(gilde.id, besitzer).await.unwrap(),
+        Some(erst.clone())
+    );
+    assert!(guilds.member(gilde.id, zweiter).await.unwrap().is_none());
+
+    assert_eq!(guilds.for_user(besitzer).await.unwrap(), vec![gilde.id]);
+    assert!(guilds.for_user(zweiter).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn die_gildenliste_eines_nutzers_ist_nach_id_sortiert() {
+    // Das ist die Liste fuer READY, und eine stabile Ordnung erspart dem
+    // Client, sie selbst zu sortieren.
+    let db = db!("gildenliste");
+    let g = ids();
+    let nutzer_id = db.nutzer_anlegen(&g, "kraehe").await;
+    let guilds = db.guilds();
+
+    let mut erwartet = Vec::new();
+    for i in 0..3 {
+        let gilde = Guild {
+            id: g.next_id(),
+            name: format!("Gilde {i}"),
+            owner_id: nutzer_id,
+        };
+        guilds.insert(gilde.clone()).await.unwrap();
+        guilds.add_member(gilde.id, nutzer_id).await.unwrap();
+        erwartet.push(gilde.id);
+    }
+    erwartet.sort_unstable();
+    assert_eq!(guilds.for_user(nutzer_id).await.unwrap(), erwartet);
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn kanaele_kommen_in_der_ordnung_des_index() {
+    let db = db!("kanaele");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+        })
+        .await
+        .unwrap();
+
+    let channels = db.channels();
+    let spaet = Channel {
+        id: g.next_id(),
+        guild_id: gilde_id,
+        kind: ChannelKind::Text,
+        name: "zuletzt".to_owned(),
+        position: 5,
+    };
+    let frueh = Channel {
+        id: g.next_id(),
+        guild_id: gilde_id,
+        kind: ChannelKind::Text,
+        name: "zuerst".to_owned(),
+        position: 0,
+    };
+    let gleich = Channel {
+        id: g.next_id(),
+        guild_id: gilde_id,
+        kind: ChannelKind::Text,
+        name: "auch zuerst".to_owned(),
+        position: 0,
+    };
+    for c in [&spaet, &frueh, &gleich] {
+        channels.insert(c.clone()).await.unwrap();
+    }
+
+    assert_eq!(channels.by_id(frueh.id).await.unwrap(), Some(frueh.clone()));
+    assert_eq!(
+        channels
+            .for_guild(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        vec![frueh.id, gleich.id, spaet.id],
+    );
+
+    // Eine Gilde ohne Kanaele ist eine leere Liste, kein Fehler.
+    assert!(db
+        .channels()
+        .for_guild(g.next_id())
+        .await
+        .unwrap()
+        .is_empty());
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn die_kanalart_uebersteht_die_smallint_spalte() {
+    // 0, 2 und 4 sind die Zahlen aus dem Datenmodell und gleichzeitig die
+    // Drahtkodierung. Eine Verschiebung waere nicht zu merken, ausser hier.
+    let db = db!("kanalart");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+        })
+        .await
+        .unwrap();
+
+    for kind in [ChannelKind::Text, ChannelKind::Voice, ChannelKind::Category] {
+        let kanal = Channel {
+            id: g.next_id(),
+            guild_id: gilde_id,
+            kind,
+            name: kind.as_name().to_owned(),
+            position: 0,
+        };
+        db.channels().insert(kanal.clone()).await.unwrap();
+        assert_eq!(
+            db.channels().by_id(kanal.id).await.unwrap().unwrap().kind,
+            kind,
+        );
+    }
+
+    // Und eine Zahl, die es nicht gibt, ist ein interner Fehler und kein
+    // stiller Standardwert.
+    let kaputt = g.next_id();
+    sqlx::query(
+        "INSERT INTO channels (id, guild_id, kind, name) VALUES ($1, $2, 99, 'aus der Zukunft')",
+    )
+    .bind(rookery_store::to_db(kaputt))
+    .bind(rookery_store::to_db(gilde_id))
+    .execute(db.store.pool())
+    .await
+    .unwrap();
+    let err = db.channels().by_id(kaputt).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 500, "{err}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
+    let db = db!("nachricht");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: gilde_id,
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            position: 0,
+        })
+        .await
+        .unwrap();
+
+    let messages = db.messages();
+    let m = Message {
+        id: g.next_id(),
+        channel_id: kanal_id,
+        guild_id: gilde_id,
+        author_id: autor,
+        // Mehr als ASCII, damit auffaellt, wenn irgendwo nach Bytes
+        // geschnitten wird.
+        content: "Hallo \u{1f426}\u{200d}\u{2b1b} — Grüße aus Köln".to_owned(),
+        nonce: "n-1".to_owned(),
+    };
+    assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
+    assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
+    assert_eq!(
+        messages.page(kanal_id, Page::newest(10)).await.unwrap(),
+        vec![m.clone()],
+    );
+
+    // Ohne Kennung bleibt die Spalte NULL und das Feld leer.
+    let ohne = Message {
+        id: g.next_id(),
+        nonce: String::new(),
+        ..m.clone()
+    };
+    assert_eq!(messages.insert(ohne.clone()).await.unwrap(), ohne);
+    let (nulls,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM messages WHERE nonce IS NULL AND id = $1")
+            .bind(rookery_store::to_db(ohne.id))
+            .fetch_one(db.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(nulls, 1, "leer im Modell heisst NULL in der Spalte");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
+    let db = db!("kennung");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let zweiter = db.nutzer_anlegen(&g, "dohle").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: gilde_id,
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            position: 0,
+        })
+        .await
+        .unwrap();
+
+    let messages = db.messages();
+    let vorlage = Message {
+        id: g.next_id(),
+        channel_id: kanal_id,
+        guild_id: gilde_id,
+        author_id: autor,
+        content: "hallo".to_owned(),
+        nonce: "n-1".to_owned(),
+    };
+    let erst = messages.insert(vorlage.clone()).await.unwrap();
+
+    // Zweiter Versuch mit neuer ID, gleicher Kennung: die vorhandene
+    // Nachricht kommt zurueck, nicht die neue ID.
+    let nochmal = messages
+        .insert(Message {
+            id: g.next_id(),
+            content: "hallo (nochmal geschickt)".to_owned(),
+            ..vorlage.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(nochmal, erst, "die vorhandene Nachricht gewinnt");
+
+    // Dieselbe Kennung von einem anderen Autor ist eine andere Nachricht.
+    let fremd = messages
+        .insert(Message {
+            id: g.next_id(),
+            author_id: zweiter,
+            ..vorlage.clone()
+        })
+        .await
+        .unwrap();
+    assert_ne!(fremd.id, erst.id);
+
+    // Und der Teilindex ist die verbindliche Pruefung: direkt an den Speicher
+    // vorbei geschrieben, schlaegt er zu.
+    let err = sqlx::query(
+        "INSERT INTO messages (id, channel_id, guild_id, author_id, content, nonce)
+         VALUES ($1, $2, $3, $4, 'am Speicher vorbei', 'n-1')",
+    )
+    .bind(rookery_store::to_db(g.next_id()))
+    .bind(rookery_store::to_db(kanal_id))
+    .bind(rookery_store::to_db(gilde_id))
+    .bind(rookery_store::to_db(autor))
+    .execute(db.store.pool())
+    .await
+    .unwrap_err();
+    let sqlx::Error::Database(ref dbe) = err else {
+        panic!("kein Datenbankfehler: {err}");
+    };
+    assert_eq!(dbe.code().as_deref(), Some("23505"), "{err}");
+    // Der Name steht als Konstante im Speicher; er ist die Unterscheidung
+    // zwischen "war schon da" und einem echten Konflikt.
+    assert_eq!(dbe.constraint(), Some("messages_nonce_idx"));
+
+    // Ohne Kennung greift der Teilindex nicht: NULL darf beliebig oft
+    // vorkommen.
+    for _ in 0..3 {
+        messages
+            .insert(Message {
+                id: g.next_id(),
+                nonce: String::new(),
+                ..vorlage.clone()
+            })
+            .await
+            .unwrap();
+    }
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
+    let db = db!("blaettern");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    let anderer_kanal = g.next_id();
+    for id in [kanal_id, anderer_kanal] {
+        db.channels()
+            .insert(Channel {
+                id,
+                guild_id: gilde_id,
+                kind: ChannelKind::Text,
+                name: "allgemein".to_owned(),
+                position: 0,
+            })
+            .await
+            .unwrap();
+    }
+
+    let messages = db.messages();
+    let mut alle = Vec::new();
+    for i in 0..10 {
+        let m = Message {
+            id: g.next_id(),
+            channel_id: kanal_id,
+            guild_id: gilde_id,
+            author_id: autor,
+            content: format!("Nr. {i}"),
+            nonce: String::new(),
+        };
+        messages.insert(m.clone()).await.unwrap();
+        alle.push(m);
+    }
+    // Eine Nachricht im Nachbarkanal, die in keiner Seite auftauchen darf.
+    messages
+        .insert(Message {
+            id: g.next_id(),
+            channel_id: anderer_kanal,
+            guild_id: gilde_id,
+            author_id: autor,
+            content: "nicht hier".to_owned(),
+            nonce: String::new(),
+        })
+        .await
+        .unwrap();
+
+    let ids_von = |seite: Vec<Message>| seite.into_iter().map(|m| m.id).collect::<Vec<_>>();
+
+    // Die neuesten, ohne Angaben.
+    assert_eq!(
+        ids_von(messages.page(kanal_id, Page::newest(3)).await.unwrap()),
+        vec![alle[9].id, alle[8].id, alle[7].id],
+    );
+
+    // Weiter nach hinten.
+    assert_eq!(
+        ids_von(
+            messages
+                .page(
+                    kanal_id,
+                    Page {
+                        before: Some(alle[7].id),
+                        after: None,
+                        limit: 3,
+                    },
+                )
+                .await
+                .unwrap()
+        ),
+        vec![alle[6].id, alle[5].id, alle[4].id],
+    );
+
+    // Nachholen nach einem Abbruch: die aeltesten hinter einer ID, aber in
+    // derselben Ordnung ausgeliefert.
+    assert_eq!(
+        ids_von(
+            messages
+                .page(
+                    kanal_id,
+                    Page {
+                        before: None,
+                        after: Some(alle[1].id),
+                        limit: 3,
+                    },
+                )
+                .await
+                .unwrap()
+        ),
+        vec![alle[4].id, alle[3].id, alle[2].id],
+    );
+
+    // Hinter der neuesten ist nichts mehr — das ist der haeufigste Fall des
+    // Nachholpfads und darf keine Zeile liefern.
+    assert!(messages
+        .page(
+            kanal_id,
+            Page {
+                before: None,
+                after: Some(alle[9].id),
+                limit: 3,
+            },
+        )
+        .await
+        .unwrap()
+        .is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
+    let db = db!("kaskade");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: gilde_id,
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            position: 0,
+        })
+        .await
+        .unwrap();
+    db.guilds().add_member(gilde_id, autor).await.unwrap();
+    let m = db
+        .messages()
+        .insert(Message {
+            id: g.next_id(),
+            channel_id: kanal_id,
+            guild_id: gilde_id,
+            author_id: autor,
+            content: "hallo".to_owned(),
+            nonce: String::new(),
+        })
+        .await
+        .unwrap();
+
+    sqlx::query("DELETE FROM guilds WHERE id = $1")
+        .bind(rookery_store::to_db(gilde_id))
+        .execute(db.store.pool())
+        .await
+        .expect("ON DELETE CASCADE muss die Kinder mitnehmen");
+
+    assert!(db.channels().by_id(kanal_id).await.unwrap().is_none());
+    assert!(db.messages().by_id(m.id).await.unwrap().is_none());
+    assert!(db.guilds().member(gilde_id, autor).await.unwrap().is_none());
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
+    // Das Abnahmekriterium dieser Stufe, soweit es die Datenbank betrifft:
+    // zwei Nutzer, eine Gilde, ein Kanal, eine Nachricht hinein und wieder
+    // heraus — durch denselben Dienst, der im Betrieb laeuft, nur mit
+    // PostgreSQL dahinter statt dem Arbeitsspeicher.
+    let db = db!("ganzer_weg");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+
+    let chat = db.chat();
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+
+    // Wer nicht Mitglied ist, sieht den Kanal nicht einmal.
+    assert_eq!(
+        chat.send_message(kanal.id, b, "hallo", "")
+            .await
+            .unwrap_err()
+            .status()
+            .as_u16(),
+        404,
+    );
+
+    chat.join_guild(gilde.id, b).await.unwrap();
+    assert_eq!(chat.guilds_of(b).await.unwrap(), vec![gilde.id]);
+
+    let von_a = chat
+        .send_message(kanal.id, a, "hallo?", "a-1")
+        .await
+        .unwrap();
+    let von_b = chat
+        .send_message(kanal.id, b, "ja, da!", "b-1")
+        .await
+        .unwrap();
+
+    // Beide sehen beide Nachrichten, neueste zuerst.
+    for leser in [a, b] {
+        let seite = chat
+            .messages(kanal.id, leser, Page::newest(50))
+            .await
+            .unwrap();
+        assert_eq!(
+            seite.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![von_b.id, von_a.id],
+        );
+        assert_eq!(seite[1].content, "hallo?");
+        assert_eq!(seite[1].author_id, a);
+        assert_eq!(seite[0].content, "ja, da!");
+        assert_eq!(seite[0].author_id, b);
+        assert_eq!(seite[0].guild_id, gilde.id);
+    }
+
+    // Und die Kanalliste steht fuer beide.
+    for leser in [a, b] {
+        assert_eq!(
+            chat.channels(gilde.id, leser).await.unwrap(),
+            vec![kanal.clone()]
+        );
+    }
 
     db.aufraeumen().await;
 }

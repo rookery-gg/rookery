@@ -13,6 +13,7 @@ authors = ["Rookery contributors"]
 [workspace.dependencies]
 rookery-api = { path = "crates/rookery-api" }
 rookery-auth = { path = "crates/rookery-auth" }
+rookery-chat = { path = "crates/rookery-chat" }
 rookery-core = { path = "crates/rookery-core" }
 rookery-gateway = { path = "crates/rookery-gateway" }
 rookery-id = { path = "crates/rookery-id", features = ["serde"] }

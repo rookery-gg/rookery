@@ -1,12 +1,18 @@
 //! Eine Verbindung von der Annahme bis zum Schliessen.
 
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
+use rookery_chat::{Audience, Envelope, Event};
 use rookery_core::{ApiError, Error};
+use rookery_id::Snowflake;
 use rookery_proto::v1;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::protocol::{self, close_code, Closing, Params};
 use crate::state::GatewayState;
@@ -74,10 +80,17 @@ where
     let beat_ms = u32::try_from(state.heartbeat_interval.as_millis()).unwrap_or(u32::MAX);
     send(socket, &protocol::hello(beat_ms, &state.node)).await?;
 
+    // Abonniert wird **vor** dem IDENTIFY, nicht danach. Zwischen dem Lesen
+    // der Gildenliste und dem ersten Lesen aus der Verteilung darf keine
+    // Luecke liegen: eine Nachricht, die genau dort entsteht, wuerde sonst
+    // weder in READY stehen noch je zugestellt werden, und der Client haette
+    // keinen Anlass, sie nachzuladen.
+    let mut events = state.events.subscribe();
+
     // Bis zum IDENTIFY gilt eine eigene, kuerzere Frist. Ein Socket, der
     // sich nie identifiziert, kostet trotzdem einen Dateideskriptor, und das
     // ist der billigste Weg, einen Gateway-Knoten zu fuellen.
-    let user_id = match recv(socket, state.heartbeat_interval).await? {
+    let mut sitzung = match recv(socket, state.heartbeat_interval).await? {
         Incoming::Frame(frame) => identify(socket, state, &frame).await?,
         Incoming::Pong => {
             return Err(Closing::new(
@@ -88,49 +101,136 @@ where
         Incoming::Closed => return Ok(Closing::new(1000, "Client hat geschlossen")),
     };
 
-    // Nach READY: Herzschlaege. Drei verpasste Fristen beendet der Client
-    // selbst, der Server wartet darum nur knapp darueber.
-    let deadline = state.heartbeat_interval.mul_f32(3.5);
+    // Nach READY: Herzschlaege in der einen Richtung, DISPATCH in der
+    // anderen. Drei verpasste Fristen beendet der Client selbst, der Server
+    // wartet darum nur knapp darueber.
+    let abstand = state.heartbeat_interval.mul_f32(3.5);
+    let mut frist = Instant::now() + abstand;
+
     loop {
-        match recv(socket, deadline).await? {
-            Incoming::Closed => {
-                tracing::debug!(%user_id, "Client hat geschlossen");
-                return Ok(Closing::new(1000, "Client hat geschlossen"));
+        // Die Frist ist absolut und wird aus dem Zeitpunkt des letzten
+        // Lebenszeichens berechnet. Jedes Ereignis in der anderen Richtung
+        // verwirft die laufende Leseoperation und baut sie neu auf — mit
+        // einer relativen Frist waere sie damit jedes Mal zurueckgestellt,
+        // und ein Client, der viel empfaengt und nie schlaegt, haette eine
+        // unbegrenzte Verbindung.
+        let rest = frist.saturating_duration_since(Instant::now());
+
+        tokio::select! {
+            eingang = recv(socket, rest) => {
+                frist = Instant::now() + abstand;
+                match eingang? {
+                    Incoming::Closed => {
+                        tracing::debug!(user_id = %sitzung.user_id, "Client hat geschlossen");
+                        return Ok(Closing::new(1000, "Client hat geschlossen"));
+                    }
+                    Incoming::Pong => {}
+                    Incoming::Frame(frame) => client_frame(socket, &frame).await?,
+                }
             }
-            Incoming::Pong => {}
-            Incoming::Frame(frame) => match frame.op() {
-                v1::Opcode::Heartbeat => {
-                    send(socket, &protocol::bare(v1::Opcode::HeartbeatAck)).await?;
+            ereignis = events.recv() => match ereignis {
+                Ok(envelope) => {
+                    if let Some(frame) = sitzung.annehmen(&envelope) {
+                        send(socket, &frame).await?;
+                    }
                 }
-                v1::Opcode::Identify => {
+                Err(RecvError::Lagged(verpasst)) => {
+                    // Der Client hat zu langsam gelesen. Nachspielen koennte
+                    // nur der Resume-Puffer, und der liegt in Redis und ist
+                    // noch nicht gebaut. Ein ehrliches INVALID_SESSION ist
+                    // besser als eine Verbindung, die stillschweigend
+                    // Nachrichten unterschlaegt: danach identifiziert der
+                    // Client neu und laedt per REST nach.
+                    tracing::warn!(
+                        user_id = %sitzung.user_id,
+                        verpasst,
+                        "Verbindung hat Ereignisse verpasst",
+                    );
+                    send(socket, &protocol::invalid_session(false)).await?;
                     return Err(Closing::new(
-                        close_code::ALREADY_AUTHENTICATED,
-                        "schon identifiziert",
-                    ))
-                }
-                // Alles Weitere braucht Dinge, die es noch nicht gibt:
-                // PRESENCE_UPDATE und SUBSCRIBE brauchen NATS,
-                // VOICE_STATE_UPDATE das Rechtesystem und LiveKit.
-                op @ (v1::Opcode::PresenceUpdate
-                | v1::Opcode::VoiceStateUpdate
-                | v1::Opcode::Subscribe
-                | v1::Opcode::RequestMembers
-                | v1::Opcode::Resume) => {
-                    tracing::debug!(?op, "Opcode noch nicht gebaut");
-                    return Err(Closing::new(
-                        close_code::UNKNOWN_OPCODE,
-                        format!("{} ist noch nicht gebaut", op.as_str_name()),
+                        close_code::SESSION_LAGGED,
+                        format!("{verpasst} Ereignisse verpasst, bitte neu identifizieren"),
                     ));
                 }
-                // Richtung Server→Client; vom Client ist das ein Fehler.
-                op => {
-                    return Err(Closing::new(
-                        close_code::UNKNOWN_OPCODE,
-                        format!("{} kommt nicht vom Client", op.as_str_name()),
-                    ))
+                Err(RecvError::Closed) => {
+                    // Der Sender steckt im geteilten Zustand des Gateways und
+                    // lebt laenger als jede Verbindung. Dass er weg ist,
+                    // heisst: der Prozess faehrt herunter.
+                    tracing::debug!("Ereignisverteilung geschlossen");
+                    return Ok(Closing::new(1001, "Server fährt herunter"));
                 }
             },
         }
+    }
+}
+
+/// Ein Rahmen vom Client, nach dem `IDENTIFY`.
+async fn client_frame(socket: &mut WebSocket, frame: &v1::Frame) -> Result<(), Closing> {
+    match frame.op() {
+        v1::Opcode::Heartbeat => send(socket, &protocol::bare(v1::Opcode::HeartbeatAck)).await,
+        v1::Opcode::Identify => Err(Closing::new(
+            close_code::ALREADY_AUTHENTICATED,
+            "schon identifiziert",
+        )),
+        // Alles Weitere braucht Dinge, die es noch nicht gibt: SUBSCRIBE und
+        // PRESENCE_UPDATE brauchen NATS und ein Presence-Register,
+        // VOICE_STATE_UPDATE das Rechtesystem und LiveKit, RESUME den
+        // Ringpuffer in Redis.
+        op @ (v1::Opcode::PresenceUpdate
+        | v1::Opcode::VoiceStateUpdate
+        | v1::Opcode::Subscribe
+        | v1::Opcode::RequestMembers
+        | v1::Opcode::Resume) => {
+            tracing::debug!(?op, "Opcode noch nicht gebaut");
+            Err(Closing::new(
+                close_code::UNKNOWN_OPCODE,
+                format!("{} ist noch nicht gebaut", op.as_str_name()),
+            ))
+        }
+        // Richtung Server→Client; vom Client ist das ein Fehler.
+        op => Err(Closing::new(
+            close_code::UNKNOWN_OPCODE,
+            format!("{} kommt nicht vom Client", op.as_str_name()),
+        )),
+    }
+}
+
+/// Was eine identifizierte Verbindung ueber sich weiss.
+struct Sitzung {
+    user_id: Snowflake,
+    /// Die Gilden dieses Nutzers. Der Filter, der entscheidet, welche
+    /// Ereignisse diese Verbindung betreffen.
+    ///
+    /// Mit NATS traegt diese Entscheidung das Abonnement: ein Knoten
+    /// abonniert `guild.<id>.*` einmal und verteilt lokal. Bis dahin sieht
+    /// jede Verbindung jedes Ereignis des Prozesses und wirft weg, was sie
+    /// nicht angeht — bei einem Knoten und wenigen Sockets ist das
+    /// vertretbar, bei 50.000 nicht.
+    guilds: HashSet<Snowflake>,
+    /// Die Sequenznummer des letzten gesendeten `DISPATCH`.
+    seq: u64,
+}
+
+impl Sitzung {
+    /// Prueft, ob ein Ereignis diese Verbindung betrifft, und baut den
+    /// Rahmen dafuer.
+    fn annehmen(&mut self, envelope: &Envelope) -> Option<v1::Frame> {
+        let betrifft = match envelope.audience {
+            Audience::User(id) => id == self.user_id,
+            Audience::Guild(id) => self.guilds.contains(&id),
+        };
+        if !betrifft {
+            return None;
+        }
+        // Eine neue Gilde erweitert den Filter. Sonst waere die
+        // Gildenliste auf dem Stand des IDENTIFY, und wer waehrend einer
+        // offenen Verbindung beitritt, saehe dort nichts bis zum naechsten
+        // Verbinden.
+        if let Event::GuildCreate(ref guild) = envelope.event {
+            self.guilds.insert(guild.id);
+        }
+        self.seq += 1;
+        Some(protocol::dispatch(self.seq, &envelope.event))
     }
 }
 
@@ -139,7 +239,7 @@ async fn identify<U, S, C>(
     socket: &mut WebSocket,
     state: &GatewayState<U, S, C>,
     frame: &v1::Frame,
-) -> Result<rookery_id::Snowflake, Closing>
+) -> Result<Sitzung, Closing>
 where
     U: UserStore,
     S: SessionStore,
@@ -186,19 +286,35 @@ where
             }
         })?;
 
+    // Die Gildenliste gehoert in READY: der Client soll nach einem Rahmen
+    // wissen, was er anzeigen kann, ohne eine REST-Runde zu drehen.
+    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
+        tracing::error!(fehler = %e, "Gildenliste fuer READY nicht lesbar");
+        Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+    })?;
+
     // Die Gateway-Sitzung ist nicht die Anmeldesitzung: sie gilt nur fuer
     // diesen Socket und ist der Griff, an dem ein Resume ansetzt.
     let gateway_session = state.auth.ids().next_id();
     let window = u32::try_from(state.resume_window.as_secs()).unwrap_or(u32::MAX);
-    send(socket, &protocol::ready(gateway_session, user.id, window)).await?;
+    send(
+        socket,
+        &protocol::ready(gateway_session, user.id, &guilds, window),
+    )
+    .await?;
 
     tracing::info!(
         user_id = %user.id,
         session = %gateway_session,
+        gilden = guilds.len(),
         client = %ident.client_name,
         "Gateway-Sitzung bereit",
     );
-    Ok(user.id)
+    Ok(Sitzung {
+        user_id: user.id,
+        guilds: guilds.into_iter().collect(),
+        seq: protocol::READY_SEQ,
+    })
 }
 
 /// Was von einem Socket kommen kann.
@@ -213,7 +329,7 @@ enum Incoming {
 }
 
 /// Liest den naechsten brauchbaren Rahmen, mit Frist.
-async fn recv(socket: &mut WebSocket, within: std::time::Duration) -> Result<Incoming, Closing> {
+async fn recv(socket: &mut WebSocket, within: Duration) -> Result<Incoming, Closing> {
     loop {
         let next = tokio::time::timeout(within, socket.recv())
             .await

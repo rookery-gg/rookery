@@ -9,6 +9,7 @@ use rookery_id::Snowflake;
 use sqlx::postgres::PgPool;
 use sqlx::Row as _;
 
+use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore};
 use crate::id::{from_db, to_db};
 
 /// SQLSTATE fuer die Verletzung einer Eindeutigkeitsbedingung.
@@ -36,7 +37,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     Ok(())
 }
 
-/// Beide Speicher um denselben Verbindungspool.
+/// Alle Speicher um denselben Verbindungspool.
 #[derive(Debug, Clone)]
 pub struct PgStore {
     pool: PgPool,
@@ -63,6 +64,24 @@ impl PgStore {
         PgSessionStore {
             pool: self.pool.clone(),
         }
+    }
+
+    /// Der Gildenspeicher.
+    #[must_use]
+    pub fn guilds(&self) -> PgGuildStore {
+        PgGuildStore::new(self.pool.clone())
+    }
+
+    /// Der Kanalspeicher.
+    #[must_use]
+    pub fn channels(&self) -> PgChannelStore {
+        PgChannelStore::new(self.pool.clone())
+    }
+
+    /// Der Nachrichtenspeicher.
+    #[must_use]
+    pub fn messages(&self) -> PgMessageStore {
+        PgMessageStore::new(self.pool.clone())
     }
 
     /// Der Pool, zum Beispiel fuer [`migrate`].
@@ -92,7 +111,7 @@ impl PgUserStore {
 /// Konflikt — und sie ist die **verbindliche** Pruefung. Die Vorpruefung im
 /// Anmeldedienst gibt nur die bessere Meldung; zwischen ihr und dem Insert
 /// liegt ein Zeitfenster, in dem eine zweite Registrierung durchlaufen kann.
-fn db_error(e: sqlx::Error, konflikt: &str) -> Error {
+pub(crate) fn db_error(e: sqlx::Error, konflikt: &str) -> Error {
     if let sqlx::Error::Database(ref db) = e {
         if db.code().as_deref() == Some(UNIQUE_VIOLATION) {
             return Error::Conflict(konflikt.to_owned());

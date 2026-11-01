@@ -1,0 +1,379 @@
+//! Gilden, Kanaele und Nachrichten in PostgreSQL.
+
+use async_trait::async_trait;
+use rookery_chat::model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
+use rookery_chat::store::{ChannelStore, GuildStore, MessageStore};
+use rookery_core::Error;
+use rookery_id::Snowflake;
+use sqlx::postgres::{PgPool, PgRow};
+use sqlx::Row as _;
+
+use crate::id::{from_db, to_db};
+use crate::pg::db_error;
+
+/// Name des Teilindexes, der die Wiederholbarkeit des Schreibpfads traegt.
+/// Steht in `migrations/0002_guilds.sql`.
+const NONCE_INDEX: &str = "messages_nonce_idx";
+
+/// Gilden und Mitgliedschaften in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgGuildStore {
+    pool: PgPool,
+}
+
+impl PgGuildStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+/// Liest eine Gilde aus einer Zeile.
+fn guild_from_row(row: &PgRow) -> Result<Guild, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("guilds-Zeile: {e}"));
+    Ok(Guild {
+        id: from_db(row.try_get("id").map_err(lesefehler)?),
+        name: row.try_get("name").map_err(lesefehler)?,
+        owner_id: from_db(row.try_get("owner_id").map_err(lesefehler)?),
+    })
+}
+
+/// Liest eine Mitgliedschaft aus einer Zeile.
+fn member_from_row(row: &PgRow) -> Result<GuildMember, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("guild_members-Zeile: {e}"));
+    let joined: i64 = row.try_get("joined_ms").map_err(lesefehler)?;
+    Ok(GuildMember {
+        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        user_id: from_db(row.try_get("user_id").map_err(lesefehler)?),
+        joined_at_ms: joined.try_into().unwrap_or(0),
+    })
+}
+
+/// Der gemeinsame Teil aller Mitgliedschaftsabfragen.
+///
+/// `joined_at` kommt als Millisekunden heraus, damit das Modell keine
+/// Zeitbibliothek braucht — dieselbe Umrechnung wie bei den Sitzungen.
+const SELECT_MEMBER: &str = "SELECT guild_id, user_id,
+            (EXTRACT(EPOCH FROM joined_at) * 1000)::bigint AS joined_ms
+     FROM guild_members";
+
+#[async_trait]
+impl GuildStore for PgGuildStore {
+    async fn insert(&self, guild: Guild) -> Result<(), Error> {
+        sqlx::query("INSERT INTO guilds (id, name, owner_id) VALUES ($1, $2, $3)")
+            .bind(to_db(guild.id))
+            .bind(&guild.name)
+            .bind(to_db(guild.owner_id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| db_error(e, "Gilde existiert schon"))?;
+        Ok(())
+    }
+
+    async fn by_id(&self, id: Snowflake) -> Result<Option<Guild>, Error> {
+        let row = sqlx::query("SELECT id, name, owner_id FROM guilds WHERE id = $1")
+            .bind(to_db(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(guild_from_row).transpose()
+    }
+
+    async fn add_member(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<GuildMember, Error> {
+        // ON CONFLICT DO NOTHING statt eines vorherigen SELECT: zwei
+        // gleichzeitige Beitritte desselben Nutzers wuerden sich sonst
+        // zwischen Pruefen und Schreiben ueberholen, und der zweite bekaeme
+        // 23505 statt einer Mitgliedschaft.
+        //
+        // DO NOTHING gibt dann aber keine Zeile zurueck — darum liest der
+        // zweite Schritt sie, und zwar immer: eine eigene
+        // Fallunterscheidung dafuer waere ein Pfad, der im Normalbetrieb
+        // nie laeuft und darum nie geprueft wird.
+        sqlx::query(
+            "INSERT INTO guild_members (guild_id, user_id) VALUES ($1, $2)
+             ON CONFLICT (guild_id, user_id) DO NOTHING",
+        )
+        .bind(to_db(guild_id))
+        .bind(to_db(user_id))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_error(e, "Mitgliedschaft existiert schon"))?;
+
+        self.member(guild_id, user_id).await?.ok_or_else(|| {
+            Error::internal("Mitgliedschaft nach dem Schreiben nicht gefunden".to_owned())
+        })
+    }
+
+    async fn member(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Option<GuildMember>, Error> {
+        let row = sqlx::query(&format!(
+            "{SELECT_MEMBER} WHERE guild_id = $1 AND user_id = $2"
+        ))
+        .bind(to_db(guild_id))
+        .bind(to_db(user_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(member_from_row).transpose()
+    }
+
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let rows =
+            sqlx::query("SELECT guild_id FROM guild_members WHERE user_id = $1 ORDER BY guild_id")
+                .bind(to_db(user_id))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        rows.iter()
+            .map(|row| {
+                row.try_get("guild_id")
+                    .map(from_db)
+                    .map_err(|e| Error::internal(format!("guild_members-Zeile: {e}")))
+            })
+            .collect()
+    }
+}
+
+/// Kanaele in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgChannelStore {
+    pool: PgPool,
+}
+
+impl PgChannelStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+/// Liest einen Kanal aus einer Zeile.
+fn channel_from_row(row: &PgRow) -> Result<Channel, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("channels-Zeile: {e}"));
+    let kind: i16 = row.try_get("kind").map_err(lesefehler)?;
+    Ok(Channel {
+        id: from_db(row.try_get("id").map_err(lesefehler)?),
+        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        kind: ChannelKind::from_db(kind)?,
+        name: row.try_get("name").map_err(lesefehler)?,
+        position: row.try_get("position").map_err(lesefehler)?,
+    })
+}
+
+/// Der gemeinsame Anfang aller Kanalabfragen.
+const SELECT_CHANNEL: &str = "SELECT id, guild_id, kind, name, position FROM channels";
+
+#[async_trait]
+impl ChannelStore for PgChannelStore {
+    async fn insert(&self, channel: Channel) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO channels (id, guild_id, kind, name, position)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(to_db(channel.id))
+        .bind(to_db(channel.guild_id))
+        .bind(channel.kind.as_db())
+        .bind(&channel.name)
+        .bind(channel.position)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_error(e, "Kanal existiert schon"))?;
+        Ok(())
+    }
+
+    async fn by_id(&self, id: Snowflake) -> Result<Option<Channel>, Error> {
+        let row = sqlx::query(&format!("{SELECT_CHANNEL} WHERE id = $1"))
+            .bind(to_db(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(channel_from_row).transpose()
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        // Dieselbe Ordnung wie der Index channels_guild_position_idx; die ID
+        // entscheidet bei Gleichstand, damit die Liste stabil bleibt.
+        let rows = sqlx::query(&format!(
+            "{SELECT_CHANNEL} WHERE guild_id = $1 ORDER BY position, id"
+        ))
+        .bind(to_db(guild_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        rows.iter().map(channel_from_row).collect()
+    }
+}
+
+/// Nachrichten in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgMessageStore {
+    pool: PgPool,
+}
+
+impl PgMessageStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Die Nachricht zu einer Client-Kennung, falls es sie gibt.
+    async fn by_nonce(
+        &self,
+        channel_id: Snowflake,
+        author_id: Snowflake,
+        nonce: &str,
+    ) -> Result<Option<Message>, Error> {
+        let row = sqlx::query(&format!(
+            "{SELECT_MESSAGE} WHERE channel_id = $1 AND author_id = $2 AND nonce = $3"
+        ))
+        .bind(to_db(channel_id))
+        .bind(to_db(author_id))
+        .bind(nonce)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(message_from_row).transpose()
+    }
+}
+
+/// Liest eine Nachricht aus einer Zeile.
+fn message_from_row(row: &PgRow) -> Result<Message, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("messages-Zeile: {e}"));
+    let nonce: Option<String> = row.try_get("nonce").map_err(lesefehler)?;
+    Ok(Message {
+        id: from_db(row.try_get("id").map_err(lesefehler)?),
+        channel_id: from_db(row.try_get("channel_id").map_err(lesefehler)?),
+        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        author_id: from_db(row.try_get("author_id").map_err(lesefehler)?),
+        content: row.try_get("content").map_err(lesefehler)?,
+        // NULL in der Spalte, leer im Modell: eine Nachricht ohne Kennung
+        // braucht keine Deduplizierung, und NULL darf im Teilindex beliebig
+        // oft vorkommen.
+        nonce: nonce.unwrap_or_default(),
+    })
+}
+
+/// Der gemeinsame Anfang aller Nachrichtenabfragen.
+const SELECT_MESSAGE: &str =
+    "SELECT id, channel_id, guild_id, author_id, content, nonce FROM messages";
+
+#[async_trait]
+impl MessageStore for PgMessageStore {
+    async fn insert(&self, message: Message) -> Result<Message, Error> {
+        let nonce = (!message.nonce.is_empty()).then(|| message.nonce.clone());
+
+        // Vorpruefung nur fuer den haeufigen Fall: der Client wiederholt,
+        // weil seine Antwort verloren ging. Verbindlich ist der Teilindex,
+        // der auch dann greift, wenn zwei Versuche gleichzeitig durchlaufen.
+        if let Some(ref n) = nonce {
+            if let Some(vorhanden) = self
+                .by_nonce(message.channel_id, message.author_id, n)
+                .await?
+            {
+                return Ok(vorhanden);
+            }
+        }
+
+        let res = sqlx::query(
+            "INSERT INTO messages (id, channel_id, guild_id, author_id, content, nonce)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(to_db(message.id))
+        .bind(to_db(message.channel_id))
+        .bind(to_db(message.guild_id))
+        .bind(to_db(message.author_id))
+        .bind(&message.content)
+        .bind(nonce.as_deref())
+        .execute(&self.pool)
+        .await;
+
+        match res {
+            Ok(_) => Ok(message),
+            Err(e) => {
+                // Genau eine Verletzung ist hier erwartbar und harmlos: der
+                // Teilindex auf die Kennung. Alles andere — eine doppelte
+                // Snowflake etwa — ist ein Konflikt, der gemeldet werden
+                // muss, und darf nicht als "war schon da" durchgehen.
+                let doppelte_kennung = matches!(&e, sqlx::Error::Database(db)
+                    if db.constraint() == Some(NONCE_INDEX));
+                if doppelte_kennung {
+                    if let Some(ref n) = nonce {
+                        tracing::debug!(
+                            channel_id = %message.channel_id,
+                            "Nachricht mit derselben Kennung lief gleichzeitig durch",
+                        );
+                        if let Some(vorhanden) = self
+                            .by_nonce(message.channel_id, message.author_id, n)
+                            .await?
+                        {
+                            return Ok(vorhanden);
+                        }
+                    }
+                }
+                Err(db_error(e, "Nachricht existiert schon"))
+            }
+        }
+    }
+
+    async fn by_id(&self, id: Snowflake) -> Result<Option<Message>, Error> {
+        let row = sqlx::query(&format!("{SELECT_MESSAGE} WHERE id = $1"))
+            .bind(to_db(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(message_from_row).transpose()
+    }
+
+    async fn page(&self, channel_id: Snowflake, page: Page) -> Result<Vec<Message>, Error> {
+        let limit = i64::from(page.limit);
+
+        // Zwei Abfragen statt einer mit Platzhaltern fuer die Grenzen: die
+        // Richtung des ORDER BY unterscheidet sich, und davon haengt ab, ob
+        // der Index von vorn oder von hinten gelesen wird. Ein
+        // `ORDER BY CASE ...` verliert genau das.
+        let rows = if let Some(after) = page.after {
+            // Die aeltesten hinter der Grenze — der Nachholpfad nach einem
+            // Verbindungsabbruch. Erst aufsteigend lesen, damit das Limit
+            // die richtige Seite abschneidet, dann in die uebliche Ordnung
+            // drehen.
+            let mut rows = sqlx::query(&format!(
+                "{SELECT_MESSAGE} WHERE channel_id = $1 AND id > $2 ORDER BY id LIMIT $3"
+            ))
+            .bind(to_db(channel_id))
+            .bind(to_db(after))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+            rows.reverse();
+            rows
+        } else {
+            // Ohne Grenze die neuesten, mit `before` die neuesten davor. Der
+            // Platzhalter nimmt dann die groesste Snowflake, sodass beide
+            // Faelle dieselbe Abfrage und denselben Plan benutzen.
+            let grenze = page.before.map_or(i64::MAX, to_db);
+            sqlx::query(&format!(
+                "{SELECT_MESSAGE} WHERE channel_id = $1 AND id < $2 ORDER BY id DESC LIMIT $3"
+            ))
+            .bind(to_db(channel_id))
+            .bind(grenze)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?
+        };
+
+        rows.iter().map(message_from_row).collect()
+    }
+}

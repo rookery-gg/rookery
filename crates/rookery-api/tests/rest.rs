@@ -11,6 +11,8 @@ use rookery_api::AppState;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
+use rookery_chat::{Chat, LocalEvents};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -26,7 +28,14 @@ fn app() -> Router {
         )
         .unwrap(),
     );
-    rookery_api::router(AppState::new(auth))
+    let chat = Arc::new(Chat::new(
+        Arc::new(MemoryGuildStore::new()),
+        Arc::new(MemoryChannelStore::new()),
+        Arc::new(MemoryMessageStore::new()),
+        auth.ids_shared(),
+        LocalEvents::new(),
+    ));
+    rookery_api::router(AppState::new(auth, chat))
 }
 
 async fn anfrage(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -50,6 +59,60 @@ async fn post(app: &Router, pfad: &str, body: Value) -> (StatusCode, Value) {
             .unwrap(),
     )
     .await
+}
+
+/// `POST` mit Token.
+async fn post_mit_token(app: &Router, pfad: &str, token: &str, body: Value) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri(pfad)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+/// Registriert und meldet einen beliebigen Nutzer an.
+async fn zweiter_nutzer(app: &Router) -> String {
+    post(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "username": "dohle",
+            "email": "dohle@example.com",
+            "password": "korrekt pferd batterie",
+        }),
+    )
+    .await;
+    let (_, body) = post(
+        app,
+        "/api/v1/auth/login",
+        json!({"identifier": "dohle", "password": "korrekt pferd batterie"}),
+    )
+    .await;
+    body["token"].as_str().unwrap().to_owned()
+}
+
+/// Gilde und Textkanal, angelegt von `token`.
+async fn gilde_mit_kanal(app: &Router, token: &str) -> (String, String) {
+    let (status, gilde) =
+        post_mit_token(app, "/api/v1/guilds", token, json!({"name": "Die Kraehen"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{gilde}");
+    let gilde_id = gilde["id"].as_str().unwrap().to_owned();
+
+    let (status, kanal) = post_mit_token(
+        app,
+        &format!("/api/v1/guilds/{gilde_id}/channels"),
+        token,
+        json!({"name": "allgemein"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{kanal}");
+    (gilde_id, kanal["id"].as_str().unwrap().to_owned())
 }
 
 async fn get_mit_token(app: &Router, pfad: &str, auth: &str) -> (StatusCode, Value) {
@@ -303,4 +366,298 @@ async fn gesundheit_und_unbekannte_pfade() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+// ── Gilden, Kanaele, Nachrichten ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn gilde_anlegen_gibt_201_und_dezimalstrings() {
+    let app = app();
+    let token = mit_token(&app).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/guilds",
+        &token,
+        json!({"name": "Die Kraehen"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], "Die Kraehen");
+    for feld in ["id", "owner_id"] {
+        assert!(
+            body[feld].is_string(),
+            "{feld} muss ein String sein: {body}"
+        );
+        assert!(body[feld].as_str().unwrap().parse::<u64>().is_ok());
+    }
+    assert!(body["created_at_ms"].is_u64());
+
+    // Der Besitzer ist Mitglied und findet sie in seiner Liste wieder.
+    let (status, meine) =
+        get_mit_token(&app, "/api/v1/users/@me/guilds", &format!("Bearer {token}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(meine.as_array().unwrap().len(), 1);
+    assert_eq!(meine[0]["id"], body["id"]);
+}
+
+#[tokio::test]
+async fn gilden_und_kanalpfade_brauchen_ein_token() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    for (methode, pfad) in [
+        ("POST", "/api/v1/guilds".to_owned()),
+        ("GET", "/api/v1/users/@me/guilds".to_owned()),
+        ("GET", format!("/api/v1/guilds/{gilde_id}")),
+        ("POST", format!("/api/v1/guilds/{gilde_id}/members/@me")),
+        ("GET", format!("/api/v1/guilds/{gilde_id}/channels")),
+        ("POST", format!("/api/v1/guilds/{gilde_id}/channels")),
+        ("GET", format!("/api/v1/channels/{kanal_id}/messages")),
+        ("POST", format!("/api/v1/channels/{kanal_id}/messages")),
+    ] {
+        let (status, _) = anfrage(
+            &app,
+            Request::builder()
+                .method(methode)
+                .uri(&pfad)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": "x", "content": "x"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}");
+    }
+}
+
+#[tokio::test]
+async fn kanal_anlegen_und_auflisten() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/channels"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(liste.as_array().unwrap().len(), 1);
+    assert_eq!(liste[0]["id"], kanal_id);
+    assert_eq!(liste[0]["name"], "allgemein");
+    // Die Art ist ein Name und keine Zahl: "kind": 0 waere in einem
+    // JSON-Koerper nicht lesbar.
+    assert_eq!(liste[0]["kind"], "text");
+    assert_eq!(liste[0]["guild_id"], gilde_id);
+    assert_eq!(liste[0]["position"], 0);
+}
+
+#[tokio::test]
+async fn eine_art_die_es_nicht_gibt_nennt_das_feld() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+
+    for art in ["lagerfeuer", "voice", "category"] {
+        let (status, body) = post_mit_token(
+            &app,
+            &format!("/api/v1/guilds/{gilde_id}/channels"),
+            &token,
+            json!({"name": "irgendwas", "kind": art}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{art}");
+        assert_eq!(body["type"], "urn:rookery:error:invalid-argument");
+        assert_eq!(body["field"], "kind", "{art}");
+    }
+}
+
+#[tokio::test]
+async fn zwei_nutzer_unterhalten_sich_ueber_rest() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+
+    // Solange b kein Mitglied ist, gibt es den Kanal fuer ihn nicht.
+    let (status, body) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &b,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["type"], "urn:rookery:error:not-found");
+
+    // Beitreten gibt 200 und nicht 201: es ist idempotent.
+    let (status, member) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{member}");
+    assert_eq!(member["guild_id"], gilde_id);
+    assert!(member["joined_at_ms"].is_u64());
+
+    let (status, erste) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &a,
+        json!({"content": "hallo?", "nonce": "a-1"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{erste}");
+    assert_eq!(erste["content"], "hallo?");
+    assert_eq!(erste["nonce"], "a-1");
+    assert_eq!(erste["channel_id"], kanal_id);
+
+    let (status, zweite) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &b,
+        json!({"content": "ja, da!"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{zweite}");
+    // Ohne Kennung steht das Feld nicht im Koerper.
+    assert!(zweite.get("nonce").is_none(), "{zweite}");
+
+    // Beide lesen beide Nachrichten, neueste zuerst.
+    for token in [&a, &b] {
+        let (status, seite) = get_mit_token(
+            &app,
+            &format!("/api/v1/channels/{kanal_id}/messages"),
+            &format!("Bearer {token}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let seite = seite.as_array().unwrap();
+        assert_eq!(seite.len(), 2);
+        assert_eq!(seite[0]["content"], "ja, da!");
+        assert_eq!(seite[1]["content"], "hallo?");
+    }
+}
+
+#[tokio::test]
+async fn dieselbe_kennung_erzeugt_keine_zweite_nachricht() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+    let pfad = format!("/api/v1/channels/{kanal_id}/messages");
+
+    let (_, erst) = post_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!({"content": "hallo", "nonce": "n-1"}),
+    )
+    .await;
+    let (status, nochmal) = post_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!({"content": "hallo", "nonce": "n-1"}),
+    )
+    .await;
+    // 201 auch beim zweiten Mal: aus Sicht des Clients ist die Nachricht
+    // angelegt, und sie ist es auch — nur schon vorher.
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(nochmal["id"], erst["id"]);
+
+    let (_, seite) = get_mit_token(&app, &pfad, &format!("Bearer {token}")).await;
+    assert_eq!(seite.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn blaettern_ueber_die_abfrageparameter() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+    let pfad = format!("/api/v1/channels/{kanal_id}/messages");
+
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let (_, m) =
+            post_mit_token(&app, &pfad, &token, json!({"content": format!("Nr. {i}")})).await;
+        ids.push(m["id"].as_str().unwrap().to_owned());
+    }
+
+    let (status, seite) =
+        get_mit_token(&app, &format!("{pfad}?limit=2"), &format!("Bearer {token}")).await;
+    assert_eq!(status, StatusCode::OK, "{seite}");
+    assert_eq!(seite[0]["id"], ids[4]);
+    assert_eq!(seite[1]["id"], ids[3]);
+
+    // Die IDs in den Parametern sind Dezimalstrings, wie ueberall.
+    let (status, seite) = get_mit_token(
+        &app,
+        &format!("{pfad}?before={}&limit=2", ids[3]),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{seite}");
+    assert_eq!(seite[0]["id"], ids[2]);
+    assert_eq!(seite[1]["id"], ids[1]);
+
+    let (status, seite) = get_mit_token(
+        &app,
+        &format!("{pfad}?after={}&limit=2", ids[1]),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{seite}");
+    assert_eq!(seite[0]["id"], ids[3], "auch hier neueste zuerst");
+    assert_eq!(seite[1]["id"], ids[2]);
+
+    // Zu grosses Limit und beide Grenzen zusammen sind Fehler mit Feldnamen.
+    for (query, feld) in [
+        ("limit=101", "limit"),
+        (&format!("before={}&after={}", ids[3], ids[1]), "before"),
+    ] {
+        let (status, body) =
+            get_mit_token(&app, &format!("{pfad}?{query}"), &format!("Bearer {token}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body["field"], feld, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn eine_fremde_gilde_gibt_404_und_nicht_403() {
+    // 403 auf eine Gilde, die es gibt, verraet, dass es sie gibt.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+
+    for pfad in [
+        format!("/api/v1/guilds/{gilde_id}"),
+        format!("/api/v1/guilds/{gilde_id}/channels"),
+        format!("/api/v1/channels/{kanal_id}/messages"),
+    ] {
+        let (status, body) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pfad}");
+        assert_eq!(body["type"], "urn:rookery:error:not-found");
+    }
+
+    // Und b sieht sie auch nicht in seiner eigenen Liste.
+    let (_, meine) = get_mit_token(&app, "/api/v1/users/@me/guilds", &format!("Bearer {b}")).await;
+    assert!(meine.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn eine_id_die_keine_ist_gibt_400() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (status, _) = get_mit_token(
+        &app,
+        "/api/v1/guilds/keine-zahl/channels",
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

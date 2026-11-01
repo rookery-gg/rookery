@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 rookery-auth = { workspace = true }
+rookery-chat = { workspace = true }
 rookery-core = { workspace = true }
 rookery-id = { workspace = true }
 sqlx = { workspace = true }
@@ -18,4 +19,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 rookery-auth = { workspace = true }
+rookery-chat = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

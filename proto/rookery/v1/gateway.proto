@@ -3,6 +3,7 @@ syntax = "proto3";
 package rookery.v1;
 
 import "rookery/v1/common.proto";
+import "rookery/v1/guild.proto";
 import "rookery/v1/message.proto";
 
 // Opcodes des WebSocket-Gateways. Die Werte sind die Drahtkodierung und
@@ -119,6 +120,12 @@ message Dispatch {
     PresenceUpdate presence_update = 5;
     VoiceState voice_state_update = 6;
     ReactionUpdate reaction_update = 7;
+    // Der Client ist einer Gilde beigetreten oder hat eine angelegt. Traegt
+    // die Gilde selbst, damit der Client sie ohne REST-Nachfrage anzeigen
+    // kann — und damit das Gateway weiss, dass dieser Socket ab jetzt
+    // Ereignisse dieser Gilde bekommt.
+    Guild guild_create = 8;
+    Channel channel_create = 9;
   }
 }
 

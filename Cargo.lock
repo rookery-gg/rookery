@@ -1204,6 +1204,7 @@ dependencies = [
  "http",
  "http-body-util",
  "rookery-auth",
+ "rookery-chat",
  "rookery-core",
  "rookery-id",
  "serde",
@@ -1232,6 +1233,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rookery-chat"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rookery-core",
+ "rookery-id",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rookery-core"
 version = "0.1.0"
 dependencies = [
@@ -1255,6 +1267,7 @@ dependencies = [
  "prost",
  "rookery-api",
  "rookery-auth",
+ "rookery-chat",
  "rookery-core",
  "rookery-id",
  "rookery-proto",
@@ -1289,6 +1302,7 @@ dependencies = [
  "futures-util",
  "rookery-api",
  "rookery-auth",
+ "rookery-chat",
  "rookery-core",
  "rookery-gateway",
  "rookery-store",
@@ -1303,6 +1317,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "rookery-auth",
+ "rookery-chat",
  "rookery-core",
  "rookery-id",
  "sqlx",

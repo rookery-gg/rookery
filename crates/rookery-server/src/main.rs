@@ -1,10 +1,15 @@
 //! Startet REST-API und Gateway.
 //!
-//! Mit `ROOKERY_DATABASE_URL` liegt der Zustand in PostgreSQL, und dann sind
-//! die beiden Haelften unabhaengig: zwei Prozesse, auch auf zwei Maschinen,
-//! sehen dieselben Nutzer und Sitzungen. Dass sie hier noch zusammen
-//! starten, ist ab diesem Punkt nur noch Bequemlichkeit — fuer die Trennung
-//! muss diese Datei aufgeteilt werden, nicht mehr.
+//! Mit `ROOKERY_DATABASE_URL` liegt der Zustand in PostgreSQL, und dann
+//! sehen zwei Prozesse, auch auf zwei Maschinen, dieselben Nutzer,
+//! Sitzungen, Gilden, Kanaele und Nachrichten.
+//!
+//! Zusammen starten muessen die beiden Haelften trotzdem noch, und zwar aus
+//! genau einem Grund: die Ereignisverteilung zwischen Schreibpfad und
+//! offenen WebSockets liegt im Arbeitsspeicher dieses Prozesses. Ein
+//! Gateway-Prozess ohne die API daneben koennte sich anmelden und Kanaele
+//! lesen, bekaeme aber kein `DISPATCH`. Das aufzuloesen ist Sache von NATS,
+//! siehe `rookery_chat::events`.
 //!
 //! Ohne `ROOKERY_DATABASE_URL` laeuft alles im Arbeitsspeicher. Das ist zum
 //! Ausprobieren gedacht: beim Neustart ist der Zustand weg, und ein zweiter
@@ -21,6 +26,11 @@ use futures_util::future::FutureExt as _;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, UserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_chat::store::{
+    ChannelStore, GuildStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
+    MessageStore,
+};
+use rookery_chat::{Chat, LocalEvents};
 use rookery_core::{telemetry, Config};
 use rookery_store::PgStore;
 use sqlx::postgres::PgPoolOptions;
@@ -64,7 +74,15 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
         rookery_store::migrate(&pool).await?;
         let store = PgStore::new(pool);
         tracing::info!("Zustand liegt in PostgreSQL");
-        serve(cfg, store.users(), store.sessions()).await
+        serve(
+            cfg,
+            store.users(),
+            store.sessions(),
+            Arc::new(store.guilds()),
+            Arc::new(store.channels()),
+            Arc::new(store.messages()),
+        )
+        .await
     } else {
         tracing::warn!(
             "ROOKERY_DATABASE_URL ist nicht gesetzt. Der Zustand liegt im \
@@ -75,13 +93,23 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             Arc::new(MemoryUserStore::new()),
             Arc::new(MemorySessionStore::new()),
+            Arc::new(MemoryGuildStore::new()),
+            Arc::new(MemoryChannelStore::new()),
+            Arc::new(MemoryMessageStore::new()),
         )
         .await
     }
 }
 
 /// Baut die Router um einen Speicher und bedient sie, bis ein Signal kommt.
-async fn serve<U, S>(cfg: Config, users: U, sessions: S) -> Result<(), Box<dyn std::error::Error>>
+async fn serve<U, S>(
+    cfg: Config,
+    users: U,
+    sessions: S,
+    guilds: Arc<dyn GuildStore>,
+    channels: Arc<dyn ChannelStore>,
+    messages: Arc<dyn MessageStore>,
+) -> Result<(), Box<dyn std::error::Error>>
 where
     U: UserStore,
     S: SessionStore,
@@ -95,9 +123,30 @@ where
         cfg.session_ttl,
     )?);
 
-    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth)));
+    // Die Ereignisverteilung ist der Faden zwischen den beiden Haelften: die
+    // REST-API legt hinein, das Gateway liest heraus. Sie reicht genau so
+    // weit wie dieser Prozess — und damit ist sie der eine Grund, warum API
+    // und Gateway heute noch zusammen starten muessen, obwohl der Zustand in
+    // PostgreSQL liegt. Mit NATS an dieser Stelle fallen beide auseinander.
+    let events = LocalEvents::new();
+    // Ein Generator, zwei Dienste: zwei Generatoren mit derselben Knoten-ID
+    // erzeugen in derselben Millisekunde dieselben IDs.
+    let chat = Arc::new(Chat::new(
+        Arc::clone(&guilds),
+        channels,
+        messages,
+        auth.ids_shared(),
+        events.clone(),
+    ));
+
+    let api = rookery_api::router(rookery_api::AppState::new(
+        Arc::clone(&auth),
+        Arc::clone(&chat),
+    ));
     let gateway = rookery_gateway::router(rookery_gateway::GatewayState::new(
         auth,
+        guilds,
+        events,
         cfg.heartbeat_interval,
         cfg.resume_window,
         hostname(),

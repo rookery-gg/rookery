@@ -85,6 +85,91 @@ impl ErrorCode {
         }
     }
 }
+/// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
+///
+/// Rollen, Rechte, Einladungen, Emojis und die Deckel fuer Video stehen noch
+/// nicht hier. Sie sind eigene Schritte der Roadmap, und jedes Feld, das
+/// heute leer bliebe, waere ein Versprechen ohne Deckung.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Guild {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(string, tag="2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(fixed64, tag="3")]
+    pub owner_id: u64,
+}
+/// Die Mitgliedschaft eines Nutzers in einer Gilde.
+///
+/// Getrennt vom Nutzer, weil Spitzname, Rollen und Timeout je Gilde gelten.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct GuildMember {
+    #[prost(fixed64, tag="1")]
+    pub guild_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub user_id: u64,
+    /// Millisekunden seit Unix-Epoche. Anders als bei Gilde, Kanal und Nachricht
+    /// steckt der Zeitpunkt hier nicht in einer ID: eine Mitgliedschaft hat
+    /// keine eigene, sie ist das Paar aus Gilde und Nutzer.
+    #[prost(uint64, tag="3")]
+    pub joined_at_ms: u64,
+}
+/// Ein Kanal innerhalb einer Gilde.
+///
+/// `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
+/// Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
+/// eine Fehlerquelle.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Channel {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(fixed64, tag="2")]
+    pub guild_id: u64,
+    #[prost(enumeration="ChannelKind", tag="3")]
+    pub kind: i32,
+    #[prost(string, tag="4")]
+    pub name: ::prost::alloc::string::String,
+    /// Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
+    /// entscheidet die ID und damit der Erstellzeitpunkt.
+    #[prost(int32, tag="5")]
+    pub position: i32,
+}
+/// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
+/// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
+/// nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
+/// den jeweiligen Funktionen und behalten dann diese Nummern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ChannelKind {
+    Text = 0,
+    Voice = 2,
+    Category = 4,
+}
+impl ChannelKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            ChannelKind::Text => "CHANNEL_KIND_TEXT",
+            ChannelKind::Voice => "CHANNEL_KIND_VOICE",
+            ChannelKind::Category => "CHANNEL_KIND_CATEGORY",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CHANNEL_KIND_TEXT" => Some(Self::Text),
+            "CHANNEL_KIND_VOICE" => Some(Self::Voice),
+            "CHANNEL_KIND_CATEGORY" => Some(Self::Category),
+            _ => None,
+        }
+    }
+}
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Attachment {
@@ -411,7 +496,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -433,6 +518,14 @@ pub mod dispatch {
         VoiceStateUpdate(super::VoiceState),
         #[prost(message, tag="7")]
         ReactionUpdate(super::ReactionUpdate),
+        /// Der Client ist einer Gilde beigetreten oder hat eine angelegt. Traegt
+        /// die Gilde selbst, damit der Client sie ohne REST-Nachfrage anzeigen
+        /// kann — und damit das Gateway weiss, dass dieser Socket ab jetzt
+        /// Ereignisse dieser Gilde bekommt.
+        #[prost(message, tag="8")]
+        GuildCreate(super::Guild),
+        #[prost(message, tag="9")]
+        ChannelCreate(super::Channel),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]

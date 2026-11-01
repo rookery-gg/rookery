@@ -12,6 +12,7 @@ authors.workspace = true
 axum = { workspace = true }
 http = { workspace = true }
 rookery-auth = { workspace = true }
+rookery-chat = { workspace = true }
 rookery-core = { workspace = true, features = ["axum"] }
 rookery-id = { workspace = true }
 serde = { workspace = true }

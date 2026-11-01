@@ -78,3 +78,163 @@ pub struct LoginResponse {
     /// Der angemeldete Nutzer.
     pub user: UserBody,
 }
+
+/// Eine Gilde, wie sie die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// Angezeigter Name.
+    pub name: String,
+    /// Wer die Gilde angelegt hat.
+    pub owner_id: Snowflake,
+    /// Zeitpunkt der Gruendung, aus der ID gelesen.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Guild> for GuildBody {
+    fn from(g: &rookery_chat::Guild) -> Self {
+        Self {
+            id: g.id,
+            name: g.name.clone(),
+            owner_id: g.owner_id,
+            created_at_ms: g.created_at_ms(),
+        }
+    }
+}
+
+/// Eine Mitgliedschaft, wie sie die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberBody {
+    /// In welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Welcher Nutzer.
+    pub user_id: Snowflake,
+    /// Beitritt in Millisekunden seit der Unix-Epoche.
+    pub joined_at_ms: u64,
+}
+
+impl From<&rookery_chat::GuildMember> for MemberBody {
+    fn from(m: &rookery_chat::GuildMember) -> Self {
+        Self {
+            guild_id: m.guild_id,
+            user_id: m.user_id,
+            joined_at_ms: m.joined_at_ms,
+        }
+    }
+}
+
+/// Ein Kanal, wie ihn die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// Zu welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Art des Kanals, klein geschrieben: `text`, `voice`, `category`.
+    ///
+    /// Ein Name und keine Zahl, anders als auf der Leitung und in der
+    /// Datenbank: in einem JSON-Koerper ist `"kind": 0` nicht lesbar, und die
+    /// Zahl ist die Drahtkodierung von Protobuf, nicht die der REST-API.
+    pub kind: String,
+    /// Angezeigter Name.
+    pub name: String,
+    /// Reihenfolge in der Liste, kleiner zuerst.
+    pub position: i32,
+    /// Zeitpunkt der Erstellung, aus der ID gelesen.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Channel> for ChannelBody {
+    fn from(c: &rookery_chat::Channel) -> Self {
+        Self {
+            id: c.id,
+            guild_id: c.guild_id,
+            kind: c.kind.as_name().to_owned(),
+            name: c.name.clone(),
+            position: c.position,
+            created_at_ms: c.created_at_ms(),
+        }
+    }
+}
+
+/// Eine Nachricht, wie sie die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// In welchem Kanal.
+    pub channel_id: Snowflake,
+    /// Zu welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Wer sie geschrieben hat.
+    pub author_id: Snowflake,
+    /// Der Text.
+    pub content: String,
+    /// Zeitpunkt des Absendens, aus der ID gelesen.
+    pub created_at_ms: u64,
+    /// Die Kennung des Clients, nur wenn er eine gesetzt hat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
+impl From<&rookery_chat::Message> for MessageBody {
+    fn from(m: &rookery_chat::Message) -> Self {
+        Self {
+            id: m.id,
+            channel_id: m.channel_id,
+            guild_id: m.guild_id,
+            author_id: m.author_id,
+            content: m.content.clone(),
+            created_at_ms: m.created_at_ms(),
+            nonce: (!m.nonce.is_empty()).then(|| m.nonce.clone()),
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/guilds`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateGuildBody {
+    /// Name der Gilde.
+    pub name: String,
+}
+
+/// Anfragekoerper von `POST /api/v1/guilds/{id}/channels`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateChannelBody {
+    /// Name des Kanals.
+    pub name: String,
+    /// Art des Kanals; fehlt sie, wird ein Textkanal angelegt.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Reihenfolge in der Liste.
+    #[serde(default)]
+    pub position: i32,
+}
+
+/// Anfragekoerper von `POST /api/v1/channels/{id}/messages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMessageBody {
+    /// Der Text.
+    pub content: String,
+    /// Kennung des Clients, damit ein wiederholter Aufruf nicht eine zweite
+    /// Nachricht erzeugt.
+    #[serde(default)]
+    pub nonce: String,
+}
+
+/// Die Abfrageparameter von `GET /api/v1/channels/{id}/messages`.
+///
+/// Die IDs kommen als Dezimalstrings, wie ueberall in dieser API.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PageQuery {
+    /// Nur Nachrichten aelter als diese ID.
+    #[serde(default)]
+    pub before: Option<Snowflake>,
+    /// Nur Nachrichten neuer als diese ID.
+    #[serde(default)]
+    pub after: Option<Snowflake>,
+    /// Wie viele hoechstens. Fehlt der Wert, gilt der Standard des Modells.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}

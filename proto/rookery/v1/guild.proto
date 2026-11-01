@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package rookery.v1;
+
+// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
+// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
+// nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
+// den jeweiligen Funktionen und behalten dann diese Nummern.
+enum ChannelKind {
+  CHANNEL_KIND_TEXT = 0;
+  CHANNEL_KIND_VOICE = 2;
+  CHANNEL_KIND_CATEGORY = 4;
+}
+
+// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
+//
+// Rollen, Rechte, Einladungen, Emojis und die Deckel fuer Video stehen noch
+// nicht hier. Sie sind eigene Schritte der Roadmap, und jedes Feld, das
+// heute leer bliebe, waere ein Versprechen ohne Deckung.
+message Guild {
+  fixed64 id = 1;
+  string name = 2;
+  fixed64 owner_id = 3;
+}
+
+// Die Mitgliedschaft eines Nutzers in einer Gilde.
+//
+// Getrennt vom Nutzer, weil Spitzname, Rollen und Timeout je Gilde gelten.
+message GuildMember {
+  fixed64 guild_id = 1;
+  fixed64 user_id = 2;
+  // Millisekunden seit Unix-Epoche. Anders als bei Gilde, Kanal und Nachricht
+  // steckt der Zeitpunkt hier nicht in einer ID: eine Mitgliedschaft hat
+  // keine eigene, sie ist das Paar aus Gilde und Nutzer.
+  uint64 joined_at_ms = 3;
+}
+
+// Ein Kanal innerhalb einer Gilde.
+//
+// `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
+// Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
+// eine Fehlerquelle.
+message Channel {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
+  ChannelKind kind = 3;
+  string name = 4;
+  // Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
+  // entscheidet die ID und damit der Erstellzeitpunkt.
+  int32 position = 5;
+}

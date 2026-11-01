@@ -18,6 +18,8 @@ use prost::Message as _;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
+use rookery_chat::{Chat, LocalEvents};
 use rookery_gateway::{close_code, GatewayState};
 use rookery_proto::v1;
 use tokio::net::TcpStream;
@@ -49,9 +51,21 @@ async fn welt() -> Welt {
         .unwrap(),
     );
 
-    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth)));
+    let guilds = Arc::new(MemoryGuildStore::new());
+    let events = LocalEvents::new();
+    let chat = Arc::new(Chat::new(
+        Arc::clone(&guilds) as _,
+        Arc::new(MemoryChannelStore::new()),
+        Arc::new(MemoryMessageStore::new()),
+        auth.ids_shared(),
+        events.clone(),
+    ));
+
+    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
+        guilds,
+        events,
         BEAT,
         Duration::from_secs(120),
         "test-knoten".to_owned(),
@@ -210,8 +224,11 @@ async fn registrieren_anmelden_und_ready_bekommen() {
     assert!(!r.session_id.is_empty());
     assert_ne!(r.user_id, 0);
     assert_eq!(r.resume_window_s, 120);
-    // Gilden und Ungelesen-Zaehler kommen erst mit Phase 1.
+    // Dieser Nutzer ist in keiner Gilde; dass READY sie nennt, sobald es
+    // welche gibt, steht in tests/dispatch.rs.
     assert!(r.guild_ids.is_empty());
+    // Ungelesen-Zaehler brauchen read_states, und die liegen laut
+    // Datenmodell in ScyllaDB.
     assert!(r.read_states.is_empty());
 }
 
