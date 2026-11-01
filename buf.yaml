@@ -1,0 +1,13 @@
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # Die Opcodes sind durch das Gateway-Protokoll festgelegt: 0 ist DISPATCH,
+    # nicht UNSPECIFIED. Ein Platzhalter auf 0 wuerde die Drahtkodierung brechen.
+    - ENUM_ZERO_VALUE_SUFFIX
+breaking:
+  use:
+    - FILE

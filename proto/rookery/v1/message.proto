@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package rookery.v1;
+
+// Art einer Nachricht. Systemnachrichten werden vom Server erzeugt und
+// tragen keinen Nutzertext.
+enum MessageKind {
+  MESSAGE_KIND_UNSPECIFIED = 0;
+  MESSAGE_KIND_DEFAULT = 1;
+  MESSAGE_KIND_MEMBER_JOIN = 2;
+  MESSAGE_KIND_PIN = 3;
+  MESSAGE_KIND_CALL = 4;
+  MESSAGE_KIND_BRIDGED = 5;
+}
+
+// Bitfeld in Message.flags.
+enum MessageFlag {
+  MESSAGE_FLAG_UNSPECIFIED = 0;
+  MESSAGE_FLAG_PINNED = 1;
+  MESSAGE_FLAG_SUPPRESS_EMBEDS = 2;
+  MESSAGE_FLAG_TTS = 4;
+  MESSAGE_FLAG_EDITED = 8;
+  MESSAGE_FLAG_EPHEMERAL = 16;
+}
+
+message Attachment {
+  fixed64 id = 1;
+  string filename = 2;
+  string content_type = 3;
+  uint64 size = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 duration_ms = 7;
+  // Platzhalter fuer progressives Laden.
+  string blurhash = 8;
+  // Normalisierte Huellkurve einer Sprachnachricht, 0 bis 255 je Stuetzstelle.
+  bytes waveform = 9;
+  string url = 10;
+}
+
+message Embed {
+  string kind = 1;
+  string url = 2;
+  string title = 3;
+  string description = 4;
+  // 0xRRGGBB.
+  uint32 color = 5;
+  string author = 6;
+  string thumbnail_url = 7;
+}
+
+// Eine Reaktion, zusammengefasst ueber alle Nutzer.
+message Reaction {
+  // Unicode-Emoji oder "name:custom_emoji_id".
+  string emoji = 1;
+  uint32 count = 2;
+  // Ob der anfragende Nutzer selbst reagiert hat.
+  bool me = 3;
+}
+
+message Message {
+  fixed64 id = 1;
+  fixed64 channel_id = 2;
+  fixed64 guild_id = 3;
+  fixed64 author_id = 4;
+  MessageKind kind = 5;
+  string content = 6;
+  // Bitweise Oder aus MessageFlag.
+  uint32 flags = 7;
+  // Millisekunden seit Unix-Epoche; 0 heisst unbearbeitet. Der Erstellzeitpunkt
+  // steckt bereits in der ID und wird nicht doppelt uebertragen.
+  uint64 edited_at_ms = 8;
+  fixed64 reply_to = 9;
+  fixed64 thread_id = 10;
+  fixed64 webhook_id = 11;
+  repeated fixed64 mentions = 12;
+  repeated fixed64 mention_roles = 13;
+  repeated Attachment attachments = 14;
+  repeated Embed embeds = 15;
+  repeated Reaction reactions = 16;
+  // Vom Client gesetzt, damit die optimistische Kopie dedupliziert werden kann.
+  string nonce = 17;
+}

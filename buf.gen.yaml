@@ -1,0 +1,11 @@
+version: v2
+clean: true
+managed:
+  enabled: true
+plugins:
+  - remote: buf.build/community/neoeinstein-prost:v0.4.0
+    out: gen/rust
+  - remote: buf.build/bufbuild/es:v2.2.2
+    out: gen/ts
+    opt:
+      - target=ts

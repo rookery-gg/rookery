@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.DS_Store
+gen/

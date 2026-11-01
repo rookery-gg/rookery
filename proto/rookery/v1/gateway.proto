@@ -1,0 +1,171 @@
+syntax = "proto3";
+
+package rookery.v1;
+
+import "rookery/v1/common.proto";
+import "rookery/v1/message.proto";
+
+// Opcodes des WebSocket-Gateways. Die Werte sind die Drahtkodierung und
+// aendern sich nie; 0 ist DISPATCH, deshalb gibt es keinen UNSPECIFIED-Wert
+// (siehe buf.yaml).
+enum Opcode {
+  OPCODE_DISPATCH = 0;
+  OPCODE_HEARTBEAT = 1;
+  OPCODE_IDENTIFY = 2;
+  OPCODE_PRESENCE_UPDATE = 3;
+  OPCODE_VOICE_STATE_UPDATE = 4;
+  OPCODE_SUBSCRIBE = 5;
+  OPCODE_RESUME = 6;
+  OPCODE_RECONNECT = 7;
+  OPCODE_REQUEST_MEMBERS = 8;
+  OPCODE_INVALID_SESSION = 9;
+  OPCODE_HELLO = 10;
+  OPCODE_HEARTBEAT_ACK = 11;
+  OPCODE_VOICE_SERVER_UPDATE = 12;
+}
+
+// Jeder Frame in beide Richtungen.
+message Frame {
+  Opcode op = 1;
+  // Nur bei OPCODE_DISPATCH gesetzt, monoton steigend je Session. Der Client
+  // merkt sich den letzten Wert fuer RESUME.
+  uint64 seq = 2;
+  oneof payload {
+    Hello hello = 10;
+    Identify identify = 11;
+    Resume resume = 12;
+    Ready ready = 13;
+    Heartbeat heartbeat = 14;
+    Subscribe subscribe = 15;
+    InvalidSession invalid_session = 16;
+    VoiceServerUpdate voice_server_update = 17;
+    Dispatch dispatch = 18;
+    Error error = 19;
+  }
+}
+
+message Hello {
+  uint32 heartbeat_interval_ms = 1;
+  // Fuer Support und Metriken, nicht fuer Routing.
+  string node = 2;
+}
+
+message Identify {
+  string token = 1;
+  // Bitmaske: welche Ereignisklassen der Client ueberhaupt empfangen will.
+  uint64 intents = 2;
+  string client_name = 3;
+  string client_version = 4;
+  string os = 5;
+  // Hoechste zstd-Woerterbuchversion, die der Client versteht; 0 = keine.
+  uint32 compression_dict = 6;
+}
+
+message Resume {
+  string token = 1;
+  string session_id = 2;
+  uint64 seq = 3;
+}
+
+message Heartbeat {
+  uint64 seq = 1;
+}
+
+message Ready {
+  string session_id = 1;
+  fixed64 user_id = 2;
+  repeated fixed64 guild_ids = 3;
+  // Ungelesen-Zaehler je Kanal, nur fuer Kanaele mit Rueckstand.
+  repeated ReadState read_states = 4;
+  // Der Resume-Puffer haelt Ereignisse so lange vor.
+  uint32 resume_window_s = 5;
+}
+
+message ReadState {
+  fixed64 channel_id = 1;
+  fixed64 last_read_message_id = 2;
+  uint32 mention_count = 3;
+}
+
+// Lazy-Abonnement: Mitgliederliste und Presence eines Kanals werden erst
+// geliefert, wenn der Client sie tatsaechlich anzeigt.
+message Subscribe {
+  fixed64 guild_id = 1;
+  repeated fixed64 channel_ids = 2;
+  bool members = 3;
+  bool presence = 4;
+}
+
+message InvalidSession {
+  // Ob ein erneutes RESUME Aussicht auf Erfolg hat.
+  bool resumable = 1;
+}
+
+// Beitrittsdaten fuer einen Sprachkanal. Das Gateway transportiert kein Audio;
+// es reicht nur das Relay und ein kurzlebiges Token durch.
+message VoiceServerUpdate {
+  fixed64 channel_id = 1;
+  string url = 2;
+  string token = 3;
+  string region = 4;
+}
+
+message Dispatch {
+  oneof event {
+    Message message_create = 1;
+    Message message_update = 2;
+    MessageDelete message_delete = 3;
+    TypingStart typing_start = 4;
+    PresenceUpdate presence_update = 5;
+    VoiceState voice_state_update = 6;
+    ReactionUpdate reaction_update = 7;
+  }
+}
+
+message MessageDelete {
+  fixed64 id = 1;
+  fixed64 channel_id = 2;
+  fixed64 guild_id = 3;
+}
+
+message TypingStart {
+  fixed64 channel_id = 1;
+  fixed64 user_id = 2;
+  uint64 started_at_ms = 3;
+}
+
+enum PresenceStatus {
+  PRESENCE_STATUS_UNSPECIFIED = 0;
+  PRESENCE_STATUS_ONLINE = 1;
+  PRESENCE_STATUS_IDLE = 2;
+  PRESENCE_STATUS_DND = 3;
+  PRESENCE_STATUS_OFFLINE = 4;
+}
+
+message PresenceUpdate {
+  fixed64 user_id = 1;
+  fixed64 guild_id = 2;
+  PresenceStatus status = 3;
+  string activity = 4;
+}
+
+message VoiceState {
+  fixed64 user_id = 1;
+  fixed64 guild_id = 2;
+  // 0 heisst: Kanal verlassen.
+  fixed64 channel_id = 3;
+  bool self_mute = 4;
+  bool self_deaf = 5;
+  bool server_mute = 6;
+  bool video = 7;
+  bool screenshare = 8;
+}
+
+message ReactionUpdate {
+  fixed64 message_id = 1;
+  fixed64 channel_id = 2;
+  fixed64 user_id = 3;
+  string emoji = 4;
+  // true = hinzugefuegt, false = entfernt.
+  bool added = 5;
+}

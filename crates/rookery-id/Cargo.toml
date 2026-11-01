@@ -1,0 +1,22 @@
+[package]
+name = "rookery-id"
+description = "Snowflake-IDs fuer Rookery: zeitlich sortierbar, knotenlokal erzeugt, ohne Koordination"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
