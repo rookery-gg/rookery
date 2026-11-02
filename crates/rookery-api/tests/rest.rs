@@ -140,6 +140,17 @@ async fn gilde_mit_kanal(app: &Router, token: &str) -> (String, String) {
     (gilde_id, kanal["id"].as_str().unwrap().to_owned())
 }
 
+/// Steht dieser Kanal in der Kanalliste?
+///
+/// Seit den Vorlagen hat jede neue Gilde einen Kanal, den der Test nicht
+/// angelegt hat. Eine Pruefung auf die Laenge der Liste pruefte damit die
+/// Vorlage mit; gemeint ist immer ein bestimmter Kanal.
+fn enthaelt_kanal(liste: &Value, kanal_id: &str) -> bool {
+    liste
+        .as_array()
+        .is_some_and(|k| k.iter().any(|e| e["id"] == serde_json::json!(kanal_id)))
+}
+
 /// Eine Anfrage mit beliebiger Methode, Token und optionalem Koerper.
 ///
 /// Fuer die Rollenpfade: sie benutzen `PATCH`, `PUT` und `DELETE`, und je ein
@@ -1234,7 +1245,13 @@ async fn ein_verborgener_kanal_fehlt_in_der_liste_und_gibt_404() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(liste.as_array().unwrap().is_empty(), "{liste}");
+    // Nicht die Laenge: die Vorlage legt beim Anlegen einen Kanal
+    // "allgemein" mit an, und der bleibt sichtbar. Gefragt ist, ob
+    // **dieser** Kanal fehlt.
+    assert!(
+        !enthaelt_kanal(&liste, &kanal_id),
+        "der verborgene Kanal steht in der Liste: {liste}"
+    );
 
     for (methode, pfad) in [
         ("GET", format!("/api/v1/channels/{kanal_id}/messages")),
@@ -1252,7 +1269,7 @@ async fn ein_verborgener_kanal_fehlt_in_der_liste_und_gibt_404() {
         &format!("Bearer {a}"),
     )
     .await;
-    assert_eq!(liste.as_array().unwrap().len(), 1);
+    assert!(enthaelt_kanal(&liste, &kanal_id), "{liste}");
 }
 
 #[tokio::test]
@@ -1360,10 +1377,14 @@ async fn die_vorschau_zeigt_die_rechte_der_rolle_je_kanal() {
     // @everyone (16224) plus MANAGE_MESSAGES (128) — und nicht die Rechte
     // dessen, der hinschaut.
     assert_eq!(ansicht["permissions"], "16352");
+    // Der Kanal mit der Ueberschreibung, nicht der erste: die Vorlage legt
+    // "allgemein" mit an, und dort gilt unveraendert die Serverebene.
     let kanaele = ansicht["channels"].as_array().unwrap();
-    assert_eq!(kanaele.len(), 1);
-    assert_eq!(kanaele[0]["channel_id"], kanal_id);
-    assert_eq!(kanaele[0]["permissions"], "16352");
+    let dieser = kanaele
+        .iter()
+        .find(|k| k["channel_id"] == serde_json::json!(kanal_id))
+        .unwrap_or_else(|| panic!("Kanal fehlt in der Vorschau: {ansicht}"));
+    assert_eq!(dieser["permissions"], "16352");
 }
 
 #[tokio::test]

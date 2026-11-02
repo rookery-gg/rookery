@@ -297,6 +297,9 @@ async fn die_mitgliederliste_ist_nach_user_id_sortiert() {
                 id,
                 name: "Die Kraehen".to_owned(),
                 owner_id: g.next_id(),
+                description: String::new(),
+                icon: None,
+                banner: None,
             })
             .await
             .unwrap();

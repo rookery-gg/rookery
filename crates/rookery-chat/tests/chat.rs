@@ -551,7 +551,10 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
 async fn eine_neue_gilde_hat_genau_eine_rolle_und_das_ist_everyone() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
 
     let rollen = chat.roles(gilde.id, a).await.unwrap();
     assert_eq!(rollen.len(), 1);
@@ -575,7 +578,10 @@ async fn ein_nichtmitglied_bekommt_auf_jeden_rollenpfad_404() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let fremd = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, None, "Wache", Permissions::NONE, 3).await;
 
     for status in [
@@ -615,13 +621,16 @@ async fn ohne_manage_channels_laesst_sich_kein_kanal_anlegen() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
 
     // 403 und nicht 404: b sieht die Gilde, ihm fehlt nur das Recht. Dass es
     // sie gibt, weiss er schon.
     let err = chat
-        .create_channel(gilde.id, b, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, b, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap_err();
     assert_eq!(err.status().as_u16(), 403, "{err}");
@@ -637,7 +646,7 @@ async fn ohne_manage_channels_laesst_sich_kein_kanal_anlegen() {
     )
     .await;
     assert!(chat
-        .create_channel(gilde.id, b, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, b, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .is_ok());
 }
@@ -647,14 +656,17 @@ async fn ein_kanal_ohne_view_channel_fehlt_in_der_liste_und_gibt_404() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let offen = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     let geheim = chat
-        .create_channel(gilde.id, a, "rat", ChannelKind::Text, 1)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("rat", 1))
         .await
         .unwrap();
 
@@ -744,10 +756,13 @@ async fn ohne_send_messages_gibt_es_403_und_nicht_404() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "ankuendigungen", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("ankuendigungen", 0))
         .await
         .unwrap();
     chat.set_overwrite(
@@ -790,10 +805,13 @@ async fn niemand_setzt_rechte_die_er_selbst_nicht_hat() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     rolle_fuer(
@@ -864,7 +882,10 @@ async fn die_hierarchie_entscheidet_bei_der_zuweisung() {
     let a = nutzer(1);
     let b = nutzer(2);
     let c = nutzer(3);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     chat.join_guild(gilde.id, c).await.unwrap();
 
@@ -926,7 +947,10 @@ async fn eine_zuweisung_ohne_rolle_oder_mitglied_ist_kein_serverfehler() {
     // beheben kann, ist das die falsche Antwort.
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, None, "Wache", Permissions::NONE, 3).await;
 
     let err = chat
@@ -956,7 +980,10 @@ async fn an_everyone_lassen_sich_nur_die_rechte_aendern() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
 
     // Der Inhaber darf die Untergrenze verschieben.
@@ -1044,9 +1071,12 @@ async fn allow_und_deny_derselben_ueberschreibung_duerfen_sich_nicht_schneiden()
     // in beide Mengen schreibt, meint etwas, das er nicht haben kann.
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -1069,9 +1099,12 @@ async fn allow_und_deny_derselben_ueberschreibung_duerfen_sich_nicht_schneiden()
 async fn ueberschreibungen_brauchen_ein_ziel_das_es_gibt() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -1103,10 +1136,13 @@ async fn eine_rolle_loeschen_raeumt_ihre_ueberschreibungen_weg() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, Some(b), "Wache", Permissions::NONE, 3).await;
@@ -1145,7 +1181,10 @@ async fn umsortieren_prueft_jede_alte_und_jede_neue_position() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let wache = rolle_fuer(
         &chat,
@@ -1207,14 +1246,17 @@ async fn als_rolle_anzeigen_rechnet_auf_dem_server_und_schreibt_nichts() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let offen = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     let geheim = chat
-        .create_channel(gilde.id, a, "rat", ChannelKind::Text, 1)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("rat", 1))
         .await
         .unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, None, "Rat", Permissions::NONE, 3).await;
@@ -1266,7 +1308,10 @@ async fn die_mitgliederliste_traegt_die_rollen_ohne_everyone() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, Some(b), "Wache", Permissions::NONE, 3).await;
 
@@ -1290,9 +1335,12 @@ async fn jede_rollenaenderung_erzeugt_ihr_ereignis() {
     let (chat, events) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
@@ -1392,7 +1440,10 @@ async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {
     let (chat, events) = chat();
     let a = nutzer(1);
 
-    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
     chat.create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();

@@ -1451,6 +1451,9 @@ async fn mit_gilde(db: &Db, g: &Generator, nutzername: &str) -> (Snowflake, Snow
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: besitzer,
+            description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -1734,6 +1737,8 @@ async fn ueberschreibung_setzen_ersetzen_loeschen() {
             guild_id: gilde_id,
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         })
         .await
@@ -1834,6 +1839,8 @@ async fn delete_for_target_raeumt_eine_ganze_gilde_auf() {
                 guild_id: gilde,
                 kind: ChannelKind::Text,
                 name: name.to_owned(),
+                topic: String::new(),
+                parent_id: None,
                 position: 0,
             })
             .await
