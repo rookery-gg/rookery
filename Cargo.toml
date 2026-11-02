@@ -5,7 +5,11 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+# Nicht frei gewaehlt, sondern vom Abhaengigkeitsbaum erzwungen: icu 2.4
+# (ueber idna, ueber url) verlangt 1.88, home 0.5.12 ebenfalls. Hier stand
+# lange 1.75, was niemandem auffiel, weil die CI mit stable baut. Gemerkt
+# hat es erst ein Bau auf Debian 13, dessen rustc 1.85 liefert.
+rust-version = "1.88"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/rookery-gg/rookery"
 authors = ["Rookery contributors"]
