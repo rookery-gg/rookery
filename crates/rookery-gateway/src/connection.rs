@@ -282,26 +282,36 @@ async fn verwerfen<U, S, C>(state: &GatewayState<U, S, C>, session: Snowflake, g
     }
 }
 
-/// Ob eine Sitzung ihren Socket ueberdauern darf.
+/// Was mit einer Sitzung geschieht, wenn ihr Socket endet.
+#[derive(Debug, PartialEq, Eq)]
+enum Ausklang {
+    /// Weiterlaufen und ablegen, bis das Resume-Fenster ablaeuft.
+    Nachklingen,
+    /// Wegwerfen: diese Sitzung ist zu Ende.
+    Verwerfen,
+    /// Nichts tun. Sie gehoert einem anderen Socket.
+    Fremd,
+}
+
+/// Was nach dem Schliessen mit der Sitzung zu tun ist.
 ///
-/// Zustimmend aufgezaehlt, nicht ablehnend: eine Sitzung, die nicht
-/// fortgesetzt werden darf, darf es unter keinen Umstaenden. Ein
-/// Schliessgrund, der hier noch nicht steht, bedeutet darum "nicht
-/// fortsetzbar" — der Client bekommt beim Versuch ein ehrliches
+/// [`Ausklang::Nachklingen`] ist zustimmend aufgezaehlt, nicht ablehnend:
+/// eine Sitzung, die nicht fortgesetzt werden darf, darf es unter keinen
+/// Umstaenden. Ein Schliessgrund, der dort noch nicht steht, wird
+/// weggeworfen — der Client bekommt beim Versuch ein ehrliches
 /// INVALID_SESSION, und das ist der harmlose Ausgang.
 ///
-/// Nicht dabei und mit Absicht:
+/// Nicht im Nachklang und mit Absicht:
 ///
-/// - **1001**, der Herunterfahrende Prozess. Nachklingen koennte er nicht
+/// - **1001**, der herunterfahrende Prozess. Nachklingen koennte er nicht
 ///   (die Verteilung ist zu), und ein Puffer ohne Schreiber ist genau die
 ///   stille Luecke. Nach einem Deploy identifizieren Clients neu. Das zu
 ///   verbessern ist Sache von `RECONNECT` und einer Uebergabe zwischen
 ///   Knoten.
 /// - Alles, was der Client falsch gemacht hat, und alles, wo schon ein
 ///   `INVALID_SESSION` hinausging.
-const fn darf_nachklingen(code: u16) -> bool {
-    matches!(
-        code,
+const fn ausklang(code: u16) -> Ausklang {
+    match code {
         // Der Client hat sich ordentlich abgemeldet — und kommt doch oft
         // wieder: ein Handy, das in den Hintergrund geht, schliesst sauber.
         1000
@@ -309,8 +319,16 @@ const fn darf_nachklingen(code: u16) -> bool {
         | close_code::UNKNOWN_ERROR
         // Kein Herzschlag mehr. Der Client ist weg, ohne etwas falsch
         // gemacht zu haben — genau der Mobilfunkwechsel.
-        | close_code::SESSION_TIMED_OUT
-    )
+        | close_code::SESSION_TIMED_OUT => Ausklang::Nachklingen,
+        // Hier darf gerade *nicht* weggeworfen werden: ein anderer Socket
+        // fuehrt diese Sitzung weiter, und der braucht ihren Puffer. Dass
+        // dieser Fall eine eigene Antwort braucht, hat kein Test gezeigt,
+        // sondern ein Blick in die Schluessel von Redis nach einem Lauf
+        // gegen den echten Dienst: die Sitzung war weg, obwohl die neue
+        // Verbindung noch lief.
+        close_code::SESSION_SUPERSEDED => Ausklang::Fremd,
+        _ => Ausklang::Verwerfen,
+    }
 }
 
 /// Haelt die Sitzung am Leben, nachdem der Socket weg ist.
@@ -332,9 +350,13 @@ async fn nachklang<U, S, C>(
     mut events: Receiver<Arc<Envelope>>,
     closing: &Closing,
 ) {
-    if !darf_nachklingen(closing.code) {
-        verwerfen(state, sitzung.session, "nicht fortsetzbar").await;
-        return;
+    match ausklang(closing.code) {
+        Ausklang::Nachklingen => {}
+        Ausklang::Verwerfen => {
+            verwerfen(state, sitzung.session, "nicht fortsetzbar").await;
+            return;
+        }
+        Ausklang::Fremd => return,
     }
 
     tracing::debug!(

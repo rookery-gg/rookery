@@ -877,6 +877,30 @@ async fn eine_uebernahme_schliesst_die_alte_verbindung() {
     assert_eq!(m.content, "an die neue");
     // Die alte wird geschlossen, ohne den Rahmen bekommen zu haben.
     geschlossen_mit(&mut alt, 4012).await;
+
+    // Und die Sitzung gehoert weiter der neuen. Das ist nicht
+    // selbstverstaendlich: die abgeloeste Verbindung durchlaeuft denselben
+    // Ausklang wie jede andere, und wuerde sie dabei wegwerfen, waere die
+    // Sitzung der *lebenden* Verbindung zerstoert. Genau so war es, und
+    // gezeigt hat es kein Test, sondern ein Blick in die Schluessel von
+    // Redis nach einem Lauf gegen den echten Dienst.
+    //
+    // Geprueft wird ueber eine Schonfrist und nicht einmalig: der
+    // Schliessrahmen geht *vor* dem Ausklang hinaus, ein einzelner Blick
+    // direkt danach waere also auch mit dem Fehler oft gruen gewesen.
+    let id = Snowflake::from_raw(ready.session_id.parse().unwrap());
+    let frist = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < frist {
+        assert!(
+            matches!(w.puffer.replay(id, 1).await.unwrap(), Replay::Frames(f) if f.len() == 1),
+            "die abgeloeste Verbindung hat die Sitzung der neuen weggeworfen",
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(neu);
+    let mut dritte = w.begruessen().await;
+    send(&mut dritte, &resume_frame(&a, &ready.session_id, 2)).await;
+    nichts_anliegend(&mut dritte).await;
 }
 
 #[tokio::test]
