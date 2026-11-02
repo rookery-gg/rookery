@@ -410,6 +410,103 @@ impl MessageFlag {
         }
     }
 }
+/// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
+///
+/// Zwei Zeilen je Beziehung, eine pro Richtung, und darum geht dieses
+/// Ereignis an **beide** Seiten -- jeder mit seiner Sicht: wer fragt, bekommt
+/// PENDING_OUTGOING, wer gefragt wird, PENDING_INCOMING. `user_id` ist immer
+/// der Empfaenger; wer es anders liest, zeigt dem Fragenden eine eingehende
+/// Anfrage an sich selbst.
+///
+/// Eine eigene ID hat eine Beziehung nicht: sie **ist** das Paar. Darum
+/// traegt sie `created_at_ms` als Feld, wie GuildMember seinen
+/// `joined_at_ms` -- es steckt in keiner Snowflake, weil es keine gibt.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RelationshipUpdate {
+    #[prost(fixed64, tag="1")]
+    pub user_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub other_id: u64,
+    #[prost(enumeration="RelationshipState", tag="3")]
+    pub state: i32,
+    /// Millisekunden seit Unix-Epoche.
+    #[prost(uint64, tag="4")]
+    pub created_at_ms: u64,
+}
+/// Die Beziehung ist weg: abgelehnt, zurueckgenommen, beendet oder durch
+/// einen Block aufgeloest.
+///
+/// Ein Ereignis fuer alle vier, weil der Client in allen vier Faellen
+/// dasselbe tut: die Zeile aus seiner Liste nehmen. Die Unterscheidung waere
+/// vier Ereignisse mit gleicher Wirkung -- und bei einem Block sogar die
+/// Auskunft, die der Block verhindern soll.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RelationshipDelete {
+    #[prost(fixed64, tag="1")]
+    pub user_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub other_id: u64,
+}
+// Freundschaften und Blocks.
+//
+// Eigene Datei und nicht in guild.proto: dort stehen Gilde, Mitgliedschaft
+// und Kanal, und eine Freundschaft gehoert zu keinem davon. Sie ist eine
+// Beziehung zwischen zwei Nutzern und haengt an keinem Server -- sie in die
+// Datei zu legen, die "guild" im Namen traegt, waere dieselbe Art
+// Fehlablage wie ein `ServerStore` in der Kiste rookery-server.
+//
+// Die verworfene Alternative war message.proto, weil Direktnachrichten die
+// Freundschaft voraussetzen. Das ist aber die Richtung der Fachregel und
+// nicht die der Datenstruktur: eine Nachricht weiss nichts von einer
+// Beziehung, nur der Dienst weiss es.
+
+/// Der Zustand einer Beziehung, aus Sicht **eines** der beiden.
+///
+/// Die Zahlen sind gleichzeitig die der `smallint`-Spalte `relationships.state`
+/// und die Drahtkodierung; sie aendern sich nie. 0 bleibt frei und heisst
+/// "unbekannt bzw. keine Beziehung" -- eine fehlende Beziehung wird nicht
+/// uebertragen, sie ist das Fehlen der Zeile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RelationshipState {
+    Unspecified = 0,
+    /// Ich habe gefragt.
+    PendingOutgoing = 1,
+    /// Der andere hat gefragt.
+    PendingIncoming = 2,
+    Friend = 3,
+    /// Ich habe den anderen blockiert. Einseitig in der Zeile, wirksam in
+    /// beide Richtungen -- und der Blockierte bekommt darueber kein Ereignis.
+    Blocked = 4,
+}
+impl RelationshipState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            RelationshipState::Unspecified => "RELATIONSHIP_STATE_UNSPECIFIED",
+            RelationshipState::PendingOutgoing => "RELATIONSHIP_STATE_PENDING_OUTGOING",
+            RelationshipState::PendingIncoming => "RELATIONSHIP_STATE_PENDING_INCOMING",
+            RelationshipState::Friend => "RELATIONSHIP_STATE_FRIEND",
+            RelationshipState::Blocked => "RELATIONSHIP_STATE_BLOCKED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RELATIONSHIP_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "RELATIONSHIP_STATE_PENDING_OUTGOING" => Some(Self::PendingOutgoing),
+            "RELATIONSHIP_STATE_PENDING_INCOMING" => Some(Self::PendingIncoming),
+            "RELATIONSHIP_STATE_FRIEND" => Some(Self::Friend),
+            "RELATIONSHIP_STATE_BLOCKED" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
 /// Jeder Frame in beide Richtungen.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -557,7 +654,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 52, 53")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -601,6 +698,20 @@ pub mod dispatch {
         ChannelUpdate(super::ChannelUpdate),
         #[prost(message, tag="13")]
         ChannelDelete(super::ChannelDelete),
+        /// 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
+        /// 52 und 53; 50, 51, 54 und 55 gehoeren den uebrigen Teilen desselben
+        /// Schritts (die beiden DM-Kanal-Ereignisse, Pins, Stummschalten) und
+        /// werden hier **nicht** vorsorglich eingetragen -- ein Feld, das heute
+        /// niemand sendet, waere eine Zusage ohne Deckung, und eine Nummer, die
+        /// schon dasteht, verleitet dazu, sie mit dem naechsten Typ zu belegen,
+        /// der gerade passt.
+        ///
+        /// Beide gehen ueber `user.<id>`, nie ueber ein Gilden-Subject: eine
+        /// Freundschaft hat keinen Server.
+        #[prost(message, tag="52")]
+        RelationshipUpdate(super::RelationshipUpdate),
+        #[prost(message, tag="53")]
+        RelationshipDelete(super::RelationshipDelete),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]

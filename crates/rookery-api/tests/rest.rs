@@ -11,7 +11,9 @@ use rookery_api::AppState;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryRelationshipStore,
+};
 use rookery_chat::{Chat, RecordedEvents};
 use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
 use serde_json::{json, Value};
@@ -47,6 +49,7 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
         Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
+        Arc::new(MemoryRelationshipStore::new()),
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
         Arc::clone(&files),
@@ -978,6 +981,21 @@ async fn put_bytes_mit_token(
     .await
 }
 
+/// `PUT` mit Token. Die Beziehungspfade sind die ersten, die es brauchen:
+/// annehmen und blockieren sind idempotent, und darum `PUT` und nicht `POST`.
+async fn put_mit_token(app: &Router, pfad: &str, token: &str) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("PUT")
+            .uri(pfad)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn logo_und_banner_setzen_und_entfernen() {
     let (app, _) = app_mit_dateien();
@@ -1197,4 +1215,201 @@ async fn die_vorlagenliste_kommt_ueber_rest() {
     // Ohne Anmeldung gibt es sie nicht.
     let (status, _, _) = get_roh(&app, "/api/v1/guild-templates", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Die eigene ID zu einem Token.
+async fn eigene_id(app: &Router, token: &str) -> String {
+    let (_, ich) = get_mit_token(app, "/api/v1/users/@me", &format!("Bearer {token}")).await;
+    ich["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn eine_freundschaft_ueber_die_rest_pfade() {
+    // Der ganze Weg: anfragen an einen **exakten** Namen, annehmen,
+    // entfernen. Die IDs stehen als Dezimalstrings in der Antwort, wie
+    // ueberall in dieser API.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let a_id = eigene_id(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user_id"], a_id);
+    assert_eq!(body["other_id"], b_id);
+    assert_eq!(body["state"], "pending_outgoing");
+    assert!(body["created_at_ms"].as_u64().unwrap() > 0, "{body}");
+
+    // Die Gegenseite sieht ihre eigene Sicht derselben Beziehung.
+    let (status, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste.as_array().unwrap().len(), 1);
+    assert_eq!(liste[0]["user_id"], b_id);
+    assert_eq!(liste[0]["state"], "pending_incoming");
+    // Der Anzeigename des anderen steht hier nicht: dafuer gibt es
+    // GET /api/v1/users/{id}, und zwei Quellen fuer denselben Namen waeren
+    // eine zu viel.
+    assert!(liste[0].get("display_name").is_none(), "{liste}");
+
+    let (status, body) =
+        put_mit_token(&app, &format!("/api/v1/users/@me/relationships/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "friend");
+
+    // Entfernen: dieselbe Route wie Ablehnen und Zuruecknehmen.
+    let (status, _) =
+        delete_mit_token(&app, &format!("/api/v1/users/@me/relationships/{b_id}"), &a).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(liste.as_array().unwrap().len(), 0, "{liste}");
+}
+
+#[tokio::test]
+async fn ein_unbekannter_name_und_ein_block_geben_dieselbe_antwort() {
+    // Der Punkt, auf den es ankommt: wer blockiert wurde, soll es nicht an
+    // einer anderen Antwort merken als jemand, der einen Namen raet, den es
+    // nicht gibt. Darum werden die beiden Antworten hier **verglichen** und
+    // nicht nur je einzeln geprueft.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let a_id = eigene_id(&app, &a).await;
+
+    let (status_unbekannt, unbekannt) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "gibtsnicht"}),
+    )
+    .await;
+    assert_eq!(status_unbekannt, StatusCode::NOT_FOUND, "{unbekannt}");
+
+    // b blockiert a; a fragt b an.
+    let (status, body) = put_mit_token(&app, &format!("/api/v1/users/@me/blocks/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "blocked");
+
+    let (status_blockiert, blockiert) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status_blockiert, status_unbekannt);
+    // Gleiche Form, gleicher Code, gleicher Text — nur die Instanz-URL
+    // darf sich unterscheiden, und die tut es hier nicht einmal.
+    assert_eq!(blockiert, unbekannt, "unterscheidbare Antworten");
+
+    // a sieht in seiner Liste nichts davon.
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(liste.as_array().unwrap().len(), 0, "{liste}");
+
+    // Und nach dem Entblocken geht es wieder.
+    let (status, _) = delete_mit_token(&app, &format!("/api/v1/users/@me/blocks/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn der_name_wird_exakt_genommen_und_nicht_gesucht() {
+    // Gross- und Kleinschreibung spielt keine Rolle — `username` ist
+    // ohnehin unabhaengig davon eindeutig. Ein **Teil** des Namens findet
+    // dagegen niemanden: es gibt keine Suche, und das ist Absicht.
+    let app = app();
+    let a = mit_token(&app).await;
+    zweites_token(&app).await;
+
+    for name in ["doh", "dohle2", "ohle", "*"] {
+        let (status, body) = post_mit_token(
+            &app,
+            "/api/v1/users/@me/relationships",
+            &a,
+            json!({"username": name}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
+    }
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "DoHlE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn eine_anfrage_an_sich_selbst_gibt_400_und_nennt_das_feld() {
+    // 400 und nicht 404: dass es den Nutzer gibt, weiss der Aufrufer — er
+    // ist es selbst.
+    let app = app();
+    let a = mit_token(&app).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "kraehe"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["field"], "user_id", "{body}");
+}
+
+#[tokio::test]
+async fn die_beziehungspfade_brauchen_ein_token() {
+    let app = app();
+    let id = "123";
+    for (methode, pfad) in [
+        ("GET", "/api/v1/users/@me/relationships".to_owned()),
+        ("POST", "/api/v1/users/@me/relationships".to_owned()),
+        ("PUT", format!("/api/v1/users/@me/relationships/{id}")),
+        ("DELETE", format!("/api/v1/users/@me/relationships/{id}")),
+        ("PUT", format!("/api/v1/users/@me/blocks/{id}")),
+        ("DELETE", format!("/api/v1/users/@me/blocks/{id}")),
+    ] {
+        let (status, body) = anfrage(
+            &app,
+            Request::builder()
+                .method(methode)
+                .uri(&pfad)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"username": "dohle"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}: {body}");
+    }
 }

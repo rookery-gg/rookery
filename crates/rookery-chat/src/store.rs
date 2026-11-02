@@ -5,7 +5,7 @@
 //! [`crate::Chat`] merkt den Unterschied nicht.
 //!
 //! Ein Unterschied ist Absicht. `UserStore` und `SessionStore` werden als
-//! Typparameter durchgereicht; diese drei stehen hinter `dyn`. Statisch
+//! Typparameter durchgereicht; diese vier stehen hinter `dyn`. Statisch
 //! waeren es sechs Typparameter an jedem Handler der REST-API, und der
 //! virtuelle Aufruf ist neben einer Datenbankrunde nicht messbar.
 
@@ -19,6 +19,7 @@ use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
 use crate::model::{Channel, Guild, GuildMember, Message, Page};
+use crate::relationship::{Relationship, RelationshipState};
 
 /// Gilden und ihre Mitglieder.
 #[async_trait]
@@ -295,6 +296,149 @@ pub trait MessageStore: Send + Sync + 'static {
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error>;
 }
 
+/// Freundschaften und Blocks.
+///
+/// Die Methoden sind auf die **Uebergaenge** zugeschnitten und nicht auf
+/// einzelne Zeilen. Das ist der ganze Punkt: eine Beziehung sind zwei
+/// Zeilen, eine pro Richtung, und sie muessen im Takt bleiben. Gaebe es hier
+/// ein `insert(Relationship)` und ein `update(..)`, muesste jeder Aufrufer
+/// daran denken, beide Richtungen zu schreiben — und genau das vergisst
+/// irgendwann einer. So gibt es je Uebergang **eine** Methode, und die
+/// Verantwortung liegt an einer Stelle.
+///
+/// In PostgreSQL laufen die mehrzeiligen Uebergaenge in **einer**
+/// Transaktion. Eine halbe Freundschaft — einer sieht einen Freund, der
+/// andere eine offene Anfrage — ist ein Zustand, aus dem keine Seite
+/// herauskommt: wer annehmen will, hat nichts anzunehmen, und wer entfernen
+/// will, entfernt nur seine eigene Zeile.
+#[async_trait]
+pub trait RelationshipStore: Send + Sync + 'static {
+    /// Alle Beziehungen eines Nutzers, aufsteigend nach `other_id`.
+    ///
+    /// Das ist die Liste fuer die Reiter „Freunde", „Ausstehend" und
+    /// „Blockiert": alle vier Zustaende in einer Abfrage, weil der Client sie
+    /// ohnehin zusammen anzeigt und drei Abfragen dieselben Zeilen dreimal
+    /// lesen wuerden.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error>;
+
+    /// Die Zeile, die `a` gehoert — also `a`s Sicht auf `b`.
+    ///
+    /// Nicht „die Beziehung zwischen beiden": die gibt es als einzelnes Ding
+    /// nicht, nur zwei Sichten darauf. Welche gemeint ist, steht in der
+    /// Reihenfolge der Parameter.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error>;
+
+    /// Stellt eine Anfrage und schreibt **beide** Zeilen.
+    ///
+    /// `from` bekommt [`RelationshipState::PendingOutgoing`], `to` bekommt
+    /// [`RelationshipState::PendingIncoming`]. Zurueck kommt die Zeile von
+    /// `from` — das ist die, die der Aufrufer dem Fragenden antwortet.
+    ///
+    /// Idempotent ueber den Zustand: stehen die Zeilen schon so da, bleibt
+    /// es dabei. Ein vorhandener anderer Zustand wird ueberschrieben; wann
+    /// das erlaubt ist, entscheidet der Dienst und nicht der Speicher.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error>;
+
+    /// Nimmt eine Anfrage an und setzt **beide** Zeilen auf
+    /// [`RelationshipState::Friend`].
+    ///
+    /// Zurueck kommt die Zeile von `user_id`. Dass dort vorher eine
+    /// eingehende Anfrage stand, prueft der Dienst.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Beziehung nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error>;
+
+    /// Loescht **beide** Zeilen.
+    ///
+    /// Deckt drei Dinge ab, die derselbe Vorgang sind: eine Anfrage
+    /// ablehnen, eine eigene Anfrage zuruecknehmen, eine Freundschaft
+    /// beenden. Danach gibt es keine Beziehung mehr, und mehr unterscheiden
+    /// sich die drei im Speicher nicht. Drei Methoden dafuer waeren drei
+    /// Stellen, an denen jemand eine der beiden Richtungen vergessen kann —
+    /// und der Zustand, der dabei entsteht, ist der, aus dem keine Seite
+    /// herauskommt.
+    ///
+    /// Wer nicht in Beziehung stand, ist danach genauso ohne — kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error>;
+
+    /// Blockiert: setzt die Zeile von `user_id` auf
+    /// [`RelationshipState::Blocked`] und **loescht** die Gegenzeile.
+    ///
+    /// Die Gegenzeile wird geloescht und nicht auf „blockiert von" gesetzt,
+    /// weil es diesen Zustand nicht gibt und nicht geben soll: dem
+    /// Blockierten in seiner Liste eine Zeile zu zeigen waere genau die
+    /// Auskunft, die ein Block verhindert. Er sieht, dass die Freundschaft
+    /// weg ist — nicht, warum.
+    ///
+    /// Eine Ausnahme: ist die Gegenzeile **selbst** ein `Blocked`, bleibt
+    /// sie stehen. Ein Block gehoert dem, der ihn gesetzt hat; ihn vom Block
+    /// des anderen loeschen zu lassen hiesse, dass wer zweiter blockiert,
+    /// den ersten stillschweigend entsperrt — und damit koennte ein
+    /// Blockierter durch Blocken und Entblocken den Block gegen sich
+    /// aufheben. Ein gegenseitiger Block sind zwei einseitige Zeilen.
+    ///
+    /// Dass ein Block in **beide** Richtungen wirkt, ist eine Fachregel und
+    /// steht im Dienst, nicht hier: der Speicher kennt nur Zeilen, und
+    /// [`RelationshipStore::is_blocked_either_way`] ist das Werkzeug dafuer.
+    ///
+    /// Idempotent: zweimal blockieren ergibt dieselbe eine Zeile.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error>;
+
+    /// Hebt einen Block auf: loescht **nur** die Zeile von `user_id`, und
+    /// nur, wenn sie [`RelationshipState::Blocked`] ist.
+    ///
+    /// Eigene Methode und nicht [`RelationshipStore::remove`], obwohl beide
+    /// loeschen: `remove` nimmt **beide** Zeilen, und bei einem
+    /// gegenseitigen Block waere die zweite der Block des anderen. Wer
+    /// seinen Block zuruecknimmt, nimmt nicht den des anderen mit.
+    ///
+    /// Dass die Zeile ein Block sein muss, prueft diese Methode selbst und
+    /// nicht nur der Dienst: sonst waere sie der zweite Weg, auf dem eine
+    /// Freundschaft verschwindet, und der eine Weg dafuer ist `remove`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es keinen Block dieses Nutzers gegen den
+    /// anderen gibt; [`Error::Internal`] bei Speicherfehlern.
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error>;
+
+    /// Ob einer der beiden den anderen blockiert hat.
+    ///
+    /// Die Pruefung, die der Dienst vor jeder Anfrage und spaeter vor jeder
+    /// Direktnachricht fuehrt. Eine Methode und nicht zwei
+    /// [`RelationshipStore::between`]-Aufrufe: so ist es in PostgreSQL eine
+    /// Abfrage, und der Aufrufer kann nicht die eine Richtung pruefen und
+    /// die andere vergessen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error>;
+}
+
 // Ein geteilter Speicher ist der Normalfall. Ohne diese Weiterleitungen
 // muesste jeder Aufrufer ihn in einen eigenen Typ wickeln.
 #[async_trait]
@@ -422,6 +566,41 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
         (**self).delete_for_channel(channel_id).await
+    }
+}
+
+#[async_trait]
+impl<T: RelationshipStore> RelationshipStore for std::sync::Arc<T> {
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        (**self).for_user(user_id).await
+    }
+
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error> {
+        (**self).between(a, b).await
+    }
+
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error> {
+        (**self).request(from, to).await
+    }
+
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        (**self).accept(user_id, other_id).await
+    }
+
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        (**self).remove(a, b).await
+    }
+
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        (**self).block(user_id, other_id).await
+    }
+
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        (**self).unblock(user_id, other_id).await
+    }
+
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error> {
+        (**self).is_blocked_either_way(a, b).await
     }
 }
 
@@ -859,5 +1038,141 @@ impl MessageStore for MemoryMessageStore {
             .count() as u64;
         messages.retain(|_, m| m.channel_id != channel_id);
         Ok(count)
+    }
+}
+
+/// Freundschaften im Arbeitsspeicher.
+///
+/// Eine Abbildung vom Paar auf die Zeile, genau wie `relationships` in
+/// PostgreSQL ihren Primaerschluessel `(user_id, other_id)` hat. Die zweite
+/// Richtung ist ein zweiter Eintrag und kein Spiegel, den dieser Typ
+/// berechnet: haette er ihn berechnet, waere das eine zweite Wahrheit neben
+/// der Datenbank, und die Tests gegen den Arbeitsspeicher wuerden einen
+/// Takt pruefen, den PostgreSQL so nicht halten muss.
+#[derive(Debug, Default)]
+pub struct MemoryRelationshipStore {
+    zeilen: RwLock<HashMap<(u64, u64), Relationship>>,
+}
+
+impl MemoryRelationshipStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Setzt eine Zeile auf einen Zustand, ohne ihren Zeitpunkt zu
+    /// verruecken.
+    ///
+    /// Der Zeitpunkt ist der der **Beziehung** und nicht der des letzten
+    /// Uebergangs: eine angenommene Freundschaft soll weiter zeigen, wann
+    /// sie angefragt wurde. In PostgreSQL macht das dasselbe wie
+    /// `ON CONFLICT … DO UPDATE SET state = …`, das `created_at` stehen
+    /// laesst.
+    fn setzen(
+        zeilen: &mut HashMap<(u64, u64), Relationship>,
+        user_id: Snowflake,
+        other_id: Snowflake,
+        state: RelationshipState,
+    ) -> Relationship {
+        let zeile = zeilen
+            .entry((user_id.raw(), other_id.raw()))
+            .or_insert_with(|| Relationship {
+                user_id,
+                other_id,
+                state,
+                created_at_ms: now_ms(),
+            });
+        zeile.state = state;
+        *zeile
+    }
+}
+
+#[async_trait]
+impl RelationshipStore for MemoryRelationshipStore {
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        let zeilen = self.zeilen.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Relationship> = zeilen
+            .values()
+            .filter(|r| r.user_id == user_id)
+            .copied()
+            .collect();
+        gefunden.sort_unstable_by_key(|r| r.other_id);
+        Ok(gefunden)
+    }
+
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error> {
+        Ok(self
+            .zeilen
+            .read()
+            .map_err(poisoned)?
+            .get(&(a.raw(), b.raw()))
+            .copied())
+    }
+
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error> {
+        // Beide Zeilen unter **einer** Sperre, aus demselben Grund, aus dem
+        // sie in PostgreSQL in einer Transaktion stehen: dazwischen darf
+        // niemand einen halben Zustand lesen.
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let meine = Self::setzen(&mut zeilen, from, to, RelationshipState::PendingOutgoing);
+        Self::setzen(&mut zeilen, to, from, RelationshipState::PendingIncoming);
+        Ok(meine)
+    }
+
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        if !zeilen.contains_key(&(user_id.raw(), other_id.raw())) {
+            return Err(Error::not_found("Freundschaftsanfrage"));
+        }
+        let meine = Self::setzen(&mut zeilen, user_id, other_id, RelationshipState::Friend);
+        Self::setzen(&mut zeilen, other_id, user_id, RelationshipState::Friend);
+        Ok(meine)
+    }
+
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        zeilen.remove(&(a.raw(), b.raw()));
+        zeilen.remove(&(b.raw(), a.raw()));
+        Ok(())
+    }
+
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let meine = Self::setzen(&mut zeilen, user_id, other_id, RelationshipState::Blocked);
+        // Die Gegenzeile geht weg und wird nicht auf einen Zustand gesetzt:
+        // „blockiert von" gibt es nicht, und es soll es nicht geben. Ein
+        // Block des anderen bleibt aber stehen — er gehoert ihm.
+        let gegen = (other_id.raw(), user_id.raw());
+        if zeilen
+            .get(&gegen)
+            .is_some_and(|r| r.state != RelationshipState::Blocked)
+        {
+            zeilen.remove(&gegen);
+        }
+        Ok(meine)
+    }
+
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let schluessel = (user_id.raw(), other_id.raw());
+        if !zeilen
+            .get(&schluessel)
+            .is_some_and(|r| r.state == RelationshipState::Blocked)
+        {
+            return Err(Error::not_found("Block"));
+        }
+        zeilen.remove(&schluessel);
+        Ok(())
+    }
+
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error> {
+        let zeilen = self.zeilen.read().map_err(poisoned)?;
+        let blockiert = |x: Snowflake, y: Snowflake| {
+            zeilen
+                .get(&(x.raw(), y.raw()))
+                .is_some_and(|r| r.state == RelationshipState::Blocked)
+        };
+        Ok(blockiert(a, b) || blockiert(b, a))
     }
 }

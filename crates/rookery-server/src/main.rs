@@ -33,7 +33,7 @@ use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
     ChannelStore, GuildStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
-    MessageStore,
+    MemoryRelationshipStore, MessageStore, RelationshipStore,
 };
 use rookery_chat::Chat;
 use rookery_core::{telemetry, Config};
@@ -86,10 +86,13 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             store.users(),
             store.sessions(),
-            Arc::new(store.guilds()),
-            Arc::new(store.channels()),
-            Arc::new(store.messages()),
-            Arc::new(store.files()),
+            Speicher {
+                guilds: Arc::new(store.guilds()),
+                channels: Arc::new(store.channels()),
+                messages: Arc::new(store.messages()),
+                relationships: Arc::new(store.relationships()),
+                files: Arc::new(store.files()),
+            },
         )
         .await
     } else {
@@ -110,13 +113,35 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             Arc::new(MemoryUserStore::new()),
             Arc::new(MemorySessionStore::new()),
-            Arc::new(MemoryGuildStore::new()),
-            Arc::new(MemoryChannelStore::new()),
-            Arc::new(MemoryMessageStore::new()),
-            Arc::new(MemoryFileStore::new()),
+            Speicher {
+                guilds: Arc::new(MemoryGuildStore::new()),
+                channels: Arc::new(MemoryChannelStore::new()),
+                messages: Arc::new(MemoryMessageStore::new()),
+                relationships: Arc::new(MemoryRelationshipStore::new()),
+                files: Arc::new(MemoryFileStore::new()),
+            },
         )
         .await
     }
+}
+
+/// Die Speicher hinter dem Chat-Dienst, in einem Buendel.
+///
+/// Sie stehen zusammen in einer Struktur und nicht einzeln in der
+/// Parameterliste von [`serve`], weil ihre Zahl mit jedem Schritt waechst --
+/// zu Gilden, Kanaelen und Nachrichten sind Dateien und Beziehungen
+/// gekommen, und Rollen werden folgen. Eine Liste aus acht Parametern
+/// gleichen Typs ist die Stelle, an der zwei davon vertauscht werden, ohne
+/// dass der Uebersetzer etwas merkt: `Arc<dyn ChannelStore>` und
+/// `Arc<dyn MessageStore>` sind beides Zeiger auf ein Trait, und wer sie
+/// an der Aufrufstelle verwechselt, bekommt Nachrichten im Kanalspeicher.
+/// Mit Feldnamen ist das ein Fehler beim Uebersetzen.
+struct Speicher {
+    guilds: Arc<dyn GuildStore>,
+    channels: Arc<dyn ChannelStore>,
+    messages: Arc<dyn MessageStore>,
+    relationships: Arc<dyn RelationshipStore>,
+    files: Arc<dyn FileStore>,
 }
 
 /// Baut die Router um einen Speicher und bedient sie, bis ein Signal kommt.
@@ -124,15 +149,19 @@ async fn serve<U, S>(
     cfg: Config,
     users: U,
     sessions: S,
-    guilds: Arc<dyn GuildStore>,
-    channels: Arc<dyn ChannelStore>,
-    messages: Arc<dyn MessageStore>,
-    files: Arc<dyn FileStore>,
+    speicher: Speicher,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     U: UserStore,
     S: SessionStore,
 {
+    let Speicher {
+        guilds,
+        channels,
+        messages,
+        relationships,
+        files,
+    } = speicher;
     // Der Resume-Puffer entscheidet sich hier, wie der Speicher, und aus
     // demselben Grund: alles dahinter kennt nur das Trait.
     let resume: Arc<dyn ResumeBuffer> = match cfg.redis_url.as_deref() {
@@ -204,6 +233,7 @@ where
         Arc::clone(&guilds),
         channels,
         messages,
+        relationships,
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),

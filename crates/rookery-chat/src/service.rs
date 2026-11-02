@@ -11,7 +11,8 @@ use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{self, Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
-use crate::store::{ChannelStore, GuildStore, MessageStore};
+use crate::relationship::{Relationship, RelationshipState};
+use crate::store::{ChannelStore, GuildStore, MessageStore, RelationshipStore};
 
 /// Eine Kategorie einer Vorlage samt der Kanaele, die darin entstehen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,10 +180,22 @@ pub const fn guild_templates() -> &'static [GuildTemplate] {
 /// /api/v1/users/@me/channels`, die Teilnehmerpfade und das Verteilen je
 /// Teilnehmer. Bis dahin kann es keinen Kanal ohne Server geben, und die
 /// Stellen, die ihn behandeln muessten, sagen das an sich selbst.
+///
+/// **Freundschaften** sind vollstaendig da — mit einer Ausnahme, und die ist
+/// Absicht: dieser Dienst kennt **keine Nutzer, nur IDs**, und das soll so
+/// bleiben. Die Suche nach einem exakten Benutzernamen gehoert darum nicht
+/// hierher, sondern in den REST-Handler, der sie mit
+/// `rookery_auth::Auth::user_by_username` fuehrt und dann mit zwei IDs
+/// hereinkommt. Das ist der Grund, warum `POST
+/// /api/v1/users/@me/relationships` einen Namen nimmt und
+/// [`Chat::request_friendship`] zwei IDs: einen `UserStore` hier
+/// hereinzuziehen, nur damit die Signatur huebscher aussieht, waere eine
+/// Abhaengigkeit von `rookery-auth` fuer eine einzige Zeile.
 pub struct Chat {
     guilds: Arc<dyn GuildStore>,
     channels: Arc<dyn ChannelStore>,
     messages: Arc<dyn MessageStore>,
+    relationships: Arc<dyn RelationshipStore>,
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
     files: Arc<Files>,
@@ -203,6 +216,7 @@ impl Chat {
         guilds: Arc<dyn GuildStore>,
         channels: Arc<dyn ChannelStore>,
         messages: Arc<dyn MessageStore>,
+        relationships: Arc<dyn RelationshipStore>,
         ids: Arc<Generator>,
         events: Arc<dyn EventSink>,
         files: Arc<Files>,
@@ -211,6 +225,7 @@ impl Chat {
             guilds,
             channels,
             messages,
+            relationships,
             ids,
             events,
             files,
@@ -1019,6 +1034,331 @@ impl Chat {
         self.messages.page(channel_id, page).await
     }
 
+    // ── Freundschaften ──────────────────────────────────────────────────
+    //
+    // Der Dienst bekommt hier **zwei IDs** und keinen Namen. Die Suche nach
+    // dem exakten Benutzernamen fuehrt der REST-Handler, weil dieses Crate
+    // keine Nutzer kennt — die Begruendung steht an [`Chat`].
+
+    /// Stellt eine Freundschaftsanfrage.
+    ///
+    /// Idempotent in jeder Richtung, in der es etwas zu wiederholen gibt:
+    /// eine bestehende Freundschaft und eine schon gestellte Anfrage kommen
+    /// unveraendert zurueck.
+    ///
+    /// Liegt eine Anfrage des anderen vor, **nimmt dieser Aufruf sie an**.
+    /// Zwei gegenlaeufige Anfragen sind eine Freundschaft, und zwei Klicks
+    /// dafuer zu verlangen waere eine Huerde ohne Zweck — wer gerade selbst
+    /// fragt, will offensichtlich befreundet sein.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei einer Anfrage an sich selbst;
+    /// [`Error::NotFound`], wenn einer der beiden den anderen blockiert hat
+    /// — und zwar dieselbe Antwort wie bei einem unbekannten Namen, damit
+    /// niemand an der Antwort merkt, dass er blockiert wurde;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn request_friendship(
+        &self,
+        from: Snowflake,
+        to: Snowflake,
+    ) -> Result<Relationship, Error> {
+        nicht_man_selbst(from, to)?;
+        self.nicht_blockiert(from, to).await?;
+
+        match self.relationships.between(from, to).await? {
+            // Schon befreundet oder schon gefragt: nichts zu tun, und auch
+            // kein Ereignis — der Client hat beides schon.
+            Some(
+                bestand @ Relationship {
+                    state: RelationshipState::Friend | RelationshipState::PendingOutgoing,
+                    ..
+                },
+            ) => Ok(bestand),
+            // Der andere hat schon gefragt: das nimmt seine Anfrage an.
+            Some(Relationship {
+                state: RelationshipState::PendingIncoming,
+                ..
+            }) => self.freundschaft_besiegeln(from, to).await,
+            // `Blocked` faengt `nicht_blockiert` ab; der Zweig steht
+            // ausgeschrieben da, damit ein neuer Zustand hier einen
+            // Uebersetzungsfehler ergibt und nicht in einem Wildcard
+            // verschwindet.
+            Some(Relationship {
+                state: RelationshipState::Blocked,
+                ..
+            }) => Err(Error::not_found("Nutzer")),
+            None => {
+                let meine = self.relationships.request(from, to).await?;
+                tracing::info!(user_id = %from, other_id = %to, "Freundschaft angefragt");
+                self.beiden_sagen(
+                    meine,
+                    gegenstueck(&meine, RelationshipState::PendingIncoming),
+                )
+                .await;
+                Ok(meine)
+            }
+        }
+    }
+
+    /// Nimmt eine Freundschaftsanfrage an.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei sich selbst; [`Error::NotFound`], wenn
+    /// es keine eingehende Anfrage gibt oder einer den anderen blockiert
+    /// hat; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn accept_friendship(
+        &self,
+        user_id: Snowflake,
+        other_id: Snowflake,
+    ) -> Result<Relationship, Error> {
+        nicht_man_selbst(user_id, other_id)?;
+        self.nicht_blockiert(user_id, other_id).await?;
+
+        let fehlt = || Error::not_found("Freundschaftsanfrage");
+        match self.relationships.between(user_id, other_id).await? {
+            Some(Relationship {
+                state: RelationshipState::PendingIncoming,
+                ..
+            }) => self.freundschaft_besiegeln(user_id, other_id).await,
+            // Schon befreundet: idempotent, damit ein zweiter Klick auf
+            // „Annehmen" nicht als Fehler zurueckkommt.
+            Some(
+                bestand @ Relationship {
+                    state: RelationshipState::Friend,
+                    ..
+                },
+            ) => Ok(bestand),
+            // Die eigene ausgehende Anfrage kann man nicht annehmen — es
+            // gibt nichts anzunehmen, und darum dieselbe Antwort wie bei
+            // keiner Anfrage. Ein eigener Fehler dafuer waere die Auskunft
+            // „du hast gefragt, nicht er", und die steht schon in der Liste.
+            Some(Relationship {
+                state: RelationshipState::PendingOutgoing | RelationshipState::Blocked,
+                ..
+            })
+            | None => Err(fehlt()),
+        }
+    }
+
+    /// Lehnt eine Anfrage ab — und nimmt mit demselben Aufruf eine eigene
+    /// zurueck.
+    ///
+    /// Beides ist derselbe Vorgang: die Beziehung gibt es danach nicht mehr.
+    /// Der eigene Name steht hier, weil die Oberflaeche zwei Knoepfe hat;
+    /// die Wirkung ist die von [`Chat::remove_friendship`], und mehr als
+    /// diese Weiterleitung soll es davon nicht geben.
+    ///
+    /// # Fehler
+    ///
+    /// Siehe [`Chat::remove_friendship`].
+    pub async fn decline_friendship(
+        &self,
+        user_id: Snowflake,
+        other_id: Snowflake,
+    ) -> Result<(), Error> {
+        self.remove_friendship(user_id, other_id).await
+    }
+
+    /// Beendet eine Freundschaft oder loescht eine ausstehende Anfrage.
+    ///
+    /// Loescht **beide** Zeilen und sagt es beiden Seiten. Wer in keiner
+    /// Beziehung stand, ist danach genauso ohne — kein Fehler, denn eine
+    /// Oberflaeche, deren Liste einen Augenblick alt ist, soll nicht einen
+    /// Fehler zeigen fuer etwas, das schon so ist, wie der Nutzer es wollte.
+    ///
+    /// Ein **Block** wird hierueber nicht aufgehoben: dafuer gibt es
+    /// [`Chat::unblock_user`] und `DELETE /api/v1/users/@me/blocks/{id}`.
+    /// Sonst waere diese Route der zweite, unbeabsichtigte Weg, einen Block
+    /// loszuwerden.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei sich selbst; [`Error::NotFound`], wenn
+    /// die eigene Zeile ein Block ist; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn remove_friendship(
+        &self,
+        user_id: Snowflake,
+        other_id: Snowflake,
+    ) -> Result<(), Error> {
+        nicht_man_selbst(user_id, other_id)?;
+
+        let bestand = self.relationships.between(user_id, other_id).await?;
+        if bestand.is_some_and(|r| r.state == RelationshipState::Blocked) {
+            return Err(Error::not_found("Beziehung"));
+        }
+        if bestand.is_none() {
+            // Nichts da, nichts zu verteilen. Ein Ereignis ueber eine
+            // Beziehung, die es nicht gab, wuerde dem anderen eine
+            // Zustandsaenderung melden, die bei ihm nichts aendert.
+            return Ok(());
+        }
+
+        self.relationships.remove(user_id, other_id).await?;
+        tracing::info!(%user_id, %other_id, "Beziehung geloest");
+        self.beiden_loeschen(user_id, other_id).await;
+        Ok(())
+    }
+
+    /// Blockiert einen Nutzer.
+    ///
+    /// Der Block ist einseitig gespeichert und wirkt in **beide**
+    /// Richtungen: danach kommt von keiner Seite eine Anfrage durch. Eine
+    /// bestehende Freundschaft und ausstehende Anfragen in beide Richtungen
+    /// sind damit beendet — das steckt im Loeschen der Gegenzeile.
+    ///
+    /// Der Blockierte bekommt **kein** Ereignis ueber den Block. Er bekommt
+    /// ein [`Event::RelationshipDelete`], wenn eine Beziehung bestand, und
+    /// mehr nicht: „du wurdest blockiert" waere genau die Auskunft, die ein
+    /// Block verhindern soll.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei sich selbst; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn block_user(
+        &self,
+        user_id: Snowflake,
+        other_id: Snowflake,
+    ) -> Result<Relationship, Error> {
+        nicht_man_selbst(user_id, other_id)?;
+
+        // Vorher nachsehen, weil danach niemand mehr sagen kann, ob der
+        // andere eine Zeile hatte — und davon haengt ab, ob er ein
+        // Loeschereignis bekommt.
+        let hatte_etwas = self
+            .relationships
+            .between(other_id, user_id)
+            .await?
+            .is_some_and(|r| r.state != RelationshipState::Blocked);
+
+        let meine = self.relationships.block(user_id, other_id).await?;
+        tracing::info!(%user_id, %other_id, "Nutzer blockiert");
+
+        self.events
+            .publish(Envelope::to_user(user_id, Event::RelationshipUpdate(meine)))
+            .await;
+        if hatte_etwas {
+            self.events
+                .publish(Envelope::to_user(
+                    other_id,
+                    Event::RelationshipDelete {
+                        user_id: other_id,
+                        other_id: user_id,
+                    },
+                ))
+                .await;
+        }
+        Ok(meine)
+    }
+
+    /// Hebt einen eigenen Block auf.
+    ///
+    /// Danach ist zwischen den beiden nichts mehr — keine Freundschaft, die
+    /// vor dem Block bestand, kommt zurueck. Sie wieder herzustellen hiesse,
+    /// den Zustand vor dem Block vorzuhalten, und das waere eine zweite
+    /// Wahrheit neben der einen Zeile, die es gibt.
+    ///
+    /// Der andere bekommt **kein** Ereignis: er hat nie eines ueber den
+    /// Block bekommen, also gibt es bei ihm auch nichts zurueckzunehmen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei sich selbst; [`Error::NotFound`], wenn
+    /// es diesen Block nicht gibt; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn unblock_user(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        nicht_man_selbst(user_id, other_id)?;
+        self.relationships.unblock(user_id, other_id).await?;
+        tracing::info!(%user_id, %other_id, "Block aufgehoben");
+        self.events
+            .publish(Envelope::to_user(
+                user_id,
+                Event::RelationshipDelete { user_id, other_id },
+            ))
+            .await;
+        Ok(())
+    }
+
+    /// Alle Beziehungen eines Nutzers, nach `other_id` sortiert.
+    ///
+    /// Das ist die Liste fuer alle Reiter zusammen; welcher Reiter eine
+    /// Zeile zeigt, entscheidet ihr [`RelationshipState`].
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn relationships_of(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        self.relationships.for_user(user_id).await
+    }
+
+    /// Bricht ab, wenn einer der beiden den anderen blockiert hat.
+    ///
+    /// **404, genau wie ein unbekannter Name** — und mit demselben Text, den
+    /// `Auth::user_by_username` fuer einen unbekannten Namen gibt. Wer
+    /// blockiert wurde, soll es nicht an einer anderen Antwort merken: ein
+    /// eigener Fehlercode dafuer waere die Auskunft „dieser Nutzer existiert
+    /// und will nichts von dir", und das ist genau die Nachricht, die ein
+    /// Block nicht uebermitteln soll.
+    async fn nicht_blockiert(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        if self.relationships.is_blocked_either_way(a, b).await? {
+            return Err(Error::not_found("Nutzer"));
+        }
+        Ok(())
+    }
+
+    /// Setzt beide Zeilen auf `Friend` und sagt es beiden.
+    ///
+    /// Eine Stelle fuer zwei Wege dorthin — annehmen und die gegenlaeufige
+    /// Anfrage —, damit die Ereignisse nicht zweimal gebaut werden.
+    async fn freundschaft_besiegeln(
+        &self,
+        user_id: Snowflake,
+        other_id: Snowflake,
+    ) -> Result<Relationship, Error> {
+        let meine = self.relationships.accept(user_id, other_id).await?;
+        tracing::info!(%user_id, %other_id, "Freundschaft geschlossen");
+        self.beiden_sagen(meine, gegenstueck(&meine, RelationshipState::Friend))
+            .await;
+        Ok(meine)
+    }
+
+    /// Schickt jeder Seite **ihre** Zeile.
+    ///
+    /// Je ein [`Envelope::to_user`], und genau darum gehoert eine Zeile dem
+    /// Nutzer, dem sie zugestellt wird: der Empfaenger muss nichts drehen,
+    /// um zu wissen, ob er gefragt hat oder gefragt wurde.
+    async fn beiden_sagen(&self, meine: Relationship, seine: Relationship) {
+        self.events
+            .publish(Envelope::to_user(
+                meine.user_id,
+                Event::RelationshipUpdate(meine),
+            ))
+            .await;
+        self.events
+            .publish(Envelope::to_user(
+                seine.user_id,
+                Event::RelationshipUpdate(seine),
+            ))
+            .await;
+    }
+
+    /// Sagt beiden Seiten, dass ihre Zeile weg ist.
+    async fn beiden_loeschen(&self, user_id: Snowflake, other_id: Snowflake) {
+        for (wem, anderer) in [(user_id, other_id), (other_id, user_id)] {
+            self.events
+                .publish(Envelope::to_user(
+                    wem,
+                    Event::RelationshipDelete {
+                        user_id: wem,
+                        other_id: anderer,
+                    },
+                ))
+                .await;
+        }
+    }
+
     /// Prueft die Mitgliedschaft und gibt die Gilde zurueck.
     ///
     /// Ein Nichtmitglied bekommt [`Error::NotFound`] und nicht
@@ -1067,6 +1407,49 @@ impl Chat {
             return Err(Error::not_found("Kanal"));
         }
         Ok(channel)
+    }
+}
+
+/// Eine Beziehung mit sich selbst gibt es nicht.
+///
+/// [`Error::InvalidArgument`] und nicht 404: dass es den Nutzer gibt, weiss
+/// der Aufrufer, er ist es selbst. Hier etwas zu verschweigen waere
+/// Verschweigen ohne Geheimnis.
+///
+/// Das Feld heisst `user_id` und nicht `username`, obwohl der Koerper von
+/// `POST /api/v1/users/@me/relationships` einen Namen traegt: dieser Dienst
+/// bekommt zwei IDen, und der Name, unter dem die zweite nachgeschlagen
+/// wurde, ist hier nicht mehr bekannt. Ihn mitzureichen, nur damit das
+/// Fehlerfeld besser aussieht, waere eine Angabe, die der Dienst sonst
+/// nirgends braucht.
+fn nicht_man_selbst(a: Snowflake, b: Snowflake) -> Result<(), Error> {
+    if a == b {
+        return Err(Error::invalid(
+            "user_id",
+            "eine Beziehung mit sich selbst gibt es nicht",
+        ));
+    }
+    Ok(())
+}
+
+/// Die Gegenzeile zu einer Beziehung, fuer das Ereignis an die andere Seite.
+///
+/// Gespiegelt und nicht nachgelesen: beide Zeilen entstehen in **einer**
+/// Transaktion, und `now()` steht in PostgreSQL je Transaktion fest — die
+/// beiden Zeitpunkte sind also derselbe, und im Arbeitsspeicher setzt
+/// dieselbe Sperre sie ebenfalls zusammen. Eine zweite Abfrage dafuer waere
+/// eine Datenbankrunde fuer ein Feld, das schon dasteht, und ein
+/// `None`-Zweig, der nie laeuft und darum nie geprueft wird.
+///
+/// `state` kommt von aussen und wird nicht aus `r.state` abgeleitet: welcher
+/// Zustand gegenueber steht, weiss der Uebergang und nicht die Zeile — zu
+/// `PendingOutgoing` gehoert `PendingIncoming`, zu `Friend` gehoert `Friend`.
+const fn gegenstueck(r: &Relationship, state: RelationshipState) -> Relationship {
+    Relationship {
+        user_id: r.other_id,
+        other_id: r.user_id,
+        state,
+        created_at_ms: r.created_at_ms,
     }
 }
 

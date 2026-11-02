@@ -20,9 +20,10 @@ use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody, GuildBody,
-    GuildTemplateBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody,
-    RegisterBody, SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, CreateRelationshipBody,
+    DisplayNameBody, GuildBody, GuildTemplateBody, LoginBody, LoginResponse, MemberBody,
+    MessageBody, PageQuery, PasswordBody, RegisterBody, RelationshipBody, SessionBody,
+    UpdateChannelBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -54,6 +55,26 @@ where
             delete(end_session::<U, S, C>),
         )
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
+        // Freundschaften. Die eigene Liste und die Anfrage an einen
+        // exakten Namen liegen auf demselben Pfad; die Uebergaenge an einer
+        // einzelnen Beziehung haengen an der ID des anderen.
+        .route(
+            "/users/@me/relationships",
+            get(relationships::<U, S, C>).post(request_relationship::<U, S, C>),
+        )
+        .route(
+            "/users/@me/relationships/{user_id}",
+            put(accept_relationship::<U, S, C>).delete(remove_relationship::<U, S, C>),
+        )
+        // Blocks liegen auf einem eigenen Pfad und nicht als Zustand unter
+        // `relationships`: ein `PUT` mit `{"state": "blocked"}` waere eine
+        // Route, auf der ein Client aus Versehen jeden Zustand setzen
+        // koennte — auch `friend`, und damit eine Freundschaft ohne
+        // Zustimmung des anderen.
+        .route(
+            "/users/@me/blocks/{user_id}",
+            put(block_user::<U, S, C>).delete(unblock_user::<U, S, C>),
+        )
         // Gilden
         .route("/guilds", post(create_guild::<U, S, C>))
         // Alle drei Methoden in einem Aufruf: zwei .route() auf denselben
@@ -648,6 +669,147 @@ where
     };
     let messages = state.chat.messages(channel_id, user.id, page).await?;
     Ok(Json(messages.iter().map(MessageBody::from).collect()))
+}
+
+// ── Freundschaften ──────────────────────────────────────────────────────
+
+/// Die eigenen Beziehungen: Freunde, ausstehende Anfragen, Blocks.
+///
+/// Alle vier Zustaende in einer Antwort, weil der Client sie ohnehin
+/// zusammen anzeigt und drei Routen dieselben Zeilen dreimal lesen wuerden.
+/// Welcher Reiter eine Zeile zeigt, entscheidet ihr `state`.
+async fn relationships<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RelationshipBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehungen = state.chat.relationships_of(user.id).await?;
+    Ok(Json(
+        beziehungen.iter().map(RelationshipBody::from).collect(),
+    ))
+}
+
+/// Stellt eine Freundschaftsanfrage an einen **exakten** Benutzernamen.
+///
+/// **Es gibt hier keine Suche**, und das ist Absicht und keine fehlende
+/// Funktion: eine Namenssuche macht jeden Nutzer auffindbar, und wer den
+/// Namen nicht genau kennt, soll niemanden finden. Kein Praefix, keine
+/// Aehnlichkeit, keine Vorschlaege — nur der ganze Name.
+///
+/// Dass die Route einen Namen nimmt und der Dienst zwei IDen, ist der
+/// Grund, warum dieser Handler laenger aussieht als die anderen:
+/// `rookery_chat::Chat` kennt keine Nutzer, nur IDs, und das soll so
+/// bleiben. Also wird hier nachgeschlagen und dort nur noch verglichen.
+///
+/// Ein unbekannter Name und ein Block geben **dieselbe** Antwort: 404 mit
+/// demselben Text. Wer blockiert wurde, soll es nicht an einer anderen
+/// Antwort merken.
+async fn request_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateRelationshipBody>,
+) -> Result<(StatusCode, Json<RelationshipBody>), ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let andere = state.auth.user_by_username(&body.username).await?;
+    let beziehung = state.chat.request_friendship(user.id, andere.id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(RelationshipBody::from(&beziehung)),
+    ))
+}
+
+/// Nimmt eine Freundschaftsanfrage an.
+///
+/// `PUT` und nicht `POST`: der Aufruf ist idempotent — zweimal annehmen
+/// ergibt dieselbe Freundschaft und keinen Fehler.
+async fn accept_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<Json<RelationshipBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehung = state.chat.accept_friendship(user.id, user_id).await?;
+    Ok(Json(RelationshipBody::from(&beziehung)))
+}
+
+/// Lehnt eine Anfrage ab, nimmt eine eigene zurueck oder beendet eine
+/// Freundschaft.
+///
+/// Alle drei auf **einer** Route, weil es alle drei derselbe Vorgang sind:
+/// die Beziehung gibt es danach nicht mehr. Drei Routen dafuer waeren drei
+/// Namen fuer eine Wirkung, und der Client muesste erst in seiner Liste
+/// nachsehen, welche er nehmen darf.
+///
+/// Einen **Block** hebt diese Route nicht auf — dafuer gibt es
+/// `DELETE /api/v1/users/@me/blocks/{user_id}`.
+async fn remove_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.decline_friendship(user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Blockiert einen Nutzer.
+///
+/// Beendet eine bestehende Freundschaft und ausstehende Anfragen in beide
+/// Richtungen. Der Blockierte erfaehrt es nicht: er bekommt kein Ereignis
+/// ueber den Block, nur das Verschwinden der Beziehung, wenn eine bestand.
+async fn block_user<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<Json<RelationshipBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehung = state.chat.block_user(user.id, user_id).await?;
+    Ok(Json(RelationshipBody::from(&beziehung)))
+}
+
+/// Hebt einen eigenen Block auf.
+///
+/// Eine Freundschaft, die vor dem Block bestand, kommt dadurch **nicht**
+/// zurueck: danach ist zwischen den beiden nichts, und wer wieder befreundet
+/// sein will, fragt neu.
+async fn unblock_user<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.unblock_user(user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ── Kontoverwaltung ──────────────────────────────────────────────────────────

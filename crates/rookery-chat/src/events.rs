@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use rookery_id::Snowflake;
 
 use crate::model::{Channel, Guild, Message};
+use crate::relationship::Relationship;
 
 /// Wen ein Ereignis betrifft.
 ///
@@ -59,6 +60,35 @@ pub enum Event {
     ChannelDelete(Channel),
     /// Eine Nachricht ist geschrieben worden.
     MessageCreate(Message),
+    /// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
+    ///
+    /// Geht an **beide** Seiten, und jede bekommt **ihre** Zeile: wird eine
+    /// Anfrage gestellt, geht an den Fragenden ein `PendingOutgoing` und an
+    /// den Gefragten ein `PendingIncoming`, je als eigenes
+    /// [`Envelope::to_user`]. Das ist der Grund, warum eine Zeile dem Nutzer
+    /// gehoert, dem sie zugestellt wird: ein Ereignis mit „der eine hat den
+    /// anderen gefragt" muesste jeder Empfaenger erst auf sich selbst
+    /// drehen, und wer es falsch dreht, zeigt dem Fragenden eine eingehende
+    /// Anfrage an sich selbst.
+    ///
+    /// Ein **Block** schickt dem Blockierten hierueber **nichts**. Er
+    /// bekommt ein [`Event::RelationshipDelete`], wenn eine Beziehung
+    /// bestand — nicht mehr. Ein Ereignis „du wurdest blockiert" waere genau
+    /// die Auskunft, die ein Block verhindert.
+    RelationshipUpdate(Relationship),
+    /// Die Beziehung ist weg: abgelehnt, zurueckgenommen, beendet oder durch
+    /// einen Block aufgeloest.
+    ///
+    /// Ein Ereignis fuer alle vier, weil der Empfaenger in allen vier
+    /// Faellen dasselbe tut: die Zeile aus seiner Liste nehmen. Vier
+    /// Ereignisse mit gleicher Wirkung waeren vier Namen fuer einen Vorgang,
+    /// und beim Block waere der Name selbst die Auskunft, die er verhindert.
+    RelationshipDelete {
+        /// Wessen Liste gemeint ist — also der Empfaenger.
+        user_id: Snowflake,
+        /// Welche Zeile daraus verschwindet.
+        other_id: Snowflake,
+    },
 }
 
 /// Ein Ereignis samt Empfaengerkreis.

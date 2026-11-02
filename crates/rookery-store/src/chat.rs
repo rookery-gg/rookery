@@ -1,8 +1,9 @@
-//! Gilden, Kanaele und Nachrichten in PostgreSQL.
+//! Gilden, Kanaele, Nachrichten und Freundschaften in PostgreSQL.
 
 use async_trait::async_trait;
 use rookery_chat::model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
-use rookery_chat::store::{ChannelStore, GuildStore, MessageStore};
+use rookery_chat::relationship::{Relationship, RelationshipState};
+use rookery_chat::store::{ChannelStore, GuildStore, MessageStore, RelationshipStore};
 use rookery_core::Error;
 use rookery_files::FileKey;
 use rookery_id::Snowflake;
@@ -775,5 +776,259 @@ impl MessageStore for PgMessageStore {
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
         Ok(count as u64)
+    }
+}
+
+/// Freundschaften und Blocks in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgRelationshipStore {
+    pool: PgPool,
+}
+
+impl PgRelationshipStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+/// Liest eine Beziehung aus einer Zeile.
+fn relationship_from_row(row: &PgRow) -> Result<Relationship, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("relationships-Zeile: {e}"));
+    let state: i16 = row.try_get("state").map_err(lesefehler)?;
+    let created: i64 = row.try_get("created_ms").map_err(lesefehler)?;
+    Ok(Relationship {
+        user_id: from_db(row.try_get("user_id").map_err(lesefehler)?),
+        other_id: from_db(row.try_get("other_id").map_err(lesefehler)?),
+        state: RelationshipState::from_db(state)?,
+        created_at_ms: created.try_into().unwrap_or(0),
+    })
+}
+
+/// Der gemeinsame Teil aller Beziehungsabfragen.
+///
+/// `created_at` kommt als Millisekunden heraus, damit das Modell keine
+/// Zeitbibliothek braucht — dieselbe Umrechnung wie bei [`SELECT_MEMBER`],
+/// und aus demselben Grund: eine Beziehung hat keine Snowflake, aus der sich
+/// der Zeitpunkt lesen liesse.
+const SELECT_RELATIONSHIP: &str = "SELECT user_id, other_id, state,
+            (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS created_ms
+     FROM relationships";
+
+/// Die Spalten, die ein `RETURNING` zurueckgeben muss, damit
+/// [`relationship_from_row`] damit arbeiten kann.
+///
+/// Ausgeschrieben neben [`SELECT_RELATIONSHIP`] und nicht daraus gebaut: ein
+/// `RETURNING` nimmt keine `FROM`-Klausel, und zwei Hilfsfunktionen, die
+/// eine Zeichenkette zusammensetzen, waeren schwerer zu lesen als die
+/// Spaltenliste zweimal.
+const RETURNING_RELATIONSHIP: &str = "RETURNING user_id, other_id, state,
+            (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS created_ms";
+
+/// Die eine Zeile aus einem `RETURNING`, die dem Aufrufer gehoert.
+///
+/// Ein Uebergang fasst zwei Zeilen an und gibt darum bis zu zwei zurueck.
+/// Welche gemeint ist, entscheidet `user_id` und nicht die Reihenfolge — die
+/// gibt PostgreSQL bei `RETURNING` nicht zu.
+fn meine_zeile(rows: &[PgRow], user_id: Snowflake) -> Result<Option<Relationship>, Error> {
+    for row in rows {
+        let r = relationship_from_row(row)?;
+        if r.user_id == user_id {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
+}
+
+#[async_trait]
+impl RelationshipStore for PgRelationshipStore {
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        let rows = sqlx::query(&format!(
+            "{SELECT_RELATIONSHIP} WHERE user_id = $1 ORDER BY other_id"
+        ))
+        .bind(to_db(user_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        rows.iter().map(relationship_from_row).collect()
+    }
+
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error> {
+        let row = sqlx::query(&format!(
+            "{SELECT_RELATIONSHIP} WHERE user_id = $1 AND other_id = $2"
+        ))
+        .bind(to_db(a))
+        .bind(to_db(b))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(relationship_from_row).transpose()
+    }
+
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error> {
+        // Zwei Zeilen in **einer** Transaktion. Dazwischen abzubrechen
+        // hiesse, einer von beiden hat eine ausstehende Anfrage und der
+        // andere nichts — ein Zustand, aus dem keine Seite herauskommt: wer
+        // annehmen will, hat nichts anzunehmen, und wer zuruecknehmen will,
+        // nimmt nur seine eigene Zeile zurueck.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        // ON CONFLICT DO UPDATE und nicht DO NOTHING: der Dienst ruft das
+        // auch dann, wenn eine Zeile schon dasteht, und dann soll der
+        // Zustand gesetzt werden. `created_at` bleibt unangetastet — der
+        // Zeitpunkt ist der der Beziehung und nicht der des letzten
+        // Uebergangs.
+        let einfuegen = format!(
+            "INSERT INTO relationships (user_id, other_id, state) VALUES ($1, $2, $3)
+             ON CONFLICT (user_id, other_id) DO UPDATE SET state = $3
+             {RETURNING_RELATIONSHIP}"
+        );
+
+        let row = sqlx::query(&einfuegen)
+            .bind(to_db(from))
+            .bind(to_db(to))
+            .bind(RelationshipState::PendingOutgoing.as_db())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        let meine = relationship_from_row(&row)?;
+
+        sqlx::query(&einfuegen)
+            .bind(to_db(to))
+            .bind(to_db(from))
+            .bind(RelationshipState::PendingIncoming.as_db())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(meine)
+    }
+
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        // **Ein** Statement fuer beide Zeilen, und darum keine Transaktion:
+        // ein einzelnes UPDATE ist fuer sich atomar, und das ist eine Zusage
+        // mehr als zwei Statements in einer Transaktion — es gibt keinen
+        // Zeitpunkt, an dem ein Leser die eine Zeile geaendert und die
+        // andere nicht sieht.
+        let rows = sqlx::query(&format!(
+            "UPDATE relationships SET state = $3
+             WHERE (user_id = $1 AND other_id = $2) OR (user_id = $2 AND other_id = $1)
+             {RETURNING_RELATIONSHIP}"
+        ))
+        .bind(to_db(user_id))
+        .bind(to_db(other_id))
+        .bind(RelationshipState::Friend.as_db())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        meine_zeile(&rows, user_id)?.ok_or_else(|| Error::not_found("Freundschaftsanfrage"))
+    }
+
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        // Auch hier ein Statement fuer beide Richtungen. Zwei DELETEs
+        // waeren die Gelegenheit, aus einer Beziehung eine halbe zu machen.
+        sqlx::query(
+            "DELETE FROM relationships
+             WHERE (user_id = $1 AND other_id = $2) OR (user_id = $2 AND other_id = $1)",
+        )
+        .bind(to_db(a))
+        .bind(to_db(b))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(())
+    }
+
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        let row = sqlx::query(&format!(
+            "INSERT INTO relationships (user_id, other_id, state) VALUES ($1, $2, $3)
+             ON CONFLICT (user_id, other_id) DO UPDATE SET state = $3
+             {RETURNING_RELATIONSHIP}"
+        ))
+        .bind(to_db(user_id))
+        .bind(to_db(other_id))
+        .bind(RelationshipState::Blocked.as_db())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        let meine = relationship_from_row(&row)?;
+
+        // Die Gegenzeile geht weg — es gibt keinen Zustand „blockiert von",
+        // und es soll keinen geben. `state <> 4` laesst einen Block des
+        // anderen aber stehen: der gehoert ihm, und wer zweiter blockiert,
+        // soll den ersten nicht stillschweigend entsperren.
+        sqlx::query(
+            "DELETE FROM relationships
+             WHERE user_id = $1 AND other_id = $2 AND state <> $3",
+        )
+        .bind(to_db(other_id))
+        .bind(to_db(user_id))
+        .bind(RelationshipState::Blocked.as_db())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(meine)
+    }
+
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        // `state = $3` in der Bedingung und nicht erst ein SELECT: so ist
+        // die Pruefung „es muss ein Block sein" dieselbe Anweisung wie das
+        // Loeschen. Dazwischen koennte sonst ein `accept` laufen, und dann
+        // loeschte ein Entblocken eine Freundschaft.
+        let res = sqlx::query(
+            "DELETE FROM relationships
+             WHERE user_id = $1 AND other_id = $2 AND state = $3",
+        )
+        .bind(to_db(user_id))
+        .bind(to_db(other_id))
+        .bind(RelationshipState::Blocked.as_db())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        if res.rows_affected() == 0 {
+            return Err(Error::not_found("Block"));
+        }
+        Ok(())
+    }
+
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error> {
+        // Eine Abfrage fuer beide Richtungen: die eine zu pruefen und die
+        // andere zu vergessen soll kein moeglicher Fehler sein. `EXISTS`
+        // und nicht `COUNT(*)`, weil gefragt ist, ob es eine Zeile gibt.
+        let row = sqlx::query(
+            "SELECT EXISTS (
+                 SELECT 1 FROM relationships
+                 WHERE state = $3
+                   AND ((user_id = $1 AND other_id = $2) OR (user_id = $2 AND other_id = $1))
+             ) AS blockiert",
+        )
+        .bind(to_db(a))
+        .bind(to_db(b))
+        .bind(RelationshipState::Blocked.as_db())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.try_get("blockiert")
+            .map_err(|e| Error::internal(format!("relationships-Zeile: {e}")))
     }
 }

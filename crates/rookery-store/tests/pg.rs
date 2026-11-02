@@ -18,14 +18,19 @@ use rookery_auth::store::{SessionStore as _, UserStore as _};
 use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
-use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
-use rookery_chat::{Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents};
+use rookery_chat::store::{
+    ChannelStore as _, GuildStore as _, MessageStore as _, RelationshipStore as _,
+};
+use rookery_chat::{
+    Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents, RelationshipState,
+};
 use rookery_files::model::{FileKey, FileKind, StoredFile};
 use rookery_files::store::FileStore as _;
 use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
-    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
+    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgRelationshipStore, PgSessionStore,
+    PgStore, PgUserStore,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
@@ -121,12 +126,17 @@ impl Db {
         self.store.files()
     }
 
+    fn relationships(&self) -> PgRelationshipStore {
+        self.store.relationships()
+    }
+
     /// Ein Chat-Dienst auf diesem Schema.
     fn chat(&self) -> Chat {
         Chat::new(
             Arc::new(self.store.guilds()),
             Arc::new(self.store.channels()),
             Arc::new(self.store.messages()),
+            Arc::new(self.store.relationships()),
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
             // Derselbe Dateispeicher wie der Rest des Schemas: Logo und
@@ -1612,6 +1622,159 @@ async fn ein_gruppenkanal_mit_zwei_leuten_ist_kein_einzelkanal() {
     // Gefunden wird er trotzdem, nur eben als Kanal ohne Server und nicht
     // als 1:1-Kanal.
     assert_eq!(channels.dm_for_user(a).await.unwrap().len(), 1);
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_beziehung_sind_zwei_zeilen_und_bleibt_es_in_postgres() {
+    // Was 0008_freundschaften.sql zusagt, gegen eine echte Datenbank: zwei
+    // Zeilen je Beziehung, je mit **ihrer** Sicht, und created_at aus
+    // `DEFAULT now()` — also aus derselben Transaktion wie die Zeile. Ohne
+    // Datenbank laesst sich das Zweite nicht pruefen: im Arbeitsspeicher
+    // setzt es eine Uhr dieses Prozesses.
+    let db = db!("beziehungen");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+
+    let r = db.relationships();
+
+    // Anfragen: zwei Zeilen, und beide tragen denselben Zeitpunkt, weil
+    // `now()` je Transaktion feststeht.
+    let meine = r.request(a, b).await.unwrap();
+    assert_eq!(meine.user_id, a);
+    assert_eq!(meine.other_id, b);
+    assert_eq!(meine.state, RelationshipState::PendingOutgoing);
+    assert!(meine.created_at_ms > 0, "{}", meine.created_at_ms);
+
+    let seine = r.between(b, a).await.unwrap().unwrap();
+    assert_eq!(seine.state, RelationshipState::PendingIncoming);
+    assert_eq!(seine.created_at_ms, meine.created_at_ms);
+
+    // Die Liste des einen zeigt nur dessen Zeilen.
+    let liste = r.for_user(a).await.unwrap();
+    assert_eq!(liste, vec![meine]);
+
+    // Annehmen setzt beide Zeilen, und der Zeitpunkt bleibt der der
+    // Anfrage: er ist der der Beziehung und nicht der des letzten
+    // Uebergangs.
+    let angenommen = r.accept(b, a).await.unwrap();
+    assert_eq!(angenommen.user_id, b);
+    assert_eq!(angenommen.state, RelationshipState::Friend);
+    assert_eq!(angenommen.created_at_ms, meine.created_at_ms);
+    assert_eq!(
+        r.between(a, b).await.unwrap().unwrap().state,
+        RelationshipState::Friend
+    );
+    assert!(!r.is_blocked_either_way(a, b).await.unwrap());
+
+    // Loeschen nimmt beide Richtungen, mit einer Anweisung.
+    r.remove(a, b).await.unwrap();
+    assert!(r.between(a, b).await.unwrap().is_none());
+    assert!(r.between(b, a).await.unwrap().is_none());
+    // Und noch einmal ist kein Fehler.
+    r.remove(a, b).await.unwrap();
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn ein_block_steht_in_einer_zeile_und_wirkt_in_beide_richtungen() {
+    let db = db!("blocks");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+
+    let r = db.relationships();
+    r.request(a, b).await.unwrap();
+    r.accept(b, a).await.unwrap();
+
+    let block = r.block(a, b).await.unwrap();
+    assert_eq!(block.state, RelationshipState::Blocked);
+    // Einseitig: die Gegenzeile ist weg, es gibt keinen Zustand
+    // "blockiert von".
+    assert!(r.between(b, a).await.unwrap().is_none());
+    assert!(r.for_user(b).await.unwrap().is_empty());
+    // Und trotzdem in beide Richtungen zu sehen — das ist der Lesepfad vor
+    // jeder Anfrage, und er geht ueber relationships_other_idx.
+    assert!(r.is_blocked_either_way(a, b).await.unwrap());
+    assert!(r.is_blocked_either_way(b, a).await.unwrap());
+
+    // Gegenseitig blockieren: der Block des anderen bleibt stehen. Ginge er
+    // mit, koennte ein Blockierter den Block gegen sich loswerden, indem er
+    // blockiert und gleich wieder entblockt.
+    r.block(b, a).await.unwrap();
+    assert_eq!(
+        r.between(a, b).await.unwrap().unwrap().state,
+        RelationshipState::Blocked
+    );
+    r.unblock(b, a).await.unwrap();
+    assert!(r.between(b, a).await.unwrap().is_none());
+    assert!(r.is_blocked_either_way(a, b).await.unwrap());
+
+    // Ein Block, den es nicht gibt, laesst sich nicht aufheben — und die
+    // Pruefung steht in der DELETE-Bedingung, nicht in einem SELECT davor.
+    assert!(matches!(
+        r.unblock(b, a).await.unwrap_err(),
+        rookery_core::Error::NotFound(_)
+    ));
+
+    r.unblock(a, b).await.unwrap();
+    assert!(!r.is_blocked_either_way(a, b).await.unwrap());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn die_datenbank_laesst_keine_beziehung_mit_sich_selbst_zu() {
+    // Der CHECK aus 0008_freundschaften.sql. Er prueft nicht dasselbe wie
+    // der Dienst noch einmal: eine Zeile mit user_id = other_id waere die
+    // **eine** Zeile, die ihr eigenes Gegenstueck ist, und aus der kein
+    // Uebergang mehr herausfuehrt — jeder fasst beide Richtungen an, also
+    // zweimal sie selbst. Dass die Datenbank das lokal ausschliessen kann,
+    // ist der Teil des Paar-Gedankens, den dieses Schema ausdruecken kann;
+    // "zu jeder Zeile gehoert eine Gegenzeile" kann sie nicht halten.
+    let db = db!("beziehung_mit_sich_selbst");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+
+    let fehler =
+        sqlx::query("INSERT INTO relationships (user_id, other_id, state) VALUES ($1, $1, 3)")
+            .bind(rookery_store::to_db(a))
+            .execute(db.store.pool())
+            .await
+            .expect_err("der CHECK muss greifen");
+    // 23514 ist check_violation.
+    let sqlx::Error::Database(ref e) = fehler else {
+        panic!("kein Datenbankfehler: {fehler}");
+    };
+    assert_eq!(e.code().as_deref(), Some("23514"), "{fehler}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn ein_geloeschter_nutzer_nimmt_seine_beziehungen_mit() {
+    // ON DELETE CASCADE auf beiden Spalten. Ohne die zweite blieben die
+    // Zeilen stehen, in denen der Geloeschte der `other_id` ist — also
+    // genau die, die in den Listen der anderen auftauchen.
+    let db = db!("beziehungen_cascade");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+
+    let r = db.relationships();
+    r.request(a, b).await.unwrap();
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(rookery_store::to_db(b))
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+
+    assert!(r.for_user(a).await.unwrap().is_empty());
+    assert!(r.for_user(b).await.unwrap().is_empty());
 
     db.aufraeumen().await;
 }

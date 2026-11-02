@@ -1,6 +1,7 @@
 //! Was auf dem Bus liegt.
 
 use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
+use rookery_chat::relationship::{Relationship, RelationshipState};
 use rookery_chat::{Audience, Event};
 use rookery_files::FileKey;
 use rookery_proto::v1;
@@ -55,6 +56,15 @@ pub fn dispatch(event: &Event) -> v1::Dispatch {
         Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
         Event::ChannelUpdate(c) => v1::dispatch::Event::ChannelUpdate(channel_update(c)),
         Event::ChannelDelete(c) => v1::dispatch::Event::ChannelDelete(channel_delete(c)),
+        Event::RelationshipUpdate(r) => {
+            v1::dispatch::Event::RelationshipUpdate(relationship_update(r))
+        }
+        Event::RelationshipDelete { user_id, other_id } => {
+            v1::dispatch::Event::RelationshipDelete(v1::RelationshipDelete {
+                user_id: user_id.raw(),
+                other_id: other_id.raw(),
+            })
+        }
     };
     v1::Dispatch {
         event: Some(payload),
@@ -162,6 +172,37 @@ fn channel_delete(c: &Channel) -> v1::ChannelDelete {
     v1::ChannelDelete {
         id: c.id.raw(),
         guild_id: server(c.guild_id),
+    }
+}
+
+/// Eine Beziehung in der Drahtform.
+///
+/// `user_id` ist der Empfaenger, und das ist nicht nur Konvention: eine
+/// Beziehung ist zwei Zeilen, eine pro Richtung, und jede Seite bekommt
+/// **ihre**. Wer das Feld als „der eine" liest und `other_id` als „der
+/// andere", zeigt dem Fragenden eine eingehende Anfrage an sich selbst.
+fn relationship_update(r: &Relationship) -> v1::RelationshipUpdate {
+    v1::RelationshipUpdate {
+        user_id: r.user_id.raw(),
+        other_id: r.other_id.raw(),
+        state: relationship_state(r.state) as i32,
+        created_at_ms: r.created_at_ms,
+    }
+}
+
+/// Der Beziehungszustand in der Drahtform.
+///
+/// Wie [`channel_kind`] ausgeschrieben, obwohl die Zahlen auf beiden Seiten
+/// dieselben sind: ein neuer Wert in einem der beiden Enums soll einen
+/// Uebersetzungsfehler ergeben und nicht eine stille Falschabbildung. Der
+/// unbesetzte Wert 0 der Drahtform kommt hier nicht vor — es gibt keine
+/// Beziehung „kein Zustand", es gibt nur keine Zeile.
+const fn relationship_state(state: RelationshipState) -> v1::RelationshipState {
+    match state {
+        RelationshipState::PendingOutgoing => v1::RelationshipState::PendingOutgoing,
+        RelationshipState::PendingIncoming => v1::RelationshipState::PendingIncoming,
+        RelationshipState::Friend => v1::RelationshipState::Friend,
+        RelationshipState::Blocked => v1::RelationshipState::Blocked,
     }
 }
 

@@ -20,6 +20,21 @@ use rookery_id::Snowflake;
 #[must_use]
 pub fn subject(envelope: &Envelope) -> String {
     match (envelope.audience, &envelope.event) {
+        // Beziehungen gehen **immer** an den, dem die Zeile gehoert, und das
+        // steht im Ereignis selbst: eine Beziehung sind zwei Zeilen, eine je
+        // Richtung, und jede gehoert ihrem `user_id`. Darum wird das Subject
+        // hier aus dem Ereignis abgeleitet und nicht aus dem
+        // Empfaengerkreis — den gaebe es als `Audience::Guild` auch, und ein
+        // Subject `guild.<id>.…` wuerde eine Freundschaft allen Mitgliedern
+        // eines Servers zeigen, mit dem sie nichts zu tun hat. So ist diese
+        // Verwechslung nicht moeglich, statt nur unwahrscheinlich.
+        //
+        // Die Zweige stehen vor dem naechsten, weil `Audience::User(id)`
+        // sonst zuerst trifft. Fuer einen richtig gebauten Umschlag kommt
+        // dasselbe heraus; fuer einen falsch gebauten die Zeile des
+        // Besitzers und nicht die eines Fremden.
+        (_, Event::RelationshipUpdate(r)) => user(r.user_id),
+        (_, Event::RelationshipDelete { user_id, .. }) => user(*user_id),
         // Direktnachrichten und alles, was einen Nutzer persoenlich
         // angeht, laufen ueber sein eigenes Subject. Beitritte auch: wer
         // beitritt, hoert die Gilde ja noch nicht.
@@ -195,6 +210,40 @@ mod tests {
             for teil in s.split('.') {
                 assert_ne!(teil, "0", "{s}");
             }
+        }
+    }
+
+    #[test]
+    fn ein_beziehungsereignis_geht_an_den_nutzer_und_nirgends_sonst() {
+        use rookery_chat::relationship::{Relationship, RelationshipState};
+
+        // Eine Freundschaft hat keinen Server. Das Subject darf darum nie
+        // mit `guild.` beginnen — sonst saehe sie jedes Mitglied eines
+        // Servers, mit dem sie nichts zu tun hat.
+        let r = Relationship {
+            user_id: id(7),
+            other_id: id(8),
+            state: RelationshipState::PendingOutgoing,
+            created_at_ms: 1_767_225_600_000,
+        };
+        for e in [
+            Event::RelationshipUpdate(r),
+            Event::RelationshipDelete {
+                user_id: id(7),
+                other_id: id(8),
+            },
+        ] {
+            let s = subject(&Envelope::to_user(id(7), e.clone()));
+            assert_eq!(s, format!("user.{}", id(7)));
+            assert_eq!(audience(&s), Some(Audience::User(id(7))));
+            assert!(!s.starts_with("guild."), "{s}");
+
+            // Und selbst mit einem falsch gebauten Umschlag: das Subject
+            // kommt aus dem Ereignis, also aus dem Besitzer der Zeile, und
+            // nicht aus dem Empfaengerkreis. Ein `Audience::Guild` darf eine
+            // Beziehung nicht in ein Gilden-Subject tragen.
+            let verdreht = subject(&Envelope::to_guild(id(3), e));
+            assert_eq!(verdreht, format!("user.{}", id(7)));
         }
     }
 

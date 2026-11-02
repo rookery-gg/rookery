@@ -17,11 +17,17 @@
 //! - **Direktnachrichten.** Das Fundament steht: ein Kanal braucht keinen
 //!   Server mehr ([`Channel::guild_id`] ist `Option`, in der Datenbank
 //!   `NULL`), die Teilnehmer stehen in `channel_recipients`, und
-//!   [`store::ChannelStore`] kann sie lesen und schreiben. Was fehlt, ist
+//!   [`store::ChannelStore`] kann sie lesen und schreiben, und die
+//!   [`Relationship`]en als Voraussetzung stehen auch schon. Was fehlt, ist
 //!   alles, was darauf aufbaut: die Wege, auf denen so ein Kanal entsteht,
-//!   das Verteilen je Teilnehmer statt an eine Gilde, die Freundschaften als
-//!   Voraussetzung. Bis dahin gibt es keinen Kanal ohne Server, und die
-//!   Stellen, die ihn behandeln muessten, sagen das an sich selbst.
+//!   und das Verteilen je Teilnehmer statt an eine Gilde. Bis dahin gibt es
+//!   keinen Kanal ohne Server, und die Stellen, die ihn behandeln muessten,
+//!   sagen das an sich selbst.
+//! - **Freundschaften** sind da: [`relationship`] traegt das Modell,
+//!   [`store::RelationshipStore`] die Uebergaenge. Was es dort
+//!   ausdruecklich **nicht** gibt, ist eine Namenssuche — eine Anfrage geht
+//!   nur an einen exakten Benutzernamen, und den schlaegt die REST-Schicht
+//!   nach, weil dieser Dienst keine Nutzer kennt, sondern nur IDs.
 //! - **Presence, Typing, Voice-States.** Die Subjects dafuer stehen in
 //!   der Protokollbeschreibung, die Ereignisse hier noch nicht.
 //!
@@ -34,10 +40,12 @@
 
 pub mod events;
 pub mod model;
+pub mod relationship;
 pub mod store;
 
 mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
+pub use relationship::{Relationship, RelationshipState};
 pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};

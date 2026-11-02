@@ -8,7 +8,8 @@ use std::sync::Arc;
 use rookery_chat::model::normalize_channel_name;
 use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
 use rookery_chat::store::{
-    ChannelStore as _, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MessageStore as _,
+    ChannelStore as _, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
+    MemoryRelationshipStore, MessageStore as _,
 };
 use rookery_chat::{
     guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
@@ -53,6 +54,9 @@ fn chat_mit_speichern() -> (
         Arc::new(MemoryGuildStore::new()),
         Arc::clone(&channels) as Arc<dyn rookery_chat::store::ChannelStore>,
         Arc::clone(&messages) as Arc<dyn rookery_chat::store::MessageStore>,
+        // Freundschaften spielen in dieser Datei keine Rolle; sie haben
+        // ihre eigene, `freunde.rs`.
+        Arc::new(MemoryRelationshipStore::new()),
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),

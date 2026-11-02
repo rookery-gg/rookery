@@ -9,7 +9,7 @@ use rookery_id::Snowflake;
 use sqlx::postgres::PgPool;
 use sqlx::Row as _;
 
-use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore};
+use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore, PgRelationshipStore};
 use crate::files::PgFileStore;
 use crate::id::{from_db, to_db};
 
@@ -89,6 +89,12 @@ impl PgStore {
     #[must_use]
     pub fn files(&self) -> PgFileStore {
         PgFileStore::new(self.pool.clone())
+    }
+
+    /// Der Beziehungsspeicher: Freundschaften und Blocks.
+    #[must_use]
+    pub fn relationships(&self) -> PgRelationshipStore {
+        PgRelationshipStore::new(self.pool.clone())
     }
 
     /// Der Pool, zum Beispiel fuer [`migrate`].

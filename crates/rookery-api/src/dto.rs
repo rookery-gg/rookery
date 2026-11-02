@@ -388,6 +388,60 @@ pub struct PasswordBody {
     pub new_password: String,
 }
 
+/// Eine Beziehung, wie sie die API zeigt.
+///
+/// Immer aus Sicht des Anfragenden: `user_id` ist er selbst, `other_id` der
+/// andere, und `state` ist **seine** Sicht. Eine Beziehung sind zwei Zeilen,
+/// eine je Richtung, und dies ist seine.
+///
+/// Was hier ausdruecklich **fehlt**, ist der Anzeigename des anderen. Den
+/// gibt `GET /api/v1/users/{user_id}`, und ihn hier ein zweites Mal zu
+/// serialisieren waere eine zweite Quelle fuer dieselbe Tatsache — mit der
+/// Folge, dass eine Namensaenderung in der Freundesliste anders aussieht als
+/// im Profil. Die Oberflaeche laedt die Nutzer, die sie anzeigt, und haelt
+/// sie an **einer** Stelle in ihrem Zustand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipBody {
+    /// Wem die Zeile gehoert — der Anfragende selbst. Als Dezimalstring.
+    pub user_id: Snowflake,
+    /// Der andere. Als Dezimalstring.
+    pub other_id: Snowflake,
+    /// Der Zustand, klein geschrieben: `pending_outgoing`,
+    /// `pending_incoming`, `friend`, `blocked`.
+    ///
+    /// Ein Name und keine Zahl, aus demselben Grund wie bei
+    /// [`ChannelBody::kind`]: die Zahl ist die Drahtkodierung von Protobuf
+    /// und die der Spalte, nicht die der REST-API.
+    pub state: String,
+    /// Entstehung in Millisekunden seit der Unix-Epoche.
+    ///
+    /// Ein eigenes Feld und nicht aus der ID gelesen: eine Beziehung hat
+    /// keine eigene ID, sie ist das Paar.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Relationship> for RelationshipBody {
+    fn from(r: &rookery_chat::Relationship) -> Self {
+        Self {
+            user_id: r.user_id,
+            other_id: r.other_id,
+            state: r.state.as_name().to_owned(),
+            created_at_ms: r.created_at_ms,
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/users/@me/relationships`.
+///
+/// Ein **exakter** Benutzername und keine ID: wer jemanden anfragen will,
+/// kennt seinen Namen. Es gibt dazu ausdruecklich keine Suchroute — siehe
+/// den Kommentar am Handler.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRelationshipBody {
+    /// Der exakte Benutzername des anderen.
+    pub username: String,
+}
+
 /// Eine Sitzung, wie sie die Geraeteliste zeigt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionBody {
