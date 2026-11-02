@@ -490,28 +490,22 @@ impl Chat {
 
     /// Aktualisiert Name und Beschreibung einer Gilde.
     ///
-    /// Nur der Besitzer darf aendern.
+    /// Braucht `MANAGE_GUILD`. Der Besitzer hat es immer, siehe
+    /// [`Chat::verwalter_von`].
     ///
     /// # Fehler
     ///
-    /// [`Error::NotFound`], wenn der Nutzer nicht Besitzer ist (und nicht
-    /// [`Error::Forbidden`]): `403` auf eine Gilde, die es gibt, verraehte,
-    /// dass es sie gibt.
+    /// [`Error::NotFound`], wenn es die Gilde nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
     /// [`Error::Internal`] bei Speicherfehlern.
     pub async fn update_guild(
         &self,
         guild_id: Snowflake,
-        owner_id: Snowflake,
+        user_id: Snowflake,
         name: &str,
         description: &str,
     ) -> Result<Guild, Error> {
-        // Pruefen, dass der Nutzer Besitzer ist.
-        let Some(guild) = self.guilds.by_id(guild_id).await? else {
-            return Err(Error::not_found("Server"));
-        };
-        if guild.owner_id != owner_id {
-            return Err(Error::not_found("Server"));
-        }
+        self.verwalter_von(guild_id, user_id).await?;
 
         let name = model::normalize_guild_name(name)?;
         let description = model::normalize_guild_description(description)?;
@@ -529,11 +523,9 @@ impl Chat {
 
     /// Setzt das Serverlogo aus den hochgeladenen Bytes.
     ///
-    /// **Nur der Besitzer.** Hier muss spaeter das Recht „Server verwalten"
-    /// greifen; bis es Rollen gibt, ist die Besitzerpruefung die *ganze*
-    /// Pruefung. Ein eigenes Platzhalter-Recht an dieser Stelle waere ein
-    /// halbes Rechtesystem, und das ist schlechter als keines — zumal
-    /// [`Chat::update_guild`] daneben genau dasselbe prueft.
+    /// Braucht `MANAGE_GUILD`, wie [`Chat::update_guild`] daneben. Bis zu
+    /// diesem Schritt stand hier eine Eigentuemerpruefung und der Hinweis,
+    /// dass spaeter „Server verwalten" greifen muss — jetzt greift es.
     ///
     /// Die Reihenfolge ist der Kern dieser Methode: **zuerst** wird
     /// geprueft, wer fragt, **danach** wird die Datei angenommen. Umgekehrt
@@ -544,7 +536,7 @@ impl Chat {
     /// # Fehler
     ///
     /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
-    /// nicht Besitzer ist (und nicht [`Error::Forbidden`]);
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
     /// [`Error::PayloadTooLarge`] bei einem zu grossen Bild;
     /// [`Error::InvalidArgument`], wenn die Bytes kein erlaubtes Bildformat
     /// sind; [`Error::Internal`] bei Speicherfehlern.
@@ -554,7 +546,7 @@ impl Chat {
         user_id: Snowflake,
         bytes: Vec<u8>,
     ) -> Result<Guild, Error> {
-        self.besitzer_von(guild_id, user_id).await?;
+        self.verwalter_von(guild_id, user_id).await?;
         let datei = self.files.store(FilePurpose::Icon, bytes).await?;
         let updated = self.guilds.set_icon(guild_id, Some(&datei.key)).await?;
         self.branding_verteilen(guild_id, &updated, "Serverlogo gesetzt")
@@ -564,9 +556,7 @@ impl Chat {
 
     /// Entfernt das Serverlogo.
     ///
-    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
-    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
-    /// greifen, heute ist der Besitzer die ganze Pruefung.
+    /// Braucht `MANAGE_GUILD`, wie [`Chat::set_guild_icon`].
     ///
     /// Entfernt wird nur der **Verweis**, nicht die Bytes. Warum, steht im
     /// Modulkommentar von `rookery_files::store`.
@@ -574,13 +564,14 @@ impl Chat {
     /// # Fehler
     ///
     /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
-    /// nicht Besitzer ist; [`Error::Internal`] bei Speicherfehlern.
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
+    /// [`Error::Internal`] bei Speicherfehlern.
     pub async fn clear_guild_icon(
         &self,
         guild_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<Guild, Error> {
-        self.besitzer_von(guild_id, user_id).await?;
+        self.verwalter_von(guild_id, user_id).await?;
         let updated = self.guilds.set_icon(guild_id, None).await?;
         self.branding_verteilen(guild_id, &updated, "Serverlogo entfernt")
             .await;
@@ -589,10 +580,8 @@ impl Chat {
 
     /// Setzt das Serverbanner aus den hochgeladenen Bytes.
     ///
-    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
-    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
-    /// greifen, heute ist der Besitzer die ganze Pruefung. Und dieselbe
-    /// Reihenfolge: erst pruefen, dann annehmen.
+    /// Braucht `MANAGE_GUILD`, wie [`Chat::set_guild_icon`], und hat
+    /// dieselbe Reihenfolge: erst pruefen, dann annehmen.
     ///
     /// Ein Banner darf groesser sein als ein Logo; die Grenze steht an
     /// [`FilePurpose`].
@@ -606,7 +595,7 @@ impl Chat {
         user_id: Snowflake,
         bytes: Vec<u8>,
     ) -> Result<Guild, Error> {
-        self.besitzer_von(guild_id, user_id).await?;
+        self.verwalter_von(guild_id, user_id).await?;
         let datei = self.files.store(FilePurpose::Banner, bytes).await?;
         let updated = self.guilds.set_banner(guild_id, Some(&datei.key)).await?;
         self.branding_verteilen(guild_id, &updated, "Serverbanner gesetzt")
@@ -616,9 +605,7 @@ impl Chat {
 
     /// Entfernt das Serverbanner.
     ///
-    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
-    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
-    /// greifen, heute ist der Besitzer die ganze Pruefung. Entfernt wird
+    /// Braucht `MANAGE_GUILD`, wie [`Chat::set_guild_icon`]. Entfernt wird
     /// nur der Verweis, nicht die Bytes.
     ///
     /// # Fehler
@@ -629,26 +616,31 @@ impl Chat {
         guild_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<Guild, Error> {
-        self.besitzer_von(guild_id, user_id).await?;
+        self.verwalter_von(guild_id, user_id).await?;
         let updated = self.guilds.set_banner(guild_id, None).await?;
         self.branding_verteilen(guild_id, &updated, "Serverbanner entfernt")
             .await;
         Ok(updated)
     }
 
-    /// Prueft, dass der Aufrufer Besitzer ist, und gibt die Gilde zurueck.
+    /// Prueft `MANAGE_GUILD` und gibt die Gilde zurueck.
     ///
-    /// Ein Nichtbesitzer bekommt [`Error::NotFound`] und nicht
-    /// [`Error::Forbidden`], auch wenn er Mitglied ist: `403` auf einen
-    /// Server, den es gibt, verraet, dass es ihn gibt.
-    async fn besitzer_von(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Guild, Error> {
-        let Some(guild) = self.guilds.by_id(guild_id).await? else {
-            return Err(Error::not_found("Server"));
-        };
-        if guild.owner_id != user_id {
-            return Err(Error::not_found("Server"));
-        }
-        Ok(guild)
+    /// Bis zu diesem Schritt stand hier eine Eigentuemerpruefung, und am
+    /// Kommentar daneben stand, dass hier spaeter „Server verwalten" greifen
+    /// muss. Jetzt greift es: der Eigentuemer kommt weiter durch, weil
+    /// [`effective`] ihm alles gibt, und ausserdem jeder mit einer Rolle,
+    /// die das Recht traegt. Ein Recht, das es gibt und das nichts bewacht,
+    /// waere ein Schalter in der Oberflaeche, der nichts tut.
+    ///
+    /// Ein Nichtmitglied bekommt `404` (es soll nicht erfahren, dass es den
+    /// Server gibt), ein Mitglied ohne das Recht `403` -- es kennt den
+    /// Server ohnehin, und `404` waere dort eine Luege, die beim Suchen des
+    /// Fehlers kostet. Diese Entscheidung steht an genau einer Stelle, in
+    /// [`verlangt`].
+    async fn verwalter_von(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Guild, Error> {
+        let zugang = self.zugang(guild_id, user_id).await?;
+        verlangt(zugang.rechte(None), Permissions::MANAGE_GUILD)?;
+        Ok(zugang.guild)
     }
 
     /// Verteilt die geaenderte Gilde an ihre Mitglieder.

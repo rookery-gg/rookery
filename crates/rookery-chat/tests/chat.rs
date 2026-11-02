@@ -1797,7 +1797,49 @@ async fn ein_banner_laeuft_genauso_und_unabhaengig_vom_logo() {
 }
 
 #[tokio::test]
-async fn wer_nicht_besitzer_ist_bekommt_404_und_legt_keine_datei_ab() {
+async fn mit_manage_guild_darf_auch_ein_mitglied_den_server_aendern() {
+    // Die andere Haelfte der Pruefung, und der Grund, warum es das Recht
+    // gibt: ohne diesen Test waere `MANAGE_GUILD` ein Schalter, von dem
+    // niemand weiss, ob er etwas tut. Bis zu diesem Schritt kam hier nur
+    // der Eigentuemer durch.
+    let ((chat, _), _) = chat_mit_dateien();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Verwaltung",
+        Permissions::MANAGE_GUILD,
+        1,
+    )
+    .await;
+
+    let geaendert = chat
+        .update_guild(gilde.id, b, "Die Dohlen", "mit Recht")
+        .await
+        .unwrap();
+    assert_eq!(geaendert.name, "Die Dohlen");
+    assert_eq!(geaendert.description, "mit Recht");
+
+    let mit_logo = chat.set_guild_icon(gilde.id, b, png()).await.unwrap();
+    assert!(mit_logo.icon.is_some());
+    assert!(chat
+        .clear_guild_icon(gilde.id, b)
+        .await
+        .unwrap()
+        .icon
+        .is_none());
+}
+
+#[tokio::test]
+async fn ohne_manage_guild_gibt_es_403_und_keine_datei_entsteht() {
     // Der Kern der Reihenfolge in `set_guild_*`: zuerst wird geprueft, wer
     // fragt, danach wird die Datei angenommen. Umgekehrt koennte ein
     // Fremder die Tabelle `files` fuellen, obwohl er den Server nie
@@ -1809,10 +1851,15 @@ async fn wer_nicht_besitzer_ist_bekommt_404_und_legt_keine_datei_ab() {
     let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     chat.join_guild(gilde.id, mitglied).await.unwrap();
 
-    // Mitgliedschaft genuegt hier nicht, anders als bei den Kanaelen: Logo
-    // und Banner sind Servereinstellungen und gehoeren zu Name und
-    // Beschreibung.
-    for wer in [mitglied, fremd] {
+    // Mitgliedschaft genuegt hier nicht, anders als beim Lesen: Logo und
+    // Banner sind Servereinstellungen und brauchen `MANAGE_GUILD`.
+    //
+    // Die beiden Antworten unterscheiden sich, und das ist Absicht: das
+    // Mitglied bekommt `403`, denn es kennt den Server ohnehin, und ein
+    // `404` waere dort eine Luege, die beim Suchen des Fehlers kostet. Der
+    // Fremde bekommt `404` -- er soll nicht erfahren, dass es den Server
+    // gibt.
+    for (wer, erwartet) in [(mitglied, 403), (fremd, 404)] {
         for status in [
             chat.set_guild_icon(gilde.id, wer, png())
                 .await
@@ -1831,9 +1878,7 @@ async fn wer_nicht_besitzer_ist_bekommt_404_und_legt_keine_datei_ab() {
                 .unwrap_err()
                 .status(),
         ] {
-            // 404 und nicht 403: ein 403 auf einen Server, den es gibt,
-            // verraet, dass es ihn gibt.
-            assert_eq!(status.as_u16(), 404, "{wer}");
+            assert_eq!(status.as_u16(), erwartet, "{wer}");
         }
     }
 
