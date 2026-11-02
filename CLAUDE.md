@@ -131,9 +131,9 @@ drei Zuständen. Wer eine neue Handlung baut, baut die Prüfung mit und
 schreibt sie in `verlangt`, nicht daneben; wer eine zweite Auswertung
 anlegt — im Client, im Gateway, irgendwo —, baut die Lücke ein, die
 dieses Rechtesystem gerade geschlossen hat. Geprüft werden heute
-`manage_channels`, `manage_roles`, `view_channel` und `send_messages`;
-die übrigen Rechte sind definiert, aber es gibt noch keine Handlung, die
-sie bewacht. Einen Rechte-Cache gibt es nicht, die Sprachrechte haben
+`manage_guild`, `manage_channels`, `manage_roles`, `view_channel` und
+`send_messages`; die übrigen Rechte sind definiert, aber es gibt noch
+keine Handlung, die sie bewacht. Einen Rechte-Cache gibt es nicht, die Sprachrechte haben
 keine Übertragung. `rookery-docs/docs/10-featureliste.md` Abschnitt 3
 sagt es im Einzelnen.
 
