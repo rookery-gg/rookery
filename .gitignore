@@ -6,6 +6,11 @@ dist/
 .env.*
 !.env.example
 .DS_Store
+
+# Hermes legt die Arbeitskopien seiner Aufgaben hierhin -- eigene Zweige
+# im selben Repo. Sie gehoeren nicht in den Index des Hauptbaums, sonst
+# zieht ein `git add -A` fremde Arbeitsstaende mit hinein.
+/.worktrees/
 # Beide Ausgaben von buf sind eingecheckt -- der Rust-Code unter
 # crates/rookery-proto/src/gen und die TypeScript-Typen unter
 # clients/proto/src/gen -- aus demselben Grund: ein Bau soll ohne buf
