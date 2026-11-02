@@ -444,14 +444,17 @@ async fn kanal_anlegen_und_auflisten() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(liste.as_array().unwrap().len(), 1);
-    assert_eq!(liste[0]["id"], kanal_id);
-    assert_eq!(liste[0]["name"], "allgemein");
+    // Zwei, nicht einer: eine neue Gilde bekommt ihren ersten Kanal beim
+    // Anlegen mitgeliefert, damit niemand in einer leeren Gilde landet.
+    // Der zweite ist der, den dieser Test angelegt hat.
+    assert_eq!(liste.as_array().unwrap().len(), 2);
+    assert_eq!(liste[1]["id"], kanal_id);
+    assert_eq!(liste[1]["name"], "allgemein");
     // Die Art ist ein Name und keine Zahl: "kind": 0 waere in einem
     // JSON-Koerper nicht lesbar.
-    assert_eq!(liste[0]["kind"], "text");
-    assert_eq!(liste[0]["guild_id"], gilde_id);
-    assert_eq!(liste[0]["position"], 0);
+    assert_eq!(liste[1]["kind"], "text");
+    assert_eq!(liste[1]["guild_id"], gilde_id);
+    assert_eq!(liste[1]["position"], 0);
 }
 
 #[tokio::test]
@@ -460,7 +463,12 @@ async fn eine_art_die_es_nicht_gibt_nennt_das_feld() {
     let token = mit_token(&app).await;
     let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
 
-    for art in ["lagerfeuer", "voice", "category"] {
+    // "voice" steht aus demselben Grund in dieser Liste wie "lagerfeuer",
+    // aber nicht aus demselben Anlass: die Art gibt es im Modell, die
+    // Sprachuebertragung nicht. Solange sie fehlt, ist ein Sprachkanal
+    // nicht anlegbar -- ein Eintrag, der nichts tut, waere schlechter als
+    // keiner.
+    for art in ["lagerfeuer", "voice"] {
         let (status, body) = post_mit_token(
             &app,
             &format!("/api/v1/guilds/{gilde_id}/channels"),
@@ -472,6 +480,18 @@ async fn eine_art_die_es_nicht_gibt_nennt_das_feld() {
         assert_eq!(body["type"], "urn:rookery:error:invalid-argument");
         assert_eq!(body["field"], "kind", "{art}");
     }
+
+    // Kategorien dagegen gibt es: sie ordnen die Kanalliste und brauchen
+    // dafuer nichts, was noch fehlt.
+    let (status, kategorie) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/channels"),
+        &token,
+        json!({"name": "Allgemeines", "kind": "category"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{kategorie}");
+    assert_eq!(kategorie["kind"], "category");
 }
 
 #[tokio::test]

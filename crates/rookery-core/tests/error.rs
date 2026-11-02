@@ -93,7 +93,7 @@ fn problem_json_folgt_rfc_9457() {
 fn type_ist_keine_url() {
     // Eine https-Adresse im type-Feld waere das Versprechen, dass dort eine
     // Seite steht, und bindet das Fehlerformat an eine Domain.
-    for err in [Error::not_found("Gilde"), Error::internal("x")] {
+    for err in [Error::not_found("Server"), Error::internal("x")] {
         let t = err.to_problem().type_;
         assert!(t.starts_with("urn:rookery:error:"), "{t}");
         assert!(!t.contains("://"), "{t}");

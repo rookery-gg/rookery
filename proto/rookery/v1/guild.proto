@@ -21,6 +21,8 @@ message Guild {
   fixed64 id = 1;
   string name = 2;
   fixed64 owner_id = 3;
+  // Beschreibung der Gilde, frei formatiert.
+  string description = 4;
 }
 
 // Die Mitgliedschaft eines Nutzers in einer Gilde.
@@ -47,5 +49,14 @@ message Channel {
   string name = 4;
   // Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
   // entscheidet die ID und damit der Erstellzeitpunkt.
+  //
+  // Die Nummer 5 bleibt, wo sie war: eine Feldnummer identifiziert in
+  // Protobuf das Feld, der Name tut es nicht. Neue Felder bekommen neue
+  // Nummern, auch wenn die Reihenfolge im Text dann nicht mehr steigt.
   int32 position = 5;
+  // Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
+  string topic = 6;
+  // Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
+  // Kategorie wird serverseitig abgelehnt.
+  fixed64 parent_id = 7;
 }

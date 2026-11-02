@@ -126,6 +126,16 @@ message Dispatch {
     // Ereignisse dieser Gilde bekommt.
     Guild guild_create = 8;
     Channel channel_create = 9;
+    // Die neuen Ereignisse haengen hinten an, obwohl sie thematisch zu
+    // guild_create und channel_create gehoeren. Eine Feldnummer
+    // identifiziert in Protobuf das Feld, der Name tut es nicht:
+    // channel_create von 9 auf 11 zu schieben hat genau das gemacht, was
+    // `buf breaking` dann gemeldet hat -- Feld 9 trug danach einen anderen
+    // Typ. Lesbar bleibt die Gruppierung ueber die Namen.
+    GuildUpdate guild_update = 10;
+    GuildDelete guild_delete = 11;
+    ChannelUpdate channel_update = 12;
+    ChannelDelete channel_delete = 13;
   }
 }
 
@@ -175,4 +185,37 @@ message ReactionUpdate {
   string emoji = 4;
   // true = hinzugefuegt, false = entfernt.
   bool added = 5;
+}
+
+// Die Gilde wurde aktualisiert: Name oder Beschreibung.
+//
+// Traegt die ganze Gilde, nicht nur die geaenderten Felder.
+message GuildUpdate {
+  fixed64 id = 1;
+  string name = 2;
+  string description = 3;
+}
+
+// Die Gilde wurde geloescht.
+message GuildDelete {
+  fixed64 id = 1;
+}
+
+// Der Kanal wurde aktualisiert: Name, Thema, Position oder Kategorie.
+//
+// Traegt den ganzen Kanal.
+message ChannelUpdate {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
+  ChannelKind kind = 3;
+  string name = 4;
+  string topic = 5;
+  fixed64 parent_id = 6;
+  int32 position = 7;
+}
+
+// Der Kanal wurde geloescht.
+message ChannelDelete {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
 }

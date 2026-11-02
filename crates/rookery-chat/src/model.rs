@@ -7,10 +7,14 @@ use rookery_id::Snowflake;
 pub const GUILD_NAME_MIN: usize = 2;
 /// Laengster erlaubter Gildenname.
 pub const GUILD_NAME_MAX: usize = 100;
+/// Laengster erlaubter Text einer Gildenbeschreibung.
+pub const GUILD_DESCRIPTION_MAX: usize = 1000;
 /// Kuerzester erlaubter Kanalname.
 pub const CHANNEL_NAME_MIN: usize = 1;
 /// Laengster erlaubter Kanalname.
 pub const CHANNEL_NAME_MAX: usize = 100;
+/// Laengster erlaubter Text eines Kanal-Themas.
+pub const CHANNEL_TOPIC_MAX: usize = 1024;
 /// Laengster erlaubter Nachrichtentext, in Zeichen.
 pub const CONTENT_MAX: usize = 4000;
 /// Laengste erlaubte Client-Kennung einer Nachricht.
@@ -31,6 +35,8 @@ pub struct Guild {
     /// Wer die Gilde angelegt hat. Darf alles — bis es Rollen gibt, ist das
     /// die einzige Unterscheidung, die es ueberhaupt gibt.
     pub owner_id: Snowflake,
+    /// Beschreibung der Gilde, frei formatiert.
+    pub description: String,
 }
 
 impl Guild {
@@ -142,6 +148,11 @@ pub struct Channel {
     pub kind: ChannelKind,
     /// Angezeigter Name.
     pub name: String,
+    /// Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
+    pub topic: String,
+    /// Die uebergeordnete Kategorie; 0 bedeutet keine. Eine Kategorie in
+    /// einer Kategorie wird serverseitig abgelehnt.
+    pub parent_id: Option<Snowflake>,
     /// Reihenfolge in der Liste, kleiner zuerst.
     pub position: i32,
 }
@@ -152,6 +163,28 @@ impl Channel {
     pub const fn created_at_ms(&self) -> u64 {
         self.id.timestamp_ms()
     }
+}
+
+/// Die Felder eines Kanals, die der Aufrufer setzen darf.
+///
+/// Anlegen und Aendern nehmen sie gebuendelt statt als vier einzelne
+/// Parameter. Das ist nicht nur gegen die Laenge der Signatur: `name` und
+/// `topic` sind beides `&str` und stehen nebeneinander: vertauscht man sie,
+/// uebersetzt es, laeuft, und der Kanal heisst dann wie sein Thema. Mit
+/// benannten Feldern steht der Fehler im Quelltext.
+///
+/// `kind` gehoert nicht dazu — die Art eines Kanals steht beim Anlegen fest
+/// und laesst sich nicht aendern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelAttrs<'a> {
+    /// Angezeigter Name.
+    pub name: &'a str,
+    /// Thema des Kanals.
+    pub topic: &'a str,
+    /// Reihenfolge in der Liste, kleiner zuerst.
+    pub position: i32,
+    /// Die uebergeordnete Kategorie, falls eine gesetzt ist.
+    pub parent_id: Option<Snowflake>,
 }
 
 /// Eine Nachricht in einem Kanal.
@@ -248,6 +281,32 @@ pub fn normalize_guild_name(raw: &str) -> Result<String, Error> {
     normalize_name(raw, GUILD_NAME_MIN, GUILD_NAME_MAX)
 }
 
+/// Prueft und normalisiert eine Gildenbeschreibung.
+///
+/// Leerstring ist erlaubt und bedeutet: keine Beschreibung. Unsichtbare
+/// Zeichen werden entfernt, weil eine Beschreibung ohne sichtbaren Inhalt
+/// nur Platz verschwendet.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `description`.
+pub fn normalize_guild_description(raw: &str) -> Result<String, Error> {
+    let description = raw.trim().to_owned();
+    if description.chars().count() > GUILD_DESCRIPTION_MAX {
+        return Err(Error::invalid(
+            "description",
+            format!("hoechstens {GUILD_DESCRIPTION_MAX} Zeichen"),
+        ));
+    }
+    if rookery_core::text::has_invisible(&description) {
+        return Err(Error::invalid(
+            "description",
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    Ok(description)
+}
+
 /// Prueft und normalisiert einen Kanalnamen.
 ///
 /// Anders als bei Discord wird nicht klein geschrieben und werden keine
@@ -259,6 +318,24 @@ pub fn normalize_guild_name(raw: &str) -> Result<String, Error> {
 /// [`Error::InvalidArgument`] mit dem Feld `name`.
 pub fn normalize_channel_name(raw: &str) -> Result<String, Error> {
     normalize_name(raw, CHANNEL_NAME_MIN, CHANNEL_NAME_MAX)
+}
+
+/// Prueft und normalisiert ein Kanal-Thema.
+///
+/// Leerstring ist erlaubt und bedeutet: kein Thema.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `topic`.
+pub fn normalize_channel_topic(raw: &str) -> Result<String, Error> {
+    let topic = raw.trim().to_owned();
+    if topic.chars().count() > CHANNEL_TOPIC_MAX {
+        return Err(Error::invalid(
+            "topic",
+            format!("hoechstens {CHANNEL_TOPIC_MAX} Zeichen"),
+        ));
+    }
+    Ok(topic)
 }
 
 /// Der gemeinsame Teil beider Namenspruefungen.

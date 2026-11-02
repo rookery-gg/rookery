@@ -6,7 +6,7 @@ import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv1"
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv1";
 import type { Error } from "./common_pb";
 import { file_rookery_v1_common } from "./common_pb";
-import type { Channel, Guild } from "./guild_pb";
+import type { Channel, ChannelKind, Guild } from "./guild_pb";
 import { file_rookery_v1_guild } from "./guild_pb";
 import type { Message as Message$1 } from "./message_pb";
 import { file_rookery_v1_message } from "./message_pb";
@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/gateway.proto.
  */
 export const file_rookery_v1_gateway: GenFile = /*@__PURE__*/
-  fileDesc("Chhyb29rZXJ5L3YxL2dhdGV3YXkucHJvdG8SCnJvb2tlcnkudjEi8gMKBUZyYW1lEh4KAm9wGAEgASgOMhIucm9va2VyeS52MS5PcGNvZGUSCwoDc2VxGAIgASgEEiIKBWhlbGxvGAogASgLMhEucm9va2VyeS52MS5IZWxsb0gAEigKCGlkZW50aWZ5GAsgASgLMhQucm9va2VyeS52MS5JZGVudGlmeUgAEiQKBnJlc3VtZRgMIAEoCzISLnJvb2tlcnkudjEuUmVzdW1lSAASIgoFcmVhZHkYDSABKAsyES5yb29rZXJ5LnYxLlJlYWR5SAASKgoJaGVhcnRiZWF0GA4gASgLMhUucm9va2VyeS52MS5IZWFydGJlYXRIABIqCglzdWJzY3JpYmUYDyABKAsyFS5yb29rZXJ5LnYxLlN1YnNjcmliZUgAEjUKD2ludmFsaWRfc2Vzc2lvbhgQIAEoCzIaLnJvb2tlcnkudjEuSW52YWxpZFNlc3Npb25IABI8ChN2b2ljZV9zZXJ2ZXJfdXBkYXRlGBEgASgLMh0ucm9va2VyeS52MS5Wb2ljZVNlcnZlclVwZGF0ZUgAEigKCGRpc3BhdGNoGBIgASgLMhQucm9va2VyeS52MS5EaXNwYXRjaEgAEiIKBWVycm9yGBMgASgLMhEucm9va2VyeS52MS5FcnJvckgAQgkKB3BheWxvYWQiNAoFSGVsbG8SHQoVaGVhcnRiZWF0X2ludGVydmFsX21zGAEgASgNEgwKBG5vZGUYAiABKAkifQoISWRlbnRpZnkSDQoFdG9rZW4YASABKAkSDwoHaW50ZW50cxgCIAEoBBITCgtjbGllbnRfbmFtZRgDIAEoCRIWCg5jbGllbnRfdmVyc2lvbhgEIAEoCRIKCgJvcxgFIAEoCRIYChBjb21wcmVzc2lvbl9kaWN0GAYgASgNIjgKBlJlc3VtZRINCgV0b2tlbhgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEgsKA3NlcRgDIAEoBCIYCglIZWFydGJlYXQSCwoDc2VxGAEgASgEIoQBCgVSZWFkeRISCgpzZXNzaW9uX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAYSEQoJZ3VpbGRfaWRzGAMgAygGEioKC3JlYWRfc3RhdGVzGAQgAygLMhUucm9va2VyeS52MS5SZWFkU3RhdGUSFwoPcmVzdW1lX3dpbmRvd19zGAUgASgNIlQKCVJlYWRTdGF0ZRISCgpjaGFubmVsX2lkGAEgASgGEhwKFGxhc3RfcmVhZF9tZXNzYWdlX2lkGAIgASgGEhUKDW1lbnRpb25fY291bnQYAyABKA0iVQoJU3Vic2NyaWJlEhAKCGd1aWxkX2lkGAEgASgGEhMKC2NoYW5uZWxfaWRzGAIgAygGEg8KB21lbWJlcnMYAyABKAgSEAoIcHJlc2VuY2UYBCABKAgiIwoOSW52YWxpZFNlc3Npb24SEQoJcmVzdW1hYmxlGAEgASgIIlMKEVZvaWNlU2VydmVyVXBkYXRlEhIKCmNoYW5uZWxfaWQYASABKAYSCwoDdXJsGAIgASgJEg0KBXRva2VuGAMgASgJEg4KBnJlZ2lvbhgEIAEoCSLVAwoIRGlzcGF0Y2gSLQoObWVzc2FnZV9jcmVhdGUYASABKAsyEy5yb29rZXJ5LnYxLk1lc3NhZ2VIABItCg5tZXNzYWdlX3VwZGF0ZRgCIAEoCzITLnJvb2tlcnkudjEuTWVzc2FnZUgAEjMKDm1lc3NhZ2VfZGVsZXRlGAMgASgLMhkucm9va2VyeS52MS5NZXNzYWdlRGVsZXRlSAASLwoMdHlwaW5nX3N0YXJ0GAQgASgLMhcucm9va2VyeS52MS5UeXBpbmdTdGFydEgAEjUKD3ByZXNlbmNlX3VwZGF0ZRgFIAEoCzIaLnJvb2tlcnkudjEuUHJlc2VuY2VVcGRhdGVIABI0ChJ2b2ljZV9zdGF0ZV91cGRhdGUYBiABKAsyFi5yb29rZXJ5LnYxLlZvaWNlU3RhdGVIABI1Cg9yZWFjdGlvbl91cGRhdGUYByABKAsyGi5yb29rZXJ5LnYxLlJlYWN0aW9uVXBkYXRlSAASKQoMZ3VpbGRfY3JlYXRlGAggASgLMhEucm9va2VyeS52MS5HdWlsZEgAEi0KDmNoYW5uZWxfY3JlYXRlGAkgASgLMhMucm9va2VyeS52MS5DaGFubmVsSABCBwoFZXZlbnQiQQoNTWVzc2FnZURlbGV0ZRIKCgJpZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEhAKCGd1aWxkX2lkGAMgASgGIkkKC1R5cGluZ1N0YXJ0EhIKCmNoYW5uZWxfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIVCg1zdGFydGVkX2F0X21zGAMgASgEInEKDlByZXNlbmNlVXBkYXRlEg8KB3VzZXJfaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSKgoGc3RhdHVzGAMgASgOMhoucm9va2VyeS52MS5QcmVzZW5jZVN0YXR1cxIQCghhY3Rpdml0eRgEIAEoCSKiAQoKVm9pY2VTdGF0ZRIPCgd1c2VyX2lkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEhIKCmNoYW5uZWxfaWQYAyABKAYSEQoJc2VsZl9tdXRlGAQgASgIEhEKCXNlbGZfZGVhZhgFIAEoCBITCgtzZXJ2ZXJfbXV0ZRgGIAEoCBINCgV2aWRlbxgHIAEoCBITCgtzY3JlZW5zaGFyZRgIIAEoCCJnCg5SZWFjdGlvblVwZGF0ZRISCgptZXNzYWdlX2lkGAEgASgGEhIKCmNoYW5uZWxfaWQYAiABKAYSDwoHdXNlcl9pZBgDIAEoBhINCgVlbW9qaRgEIAEoCRINCgVhZGRlZBgFIAEoCCrGAgoGT3Bjb2RlEhMKD09QQ09ERV9ESVNQQVRDSBAAEhQKEE9QQ09ERV9IRUFSVEJFQVQQARITCg9PUENPREVfSURFTlRJRlkQAhIaChZPUENPREVfUFJFU0VOQ0VfVVBEQVRFEAMSHQoZT1BDT0RFX1ZPSUNFX1NUQVRFX1VQREFURRAEEhQKEE9QQ09ERV9TVUJTQ1JJQkUQBRIRCg1PUENPREVfUkVTVU1FEAYSFAoQT1BDT0RFX1JFQ09OTkVDVBAHEhoKFk9QQ09ERV9SRVFVRVNUX01FTUJFUlMQCBIaChZPUENPREVfSU5WQUxJRF9TRVNTSU9OEAkSEAoMT1BDT0RFX0hFTExPEAoSGAoUT1BDT0RFX0hFQVJUQkVBVF9BQ0sQCxIeChpPUENPREVfVk9JQ0VfU0VSVkVSX1VQREFURRAMKp0BCg5QcmVzZW5jZVN0YXR1cxIfChtQUkVTRU5DRV9TVEFUVVNfVU5TUEVDSUZJRUQQABIaChZQUkVTRU5DRV9TVEFUVVNfT05MSU5FEAESGAoUUFJFU0VOQ0VfU1RBVFVTX0lETEUQAhIXChNQUkVTRU5DRV9TVEFUVVNfRE5EEAMSGwoXUFJFU0VOQ0VfU1RBVFVTX09GRkxJTkUQBEJnCg5jb20ucm9va2VyeS52MUIMR2F0ZXdheVByb3RvUAGiAgNSWFiqAgpSb29rZXJ5LlYxygIKUm9va2VyeVxWMeICFlJvb2tlcnlcVjFcR1BCTWV0YWRhdGHqAgtSb29rZXJ5OjpWMWIGcHJvdG8z", [file_rookery_v1_common, file_rookery_v1_guild, file_rookery_v1_message]);
+  fileDesc("Chhyb29rZXJ5L3YxL2dhdGV3YXkucHJvdG8SCnJvb2tlcnkudjEi8gMKBUZyYW1lEh4KAm9wGAEgASgOMhIucm9va2VyeS52MS5PcGNvZGUSCwoDc2VxGAIgASgEEiIKBWhlbGxvGAogASgLMhEucm9va2VyeS52MS5IZWxsb0gAEigKCGlkZW50aWZ5GAsgASgLMhQucm9va2VyeS52MS5JZGVudGlmeUgAEiQKBnJlc3VtZRgMIAEoCzISLnJvb2tlcnkudjEuUmVzdW1lSAASIgoFcmVhZHkYDSABKAsyES5yb29rZXJ5LnYxLlJlYWR5SAASKgoJaGVhcnRiZWF0GA4gASgLMhUucm9va2VyeS52MS5IZWFydGJlYXRIABIqCglzdWJzY3JpYmUYDyABKAsyFS5yb29rZXJ5LnYxLlN1YnNjcmliZUgAEjUKD2ludmFsaWRfc2Vzc2lvbhgQIAEoCzIaLnJvb2tlcnkudjEuSW52YWxpZFNlc3Npb25IABI8ChN2b2ljZV9zZXJ2ZXJfdXBkYXRlGBEgASgLMh0ucm9va2VyeS52MS5Wb2ljZVNlcnZlclVwZGF0ZUgAEigKCGRpc3BhdGNoGBIgASgLMhQucm9va2VyeS52MS5EaXNwYXRjaEgAEiIKBWVycm9yGBMgASgLMhEucm9va2VyeS52MS5FcnJvckgAQgkKB3BheWxvYWQiNAoFSGVsbG8SHQoVaGVhcnRiZWF0X2ludGVydmFsX21zGAEgASgNEgwKBG5vZGUYAiABKAkifQoISWRlbnRpZnkSDQoFdG9rZW4YASABKAkSDwoHaW50ZW50cxgCIAEoBBITCgtjbGllbnRfbmFtZRgDIAEoCRIWCg5jbGllbnRfdmVyc2lvbhgEIAEoCRIKCgJvcxgFIAEoCRIYChBjb21wcmVzc2lvbl9kaWN0GAYgASgNIjgKBlJlc3VtZRINCgV0b2tlbhgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEgsKA3NlcRgDIAEoBCIYCglIZWFydGJlYXQSCwoDc2VxGAEgASgEIoQBCgVSZWFkeRISCgpzZXNzaW9uX2lkGAEgASgJEg8KB3VzZXJfaWQYAiABKAYSEQoJZ3VpbGRfaWRzGAMgAygGEioKC3JlYWRfc3RhdGVzGAQgAygLMhUucm9va2VyeS52MS5SZWFkU3RhdGUSFwoPcmVzdW1lX3dpbmRvd19zGAUgASgNIlQKCVJlYWRTdGF0ZRISCgpjaGFubmVsX2lkGAEgASgGEhwKFGxhc3RfcmVhZF9tZXNzYWdlX2lkGAIgASgGEhUKDW1lbnRpb25fY291bnQYAyABKA0iVQoJU3Vic2NyaWJlEhAKCGd1aWxkX2lkGAEgASgGEhMKC2NoYW5uZWxfaWRzGAIgAygGEg8KB21lbWJlcnMYAyABKAgSEAoIcHJlc2VuY2UYBCABKAgiIwoOSW52YWxpZFNlc3Npb24SEQoJcmVzdW1hYmxlGAEgASgIIlMKEVZvaWNlU2VydmVyVXBkYXRlEhIKCmNoYW5uZWxfaWQYASABKAYSCwoDdXJsGAIgASgJEg0KBXRva2VuGAMgASgJEg4KBnJlZ2lvbhgEIAEoCSKhBQoIRGlzcGF0Y2gSLQoObWVzc2FnZV9jcmVhdGUYASABKAsyEy5yb29rZXJ5LnYxLk1lc3NhZ2VIABItCg5tZXNzYWdlX3VwZGF0ZRgCIAEoCzITLnJvb2tlcnkudjEuTWVzc2FnZUgAEjMKDm1lc3NhZ2VfZGVsZXRlGAMgASgLMhkucm9va2VyeS52MS5NZXNzYWdlRGVsZXRlSAASLwoMdHlwaW5nX3N0YXJ0GAQgASgLMhcucm9va2VyeS52MS5UeXBpbmdTdGFydEgAEjUKD3ByZXNlbmNlX3VwZGF0ZRgFIAEoCzIaLnJvb2tlcnkudjEuUHJlc2VuY2VVcGRhdGVIABI0ChJ2b2ljZV9zdGF0ZV91cGRhdGUYBiABKAsyFi5yb29rZXJ5LnYxLlZvaWNlU3RhdGVIABI1Cg9yZWFjdGlvbl91cGRhdGUYByABKAsyGi5yb29rZXJ5LnYxLlJlYWN0aW9uVXBkYXRlSAASKQoMZ3VpbGRfY3JlYXRlGAggASgLMhEucm9va2VyeS52MS5HdWlsZEgAEi0KDmNoYW5uZWxfY3JlYXRlGAkgASgLMhMucm9va2VyeS52MS5DaGFubmVsSAASLwoMZ3VpbGRfdXBkYXRlGAogASgLMhcucm9va2VyeS52MS5HdWlsZFVwZGF0ZUgAEi8KDGd1aWxkX2RlbGV0ZRgLIAEoCzIXLnJvb2tlcnkudjEuR3VpbGREZWxldGVIABIzCg5jaGFubmVsX3VwZGF0ZRgMIAEoCzIZLnJvb2tlcnkudjEuQ2hhbm5lbFVwZGF0ZUgAEjMKDmNoYW5uZWxfZGVsZXRlGA0gASgLMhkucm9va2VyeS52MS5DaGFubmVsRGVsZXRlSABCBwoFZXZlbnQiQQoNTWVzc2FnZURlbGV0ZRIKCgJpZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEhAKCGd1aWxkX2lkGAMgASgGIkkKC1R5cGluZ1N0YXJ0EhIKCmNoYW5uZWxfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIVCg1zdGFydGVkX2F0X21zGAMgASgEInEKDlByZXNlbmNlVXBkYXRlEg8KB3VzZXJfaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSKgoGc3RhdHVzGAMgASgOMhoucm9va2VyeS52MS5QcmVzZW5jZVN0YXR1cxIQCghhY3Rpdml0eRgEIAEoCSKiAQoKVm9pY2VTdGF0ZRIPCgd1c2VyX2lkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEhIKCmNoYW5uZWxfaWQYAyABKAYSEQoJc2VsZl9tdXRlGAQgASgIEhEKCXNlbGZfZGVhZhgFIAEoCBITCgtzZXJ2ZXJfbXV0ZRgGIAEoCBINCgV2aWRlbxgHIAEoCBITCgtzY3JlZW5zaGFyZRgIIAEoCCJnCg5SZWFjdGlvblVwZGF0ZRISCgptZXNzYWdlX2lkGAEgASgGEhIKCmNoYW5uZWxfaWQYAiABKAYSDwoHdXNlcl9pZBgDIAEoBhINCgVlbW9qaRgEIAEoCRINCgVhZGRlZBgFIAEoCCI8CgtHdWlsZFVwZGF0ZRIKCgJpZBgBIAEoBhIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJIhkKC0d1aWxkRGVsZXRlEgoKAmlkGAEgASgGIpYBCg1DaGFubmVsVXBkYXRlEgoKAmlkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEiUKBGtpbmQYAyABKA4yFy5yb29rZXJ5LnYxLkNoYW5uZWxLaW5kEgwKBG5hbWUYBCABKAkSDQoFdG9waWMYBSABKAkSEQoJcGFyZW50X2lkGAYgASgGEhAKCHBvc2l0aW9uGAcgASgFIi0KDUNoYW5uZWxEZWxldGUSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYqxgIKBk9wY29kZRITCg9PUENPREVfRElTUEFUQ0gQABIUChBPUENPREVfSEVBUlRCRUFUEAESEwoPT1BDT0RFX0lERU5USUZZEAISGgoWT1BDT0RFX1BSRVNFTkNFX1VQREFURRADEh0KGU9QQ09ERV9WT0lDRV9TVEFURV9VUERBVEUQBBIUChBPUENPREVfU1VCU0NSSUJFEAUSEQoNT1BDT0RFX1JFU1VNRRAGEhQKEE9QQ09ERV9SRUNPTk5FQ1QQBxIaChZPUENPREVfUkVRVUVTVF9NRU1CRVJTEAgSGgoWT1BDT0RFX0lOVkFMSURfU0VTU0lPThAJEhAKDE9QQ09ERV9IRUxMTxAKEhgKFE9QQ09ERV9IRUFSVEJFQVRfQUNLEAsSHgoaT1BDT0RFX1ZPSUNFX1NFUlZFUl9VUERBVEUQDCqdAQoOUHJlc2VuY2VTdGF0dXMSHwobUFJFU0VOQ0VfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGgoWUFJFU0VOQ0VfU1RBVFVTX09OTElORRABEhgKFFBSRVNFTkNFX1NUQVRVU19JRExFEAISFwoTUFJFU0VOQ0VfU1RBVFVTX0RORBADEhsKF1BSRVNFTkNFX1NUQVRVU19PRkZMSU5FEARCZwoOY29tLnJvb2tlcnkudjFCDEdhdGV3YXlQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw", [file_rookery_v1_common, file_rookery_v1_guild, file_rookery_v1_message]);
 
 /**
  * Jeder Frame in beide Richtungen.
@@ -447,6 +447,37 @@ export type Dispatch = Message<"rookery.v1.Dispatch"> & {
      */
     value: Channel;
     case: "channelCreate";
+  } | {
+    /**
+     * Die neuen Ereignisse haengen hinten an, obwohl sie thematisch zu
+     * guild_create und channel_create gehoeren. Eine Feldnummer
+     * identifiziert in Protobuf das Feld, der Name tut es nicht:
+     * channel_create von 9 auf 11 zu schieben hat genau das gemacht, was
+     * `buf breaking` dann gemeldet hat -- Feld 9 trug danach einen anderen
+     * Typ. Lesbar bleibt die Gruppierung ueber die Namen.
+     *
+     * @generated from field: rookery.v1.GuildUpdate guild_update = 10;
+     */
+    value: GuildUpdate;
+    case: "guildUpdate";
+  } | {
+    /**
+     * @generated from field: rookery.v1.GuildDelete guild_delete = 11;
+     */
+    value: GuildDelete;
+    case: "guildDelete";
+  } | {
+    /**
+     * @generated from field: rookery.v1.ChannelUpdate channel_update = 12;
+     */
+    value: ChannelUpdate;
+    case: "channelUpdate";
+  } | {
+    /**
+     * @generated from field: rookery.v1.ChannelDelete channel_delete = 13;
+     */
+    value: ChannelDelete;
+    case: "channelDelete";
   } | { case: undefined; value?: undefined };
 };
 
@@ -635,6 +666,131 @@ export type ReactionUpdate = Message<"rookery.v1.ReactionUpdate"> & {
  */
 export const ReactionUpdateSchema: GenMessage<ReactionUpdate> = /*@__PURE__*/
   messageDesc(file_rookery_v1_gateway, 15);
+
+/**
+ * Die Gilde wurde aktualisiert: Name oder Beschreibung.
+ *
+ * Traegt die ganze Gilde, nicht nur die geaenderten Felder.
+ *
+ * @generated from message rookery.v1.GuildUpdate
+ */
+export type GuildUpdate = Message<"rookery.v1.GuildUpdate"> & {
+  /**
+   * @generated from field: fixed64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string description = 3;
+   */
+  description: string;
+};
+
+/**
+ * Describes the message rookery.v1.GuildUpdate.
+ * Use `create(GuildUpdateSchema)` to create a new message.
+ */
+export const GuildUpdateSchema: GenMessage<GuildUpdate> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_gateway, 16);
+
+/**
+ * Die Gilde wurde geloescht.
+ *
+ * @generated from message rookery.v1.GuildDelete
+ */
+export type GuildDelete = Message<"rookery.v1.GuildDelete"> & {
+  /**
+   * @generated from field: fixed64 id = 1;
+   */
+  id: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.GuildDelete.
+ * Use `create(GuildDeleteSchema)` to create a new message.
+ */
+export const GuildDeleteSchema: GenMessage<GuildDelete> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_gateway, 17);
+
+/**
+ * Der Kanal wurde aktualisiert: Name, Thema, Position oder Kategorie.
+ *
+ * Traegt den ganzen Kanal.
+ *
+ * @generated from message rookery.v1.ChannelUpdate
+ */
+export type ChannelUpdate = Message<"rookery.v1.ChannelUpdate"> & {
+  /**
+   * @generated from field: fixed64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: fixed64 guild_id = 2;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: rookery.v1.ChannelKind kind = 3;
+   */
+  kind: ChannelKind;
+
+  /**
+   * @generated from field: string name = 4;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string topic = 5;
+   */
+  topic: string;
+
+  /**
+   * @generated from field: fixed64 parent_id = 6;
+   */
+  parentId: bigint;
+
+  /**
+   * @generated from field: int32 position = 7;
+   */
+  position: number;
+};
+
+/**
+ * Describes the message rookery.v1.ChannelUpdate.
+ * Use `create(ChannelUpdateSchema)` to create a new message.
+ */
+export const ChannelUpdateSchema: GenMessage<ChannelUpdate> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_gateway, 18);
+
+/**
+ * Der Kanal wurde geloescht.
+ *
+ * @generated from message rookery.v1.ChannelDelete
+ */
+export type ChannelDelete = Message<"rookery.v1.ChannelDelete"> & {
+  /**
+   * @generated from field: fixed64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: fixed64 guild_id = 2;
+   */
+  guildId: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.ChannelDelete.
+ * Use `create(ChannelDeleteSchema)` to create a new message.
+ */
+export const ChannelDeleteSchema: GenMessage<ChannelDelete> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_gateway, 19);
 
 /**
  * Opcodes des WebSocket-Gateways. Die Werte sind die Drahtkodierung und
