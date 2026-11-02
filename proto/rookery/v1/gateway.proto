@@ -138,15 +138,30 @@ message Dispatch {
     ChannelUpdate channel_update = 12;
     ChannelDelete channel_delete = 13;
     // 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
-    // 50 bis 53; 54 und 55 gehoeren dem uebrigen Teil desselben Schritts
-    // (Pins, Stummschalten) und werden hier **nicht** vorsorglich
-    // eingetragen -- ein Feld, das heute niemand sendet, waere eine Zusage
-    // ohne Deckung, und eine Nummer, die schon dasteht, verleitet dazu, sie
-    // mit dem naechsten Typ zu belegen, der gerade passt. 56-59 bleiben
-    // frei.
+    // jetzt 50 bis 55: 54 und 55 gehoeren dem uebrigen Teil desselben
+    // Schritts, den Pins und dem Stummschalten, und sie werden hier
+    // eingetragen, weil der Dienst sie **sendet** -- vorsorglich eingetragen
+    // waren sie nie. 56-59 bleiben frei und werden nicht vorsorglich
+    // belegt: eine Nummer, die schon dasteht, verleitet dazu, sie mit dem
+    // naechsten Typ zu belegen, der gerade passt.
     //
-    // Alle vier gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
+    // 50 bis 53 gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
     // weder eine Freundschaft noch eine Direktnachricht hat einen Server.
+    // Bei 54 und 55 ist es nicht dasselbe, und der Unterschied ist der
+    // Punkt:
+    //
+    // - `message_pin_update` passiert **in** einem Kanal und geht darum bei
+    //   einem Server-Kanal auf dessen Kanal-Subject
+    //   (`guild.<id>.channel.<id>`), genau wie `message_create`. Bei einem
+    //   Kanal ohne Server gibt es das nicht, also je ein Umschlag an jeden
+    //   Teilnehmer.
+    // - `channel_settings_update` geht **immer** nur an den Nutzer selbst,
+    //   auch bei einem Server-Kanal: eine Stummschaltung ist persoenlich,
+    //   und sie allen Mitgliedern eines Servers zuzustellen waere eine
+    //   Preisgabe ohne Zweck. Darum leitet `subject()` sein Subject aus dem
+    //   Ereignis ab und nicht aus dem Empfaengerkreis -- wie bei den
+    //   Beziehungen, und aus demselben Grund: so ist die Verwechslung nicht
+    //   moeglich, statt nur unwahrscheinlich.
     //
     // Warum `dm_channel_create` eine eigene Nummer hat und nicht
     // `channel_create` (Feld 9) mitbenutzt: ein Client, der nicht
@@ -162,6 +177,8 @@ message Dispatch {
     Channel dm_channel_update = 51;
     RelationshipUpdate relationship_update = 52;
     RelationshipDelete relationship_delete = 53;
+    MessagePinUpdate message_pin_update = 54;
+    ChannelSettingsUpdate channel_settings_update = 55;
   }
 }
 

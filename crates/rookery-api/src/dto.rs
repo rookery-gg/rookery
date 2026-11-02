@@ -268,6 +268,44 @@ pub struct MessageBody {
     /// Die Kennung des Clients, nur wenn er eine gesetzt hat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
+    /// Die erwaehnten Nutzer, je als Dezimalstring, in der Reihenfolge ihres
+    /// Auftretens im Text und ohne Doppelte.
+    ///
+    /// **Immer da, notfalls leer** — und nicht wie `nonce` weggelassen, wenn
+    /// nichts drinsteht. Bei `nonce` ist das Fehlen die Aussage „der Client
+    /// hat keine gesetzt"; hier waere es dieselbe Aussage wie `[]`, also
+    /// zwei Formen fuer eine Sache. Dass eine leere Liste da ist und nicht
+    /// `null`, erspart jedem Leser das `?? []`.
+    ///
+    /// Der Name ist der der Draht-API (`mentions`) und nicht
+    /// `mention_ids`: in einem DTO ist der Feldname die Schnittstelle.
+    ///
+    /// Was hier **fehlt**: die Nutzer selbst, also Name und Anzeigename. Aus
+    /// demselben Grund, aus dem [`RelationshipBody`] sie nicht traegt — eine
+    /// zweite Quelle fuer dieselbe Tatsache. Ob die ID ueberhaupt zu einem
+    /// Nutzer gehoert, ist ausserdem nicht geprueft; die Begruendung steht
+    /// an `rookery_chat::mentions_in`.
+    #[serde(default)]
+    pub mentions: Vec<Snowflake>,
+    /// Ob die Nachricht in ihrem Kanal angepinnt ist.
+    ///
+    /// **Immer da, auch wenn `false`.** Das ist die Entscheidung gegen
+    /// `skip_serializing_if`, und sie geht anders aus als bei `guild_id`
+    /// und `nonce`: bei denen bedeutet das Fehlen etwas anderes als jeder
+    /// moegliche Wert („kein Server", „keine Kennung"), hier bedeutet es
+    /// genau `false`. Ein weggelassenes Feld waere im erzeugten
+    /// TypeScript-Typ `boolean | undefined`, und jede Lesestelle traege ein
+    /// `?? false` — fuer eine Ersparnis von rund zwanzig Byte in einer
+    /// Antwort, die der Nachrichtentext beherrscht.
+    ///
+    /// Auf dem Draht steht derselbe Pin als Bit `MESSAGE_FLAG_PINNED` in
+    /// `rookery.v1.Message.flags`. Hier ein eigenes Feld und keine
+    /// Bitmaske: eine Zahl, aus der ein JSON-Leser Bits holen muss, ist
+    /// keine REST-API — dieselbe Entscheidung wie bei
+    /// [`ChannelBody::kind`], das auf dem Draht eine Zahl ist und hier ein
+    /// Name.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl From<&rookery_chat::Message> for MessageBody {
@@ -280,6 +318,8 @@ impl From<&rookery_chat::Message> for MessageBody {
             content: m.content.clone(),
             created_at_ms: m.created_at_ms(),
             nonce: (!m.nonce.is_empty()).then(|| m.nonce.clone()),
+            mentions: m.mentions.clone(),
+            pinned: m.pinned,
         }
     }
 }
@@ -475,6 +515,55 @@ pub struct CreateDmChannelBody {
     /// das Feld keine Wirkung — der hat keinen Namen.
     #[serde(default)]
     pub name: String,
+}
+
+/// Die persoenlichen Einstellungen eines Nutzers zu **einem** Kanal.
+///
+/// Die Antwort von `PUT /api/v1/channels/{channel_id}/settings`: was nach dem
+/// Aufruf gilt. Der Nutzer steht nicht darin — es ist der Anfragende, und
+/// ihm seine eigene ID zurueckzuschicken sagt ihm nichts; dieselbe
+/// Entscheidung wie auf dem Draht an `rookery.v1.ChannelSettingsUpdate`.
+///
+/// `GET /api/v1/users/@me/channel-settings` antwortet **nicht** mit einer
+/// Liste davon, und das ist bewusst: dort sind nur die stummen Kanaele
+/// gespeichert, `muted` waere also in jeder Zeile `true` — ein Feld, das
+/// immer dasselbe sagt, ist schlechter als keines. Die Route gibt darum eine
+/// Liste von IDs. Zwei Formen fuer zwei Fragen: „was gilt hier jetzt" gegen
+/// „welche Kanaele sind stumm".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSettingsBody {
+    /// Fuer welchen Kanal, als Dezimalstring.
+    pub channel_id: Snowflake,
+    /// Ob der Kanal fuer den Anfragenden stummgeschaltet ist.
+    ///
+    /// Was das heute bewirkt, und was nicht, steht an
+    /// `rookery_chat::Chat::set_channel_muted`: es ist eine gespeicherte
+    /// Einstellung und sonst nichts — es gibt serverseitig keine
+    /// Benachrichtigung, die sie unterdruecken koennte.
+    pub muted: bool,
+}
+
+impl From<&rookery_chat::ChannelSettings> for ChannelSettingsBody {
+    fn from(s: &rookery_chat::ChannelSettings) -> Self {
+        Self {
+            channel_id: s.channel_id,
+            muted: s.muted,
+        }
+    }
+}
+
+/// Anfragekoerper von `PUT /api/v1/channels/{channel_id}/settings`.
+///
+/// Ein Feld, und kein `Option<bool>` mit „fehlt heisst: nicht aendern": bei
+/// genau einer Einstellung waere der leere Koerper ein Aufruf, der nichts
+/// tut, und `PUT` sagt ohnehin „so soll es danach sein" und nicht „aendere
+/// das hier". Kommt eine zweite Einstellung dazu, wird daraus ein `PATCH`
+/// mit `Option`-Feldern — und das ist dann eine sichtbare Aenderung der
+/// Route und kein stilles Umdeuten dieser.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct UpdateChannelSettingsBody {
+    /// Ob der Kanal stummgeschaltet sein soll.
+    pub muted: bool,
 }
 
 /// Eine Sitzung, wie sie die Geraeteliste zeigt.

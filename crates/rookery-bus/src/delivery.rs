@@ -35,8 +35,16 @@ pub fn delivery(subject: &str, dispatch: v1::Dispatch) -> Option<Delivery> {
 ///
 /// Hier und nur hier treffen Domaenenmodell und Drahtform aufeinander. Die
 /// Felder, die das Schema schon hat und der Dienst noch nicht fuellt —
-/// Anhaenge, Embeds, Reaktionen, Erwaehnungen, `edited_at_ms` —, bleiben
-/// leer; jedes davon ist ein eigener Schritt.
+/// Anhaenge, Embeds, Reaktionen, `edited_at_ms`, `reply_to`, `thread_id`,
+/// `webhook_id` und `mention_roles` —, bleiben leer; jedes davon ist ein
+/// eigener Schritt.
+///
+/// **Erwaehnungen und `flags` gehoeren nicht mehr dazu**: `mentions` (Feld
+/// 12) und das Bit `MESSAGE_FLAG_PINNED` in `flags` (Feld 7) fuellt der
+/// Dienst, und [`message`] traegt sie. Dass dort `..v1::Message::default()`
+/// steht, heisst nicht, dass ein neues Feld sich von selbst fuellt — es
+/// heisst das Gegenteil: es bleibt still leer. Wer hier ein Feld hinzufuegt,
+/// muss es ausschreiben.
 ///
 /// Die Nummer ist je Sitzung eine andere und entsteht erst, wenn das
 /// Gateway den Rahmen fuer *seinen* Socket baut. Darum traegt der Bus
@@ -72,6 +80,30 @@ pub fn dispatch(event: &Event) -> v1::Dispatch {
                 other_id: other_id.raw(),
             })
         }
+        // Traegt nicht die ganze Nachricht: geaendert hat sich ein Bit. Die
+        // Begruendung steht am Ereignis und an `MessagePinUpdate` in
+        // `message.proto`.
+        Event::MessagePinUpdate {
+            message_id,
+            channel_id,
+            pinned,
+        } => v1::dispatch::Event::MessagePinUpdate(v1::MessagePinUpdate {
+            message_id: message_id.raw(),
+            channel_id: channel_id.raw(),
+            pinned: *pinned,
+        }),
+        // `user_id` faellt hier **weg**, und das ist kein Vergessen: dieses
+        // Ereignis geht nur an den Nutzer selbst, seine ID steht also schon
+        // im Subject (`user.<id>`). Im Domaenenereignis steht sie, damit
+        // `subject()` das Subject daraus ableiten kann statt aus dem
+        // Empfaengerkreis — die Begruendung steht an
+        // `Event::ChannelSettingsUpdate`.
+        Event::ChannelSettingsUpdate {
+            channel_id, muted, ..
+        } => v1::dispatch::Event::ChannelSettingsUpdate(v1::ChannelSettingsUpdate {
+            channel_id: channel_id.raw(),
+            muted: *muted,
+        }),
     };
     v1::Dispatch {
         event: Some(payload),
@@ -85,11 +117,39 @@ fn message(m: &Message) -> v1::Message {
         channel_id: m.channel_id.raw(),
         guild_id: server(m.guild_id),
         author_id: m.author_id.raw(),
+        // Immer `Default`: Systemnachrichten gibt es nicht, und
+        // `MESSAGE_KIND_PIN` erzeugt dieser Dienst nicht — die Begruendung
+        // steht am Enum in `message.proto`.
         kind: v1::MessageKind::Default as i32,
         content: m.content.clone(),
+        flags: flags(m),
+        // In der Reihenfolge des Textes und ohne Doppelte, so wie der Dienst
+        // sie gelesen hat. `mention_roles` (Feld 13) bleibt leer: Rollen
+        // gibt es nicht, und `@everyone` ist ein Recht.
+        mentions: m.mentions.iter().map(|id| id.raw()).collect(),
         nonce: m.nonce.clone(),
         ..v1::Message::default()
     }
+}
+
+/// Das Bitfeld einer Nachricht — heute traegt es genau ein Bit.
+///
+/// Eigene Funktion und nicht ein `if` in [`message`], aus demselben Grund,
+/// aus dem [`server`] und [`eltern`] eigene sind: das ist die **eine**
+/// Umrechnungsstelle nach draussen. Das naechste Bit —
+/// `MESSAGE_FLAG_EDITED`, sobald es ein Bearbeiten gibt — kommt hier dazu
+/// und nirgends sonst, und ein zweiter Ort fuer dasselbe Feld waere der Weg,
+/// auf dem ein `|` das andere Bit wegnimmt.
+///
+/// `as u32` auf den Enum-Wert und nicht die Zahl 1 ausgeschrieben: der Wert
+/// steht in `message.proto`, und eine zweite Quelle dafuer waere eine
+/// Konstante, die sich davon loest.
+fn flags(m: &Message) -> u32 {
+    let mut bits = 0_u32;
+    if m.pinned {
+        bits |= v1::MessageFlag::Pinned as u32;
+    }
+    bits
 }
 
 /// Eine Gilde in der Drahtform.
@@ -276,6 +336,101 @@ mod tests {
         let geliefert = delivery(&subject::meta(id(3)), d.clone()).unwrap();
         assert_eq!(geliefert.audience, Audience::Guild(id(3)));
         assert_eq!(geliefert.dispatch, d);
+    }
+
+    #[test]
+    fn erwaehnungen_und_das_pin_bit_kommen_auf_den_draht() {
+        // `..v1::Message::default()` in `message()` fuellt nichts von selbst
+        // -- es laesst still leer. Dass diese beiden Felder trotzdem
+        // ankommen, ist geprueft und nicht geglaubt.
+        let m = Message {
+            id: id(1),
+            channel_id: id(2),
+            guild_id: Some(id(3)),
+            author_id: id(4),
+            content: format!("hallo <@{}> und <@{}>", id(7), id(8)),
+            nonce: String::new(),
+            mentions: vec![id(7), id(8)],
+            pinned: true,
+        };
+        let v1::Dispatch {
+            event: Some(v1::dispatch::Event::MessageCreate(draht)),
+        } = dispatch(&Event::MessageCreate(m))
+        else {
+            panic!("MessageCreate erwartet");
+        };
+        // Die Reihenfolge ist die des Textes und wird nicht sortiert.
+        assert_eq!(draht.mentions, vec![id(7).raw(), id(8).raw()]);
+        assert_eq!(draht.flags, v1::MessageFlag::Pinned as u32);
+        // Rollen gibt es nicht, `@everyone` ist ein Recht: Feld 13 bleibt
+        // leer, und das soll so bleiben, bis es Rollen gibt.
+        assert!(draht.mention_roles.is_empty());
+    }
+
+    #[test]
+    fn eine_nachricht_ohne_erwaehnung_und_ohne_pin_traegt_leere_felder() {
+        // Keine Erwaehnung heisst leere Liste und nicht etwas anderes, und
+        // kein Pin heisst, dass **kein** Bit gesetzt ist -- nicht, dass
+        // irgendein Standardwert dasteht.
+        let m = Message {
+            id: id(1),
+            channel_id: id(2),
+            guild_id: None,
+            author_id: id(4),
+            content: "hallo".to_owned(),
+            nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
+        };
+        let v1::Dispatch {
+            event: Some(v1::dispatch::Event::MessageCreate(draht)),
+        } = dispatch(&Event::MessageCreate(m))
+        else {
+            panic!("MessageCreate erwartet");
+        };
+        assert!(draht.mentions.is_empty());
+        assert_eq!(draht.flags, 0);
+        // Kein Server heisst 0 auf dem Draht -- die eine Konvention, und
+        // hier steht sie neben den neuen Feldern, damit sie nicht
+        // verrutscht.
+        assert_eq!(draht.guild_id, 0);
+    }
+
+    #[test]
+    fn eine_stummschaltung_laesst_den_nutzer_auf_dem_draht_weg() {
+        // Im Domaenenereignis steht `user_id`, damit `subject()` das
+        // Subject daraus ableiten kann; auf dem Draht nicht, weil der
+        // Empfaenger es ist. Dass das kein Vergessen ist, steht in
+        // `dispatch()` -- und hier, dass es wirklich so herauskommt.
+        let v1::Dispatch {
+            event: Some(v1::dispatch::Event::ChannelSettingsUpdate(draht)),
+        } = dispatch(&Event::ChannelSettingsUpdate {
+            user_id: id(7),
+            channel_id: id(2),
+            muted: true,
+        })
+        else {
+            panic!("ChannelSettingsUpdate erwartet");
+        };
+        assert_eq!(draht.channel_id, id(2).raw());
+        assert!(draht.muted);
+    }
+
+    #[test]
+    fn ein_pin_traegt_nicht_die_ganze_nachricht() {
+        let v1::Dispatch {
+            event: Some(v1::dispatch::Event::MessagePinUpdate(draht)),
+        } = dispatch(&Event::MessagePinUpdate {
+            message_id: id(1),
+            channel_id: id(2),
+            pinned: true,
+        })
+        else {
+            panic!("MessagePinUpdate erwartet");
+        };
+        assert_eq!(draht.message_id, id(1).raw());
+        assert_eq!(draht.channel_id, id(2).raw());
+        assert!(draht.pinned);
     }
 
     #[test]

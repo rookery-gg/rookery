@@ -100,3 +100,38 @@ message Channel {
   // Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
   repeated fixed64 recipient_ids = 8;
 }
+
+// Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
+// sich geaendert.
+//
+// Kein Feld an `Channel`, und das ist die Entscheidung dahinter: eine
+// Stummschaltung gehoert dem Nutzer und nicht dem Kanal. Stuende sie am
+// Kanal, muesste jeder Leser von `Channel` wissen, fuer wen das Feld gilt --
+// und in der Kanalliste eines Servers gilt es fuer den Anfragenden, im
+// Ereignis an eine Gilde fuer niemanden.
+//
+// Die Datei ist guild.proto, weil `Channel` hier steht: die Nachricht ist
+// die persoenliche Sicht auf genau diesen Kanal und haengt an ihm. Die
+// verworfene Alternative war eine eigene Datei im Ton von
+// relationship.proto -- dort war sie richtig, weil eine Freundschaft zu
+// Gilde, Kanal und Nachricht gleich weit entfernt ist; hier waere sie eine
+// Datei fuer zwei Felder neben dem Typ, auf den sie zeigt.
+//
+// **`user_id` steht nicht dabei.** Dieses Ereignis geht nur an den Nutzer
+// selbst, je als eigenes `Envelope::to_user`, und niemals an eine Gilde --
+// dass eine Stummschaltung allen Mitgliedern eines Servers zugestellt
+// wuerde, waere eine Preisgabe ohne Zweck. Die ID des Empfaengers steht
+// damit schon im Subject (`user.<id>`), und sie zusaetzlich in die Nutzlast
+// zu legen hiesse, dem Nutzer seine eigene ID zurueckzuschicken.
+message ChannelSettingsUpdate {
+  fixed64 channel_id = 1;
+  // Ob dieser Kanal fuer diesen Nutzer stummgeschaltet ist.
+  //
+  // Heute ist das eine **gespeicherte Einstellung und sonst nichts**: es
+  // gibt keine Push-Benachrichtigungen (push_tokens steht im Zielschema,
+  // nicht im Code) und keine Ungelesen-Zaehler, also gibt es nichts, was
+  // sie unterdruecken koennte. Was sie bewirkt, bewirkt der Client: er
+  // stellt den Kanal leiser dar. Das steht hier, damit es niemand fuer
+  // mehr haelt.
+  bool muted = 2;
+}

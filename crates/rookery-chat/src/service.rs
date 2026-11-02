@@ -10,7 +10,9 @@ use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
-use crate::model::{self, Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
+use crate::model::{
+    self, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember, Message, Page,
+};
 use crate::relationship::{Relationship, RelationshipState};
 use crate::store::{ChannelStore, GuildStore, MessageStore, RelationshipStore};
 
@@ -971,6 +973,16 @@ impl Chat {
             ));
         }
 
+        // Die Erwaehnungen kommen **aus dem Text**, und zwar hier, beim
+        // Schreiben, und nirgends sonst. Sie bei jedem Lesen neu zu zerlegen
+        // waere der naheliegende Weg und der falsche: der Text ist
+        // veraenderlich, sobald es ein Bearbeiten gibt, und dann waere
+        // „wer war erwaehnt" von dem abhaengig, was gerade dasteht, statt
+        // von dem, was geschickt wurde. Gespeichert ueberlebt die Liste die
+        // Nachricht, und „alle Nachrichten, in denen ich erwaehnt wurde"
+        // haette spaeter ueberhaupt eine Quelle.
+        let mentions = model::mentions_in(&content);
+
         let message = Message {
             id: self.ids.next_id(),
             channel_id,
@@ -978,6 +990,12 @@ impl Chat {
             author_id,
             content,
             nonce: nonce.to_owned(),
+            mentions,
+            // Eine neue Nachricht ist nie angepinnt. Das geht ueber
+            // [`Chat::pin_message`] und ist ein zweiter Aufruf — ein
+            // `pinned` im Schreibkoerper waere ein Pin ohne das Ereignis,
+            // das ihn den anderen sagt.
+            pinned: false,
         };
         let gespeichert = self.messages.insert(message).await?;
 
@@ -1046,6 +1064,258 @@ impl Chat {
         let page = page.check()?;
         self.channel_access(channel_id, user_id).await?;
         self.messages.page(channel_id, page).await
+    }
+
+    // ── Pins und Stummschalten ──────────────────────────────────────────
+    //
+    // Alles hier gilt fuer **Server-Kanaele genauso wie fuer Kanaele ohne
+    // Server**, und das ist keine zusaetzliche Zusage, sondern dieselbe
+    // Funktion an einer Stelle: [`Chat::channel_access`] traegt beide Faelle
+    // schon, also ist es derselbe Pfad. Verzweigt wird nur dort, wo sich der
+    // **Empfaengerkreis** wirklich unterscheidet — beim Verteilen eines
+    // Pins, weil ein Kanal ohne Server kein Gilden-Subject hat.
+    //
+    // **Wer darf pinnen: jeder mit Zugang.** Keine Rechtepruefung, wie
+    // ueberall im Bestand — wer in einem Server ist, darf dort alles, und
+    // wer an einem Kanal teilnimmt, darf darin alles. Ein halbes
+    // Rechtesystem fuer die Pins waere schlechter als keines, und die
+    // Rechte gehoeren dem Schritt mit den Rollen.
+    //
+    // Was es hier ausdruecklich **nicht** gibt, und woran es haengt:
+    //
+    // - Eine **Systemnachricht** „X hat eine Nachricht angepinnt".
+    //   `rookery.v1.MessageKind` hat `MESSAGE_KIND_PIN` (Wert 3), aber
+    //   Systemnachrichten haben in diesem Projekt keinen Schreibpfad: sie
+    //   brauchen einen Autor, der kein Nutzer ist, und eine Darstellung, die
+    //   der Client aus `kind` statt aus `content` baut. Eine halbe waere
+    //   eine Zusage ohne Deckung.
+    // - Ein **Erwaehnungszaehler**. `rookery.v1.ReadState.mention_count`
+    //   steht im Gateway-Protokoll; ein Schreibpfad dafuer haengt am
+    //   Ungelesen-Zaehler, und ohne den ist nicht bekannt, bis wohin ein
+    //   Nutzer gelesen hat.
+
+    /// Pinnt eine Nachricht in einem Kanal an oder loest sie.
+    ///
+    /// Zugang ueber [`Chat::channel_access`] — Mitgliedschaft im Server oder
+    /// Teilnahme am Kanal, beides 404. Darf jeder mit Zugang; die
+    /// Begruendung steht ueber diesem Abschnitt.
+    ///
+    /// **Geprueft wird, dass die Nachricht wirklich in diesem Kanal liegt.**
+    /// Das ist die Stelle, an der hier sonst ein Loch waere, und zwar ein
+    /// weites: `MessageStore::set_pinned` nimmt nur eine Nachrichten-ID, und
+    /// ohne diese Pruefung koennte wer Zugang zu Kanal A hat eine Nachricht
+    /// aus Kanal B anpinnen — ihren Pin also setzen, ihren Inhalt in der
+    /// Antwort lesen und ihn allen Teilnehmern von B zustellen lassen. Der
+    /// Kanal im Pfad waere dann reine Zierde.
+    ///
+    /// Die Antwort darauf ist **404 und nicht 400**: dass die Nachricht
+    /// woanders liegt, ist die Auskunft „diese Nachricht gibt es, nur nicht
+    /// hier", und wer keinen Zugang zu ihrem Kanal hat, soll sie nicht
+    /// bekommen. Eine fehlende und eine fremde Nachricht sind darum
+    /// ununterscheidbar, mit demselben Text.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe Nachricht —
+    /// und beim zweiten Mal kein Ereignis, denn es hat sich nichts
+    /// geaendert.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal oder die Nachricht nicht gibt,
+    /// der Aufrufer keinen Zugang hat oder die Nachricht in einem anderen
+    /// Kanal liegt; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn pin_message(
+        &self,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        user_id: Snowflake,
+        pinned: bool,
+    ) -> Result<Message, Error> {
+        let channel = self.channel_access(channel_id, user_id).await?;
+
+        let bestand = self
+            .messages
+            .by_id(message_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Nachricht"))?;
+        // Die Pruefung, um die es geht. Derselbe Fehler wie bei einer
+        // fehlenden Nachricht, siehe oben.
+        if bestand.channel_id != channel_id {
+            return Err(Error::not_found("Nachricht"));
+        }
+        if bestand.pinned == pinned {
+            // Schon so: nichts zu schreiben und nichts zu verteilen. Ein
+            // Ereignis ueber eine Aenderung, die keine war, wuerde jedem
+            // Client eine Zustandsaenderung melden, die bei ihm nichts
+            // aendert — dieselbe Regel wie bei einem zweiten
+            // [`Chat::open_dm`].
+            return Ok(bestand);
+        }
+
+        // Die Pinnwand hat einen Deckel, weil sie ungeblaettert ausgeliefert
+        // wird; die Begruendung steht an [`model::PINS_MAX`]. Geprueft nur
+        // beim Setzen und nicht beim Loesen -- ein Kanal, der die Grenze
+        // schon ueberschritten hat, soll nicht auch noch festsitzen.
+        //
+        // Gezaehlt wird durch Lesen der Liste und nicht mit einer eigenen
+        // Zaehlabfrage: sie ist durch dieselbe Grenze kurz, und eine zweite
+        // Abfrageform fuer dieselbe Tatsache waere eine zweite Stelle, die
+        // bei einem Schemaschritt vergessen wird. Lesen und Schreiben sind
+        // dabei nicht in einer Transaktion -- zwei gleichzeitige Pins koennen
+        // die Grenze also um eins ueberschreiten. Das ist hier der
+        // vertretbare Ausgang: ein Pin zu viel ist kein Schaden, und ein
+        // Sperren der Zeilen fuer eine Hoeflichkeitsgrenze waere teurer als
+        // die Sache wert ist.
+        if pinned {
+            let schon = self.messages.pins(channel_id).await?.len();
+            if schon >= model::PINS_MAX {
+                return Err(Error::invalid(
+                    "message_id",
+                    format!(
+                        "hoechstens {} angepinnte Nachrichten je Kanal",
+                        model::PINS_MAX
+                    ),
+                ));
+            }
+        }
+
+        let gespeichert = self.messages.set_pinned(message_id, pinned).await?;
+        tracing::info!(%channel_id, %message_id, %user_id, pinned, "Pin gesetzt");
+
+        let event = Event::MessagePinUpdate {
+            message_id,
+            channel_id,
+            pinned,
+        };
+        // Die eine Verzweigung dieses Abschnitts, und sie steht hier und
+        // nicht in `channel_access`: ein Pin passiert **in** einem Kanal,
+        // also geht er bei einem Server-Kanal auf dessen Kanal-Subject —
+        // genau wie eine Nachricht, und darum derselbe Aufbau wie in
+        // [`Chat::send_message`].
+        match channel.guild_id {
+            Some(guild_id) => {
+                self.events
+                    .publish(Envelope::to_guild(guild_id, event))
+                    .await
+            }
+            // Kein Gilden-Subject und keine 0 im Routing: je ein Umschlag an
+            // jeden Teilnehmer, den Pinnenden eingeschlossen — seine anderen
+            // Geraete sollen den Pin sehen.
+            None => {
+                self.an_jeden(&empfaengerkreis(&channel.recipients, user_id), event)
+                    .await;
+            }
+        }
+        Ok(gespeichert)
+    }
+
+    /// Die angepinnten Nachrichten eines Kanals, neueste zuerst.
+    ///
+    /// Zugang ueber [`Chat::channel_access`], also 404 fuer jeden, der weder
+    /// Mitglied des Servers noch Teilnehmer des Kanals ist. Dass die Liste
+    /// derselben Pruefung unterliegt wie die Nachrichten selbst, ist der
+    /// Punkt: sonst waere sie der zweite Weg, den Inhalt eines fremden
+    /// Kanals zu lesen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt oder der Aufrufer
+    /// keinen Zugang hat; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn pins(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Vec<Message>, Error> {
+        self.channel_access(channel_id, user_id).await?;
+        self.messages.pins(channel_id).await
+    }
+
+    /// Schaltet einen Kanal fuer **einen** Nutzer stumm oder wieder laut.
+    ///
+    /// **Was das heute bewirkt, und was nicht.** Es ist eine gespeicherte
+    /// Einstellung und sonst nichts. Es gibt keine Push-Benachrichtigungen
+    /// (`push_tokens` steht im Zielschema, nicht in diesem Code) und keine
+    /// Ungelesen-Zaehler, also gibt es serverseitig nichts, was eine
+    /// Stummschaltung unterdruecken koennte: diese Zeile fuehrt dazu, dass
+    /// **der Client** den Kanal leiser darstellt, und zu nichts anderem.
+    /// Gebaut ist sie trotzdem, weil der Client sie anzeigen kann und das
+    /// Ereignis seine anderen Geraete nachzieht — aber wer hier liest,
+    /// soll nicht glauben, der Server schweige deswegen irgendwo.
+    ///
+    /// Zugang ueber [`Chat::channel_access`], und das ist nicht Formsache:
+    /// wer einen Kanal nicht sehen darf, soll ihn auch nicht stummschalten
+    /// koennen. Sonst waere „stummgeschaltet, ja/nein" eine Auskunft
+    /// darueber, ob der Kanal ueberhaupt existiert — bei einer
+    /// Direktnachricht also darueber, dass zwei Leute miteinander
+    /// schreiben.
+    ///
+    /// Gilt fuer Server-Kanaele wie fuer Kanaele ohne Server, derselbe Code
+    /// und derselbe Pfad.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe Einstellung,
+    /// und beim zweiten Mal kein Ereignis.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt oder der Aufrufer
+    /// keinen Zugang hat; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn set_channel_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        self.channel_access(channel_id, user_id).await?;
+
+        // Erst lesen, dann schreiben — und das ist kein Wettlauf, der
+        // schadet: laufen zwei Aufrufe gleichzeitig durch, schreiben beide
+        // **denselben** Wert, und das Ergebnis ist dasselbe wie bei einem.
+        // Was der Blick kauft, ist das Ereignis: ein zweiter Klick auf
+        // „stummschalten" soll nicht allen Geraeten des Nutzers eine
+        // Aenderung melden, die keine war.
+        let bestand = self.channels.settings(channel_id, user_id).await?;
+        if bestand.muted == muted {
+            return Ok(bestand);
+        }
+
+        let gespeichert = self.channels.set_muted(channel_id, user_id, muted).await?;
+        tracing::info!(%channel_id, %user_id, muted, "Kanal stummgeschaltet");
+
+        // **Nur** an den Nutzer selbst, auch bei einem Server-Kanal. Die
+        // Begruendung steht an [`Event::ChannelSettingsUpdate`], und dass
+        // ein falsch gebauter Umschlag daran nichts aendern koennte, prueft
+        // `rookery-bus/src/subject.rs`.
+        self.events
+            .publish(Envelope::to_user(
+                user_id,
+                Event::ChannelSettingsUpdate {
+                    user_id,
+                    channel_id,
+                    muted,
+                },
+            ))
+            .await;
+        Ok(gespeichert)
+    }
+
+    /// Die Kanaele, die ein Nutzer stummgeschaltet hat.
+    ///
+    /// **Ohne** Zugangspruefung je Kanal, und das ist Absicht: gefragt ist
+    /// die eigene Liste, und jede ID darin hat der Nutzer selbst
+    /// hineingeschrieben — durch [`Chat::set_channel_muted`], das den Zugang
+    /// geprueft hat. Sie hier erneut zu pruefen waere eine Abfrage je Zeile
+    /// fuer eine Auskunft, die er sich selbst gibt.
+    ///
+    /// Was dabei offen bleibt und offen bleiben soll: verliert der Nutzer
+    /// den Zugang zu einem Server, bleibt dessen Kanal in dieser Liste, bis
+    /// der Kanal geloescht wird. Die Zeile aufzuraeumen hiesse, beim
+    /// Verlassen eines Servers dessen Kanaele durchzugehen — und ihre blosse
+    /// ID verraet nichts, was er nicht schon wusste.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn muted_channels_of(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        self.channels.muted_channels(user_id).await
     }
 
     // ── Freundschaften ──────────────────────────────────────────────────
@@ -1901,24 +2171,31 @@ impl Chat {
     }
 }
 
-/// Die Teilnehmer, an die eine Nachricht geht — der Verfasser gewiss dabei.
+/// Die Teilnehmer, an die ein Ereignis in einem Kanal ohne Server geht — der
+/// Handelnde gewiss dabei.
+///
+/// Zwei Aufrufer: [`Chat::send_message`] mit dem Verfasser und
+/// [`Chat::pin_message`] mit dem Pinnenden. Eine Funktion fuer beide, weil es
+/// dieselbe Frage ist — „wer sieht, was hier gerade passiert ist, und sieht
+/// der Handelnde es auf seinen anderen Geraeten mit" —, und weil eine zweite
+/// Fassung davon die waere, die den Handelnden irgendwann vergisst.
 ///
 /// Das loest den einen Fall auf, der beim Verteilen ohne Server bleibt: ein
-/// Kanal ohne Server **und** ohne Teilnehmer waere eine Nachricht an
+/// Kanal ohne Server **und** ohne Teilnehmer waere ein Ereignis an
 /// niemanden. Dafuer stand hier bis zu diesem Schritt ein
 /// `Error::internal`; jetzt ist es anders geloest, und zwar aus zwei
 /// Gruenden.
 ///
-/// Erstens kann die Liste nicht leer sein: `channel_access` hat vor dem
-/// Schreiben festgestellt, dass der Verfasser Teilnehmer **ist**, und beide
-/// lesen dieselben Zeilen (`channel_recipients`). Ein Fehlerzweig dafuer
-/// waere einer, der nie laeuft und darum nie geprueft wird.
+/// Erstens kann die Liste nicht leer sein: `channel_access` hat vorher
+/// festgestellt, dass der Handelnde Teilnehmer **ist**, und beide lesen
+/// dieselben Zeilen (`channel_recipients`). Ein Fehlerzweig dafuer waere
+/// einer, der nie laeuft und darum nie geprueft wird.
 ///
 /// Zweitens ist ein Fehler **nach** dem Schreiben der schlechteste Ausgang:
 /// die Nachricht stuende im Kanal und der Client haette 500 gesehen. Also
 /// nicht abbrechen, sondern die Zusage strukturell halten — wenn die Liste
-/// gegen alle Erwartung den Verfasser nicht enthaelt, kommt er dazu. Dann
-/// sieht die Nachricht wenigstens er, statt niemand, und ein Kanal mit einem
+/// gegen alle Erwartung den Handelnden nicht enthaelt, kommt er dazu. Dann
+/// sieht das Ereignis wenigstens er, statt niemand, und ein Kanal mit einem
 /// Teilnehmer ist genau das: einer, in dem einer mit sich schreibt.
 fn empfaengerkreis(recipients: &[Snowflake], author_id: Snowflake) -> Vec<Snowflake> {
     let mut alle = recipients.to_vec();

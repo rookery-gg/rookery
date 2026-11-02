@@ -103,6 +103,8 @@ fn nachricht(guild_id: Snowflake, channel_id: Snowflake) -> Event {
         author_id: kennung(),
         content: "hallo".to_owned(),
         nonce: "n-1".to_owned(),
+        mentions: Vec::new(),
+        pinned: false,
     })
 }
 

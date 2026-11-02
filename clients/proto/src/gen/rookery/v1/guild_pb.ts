@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiqHAQoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABITCg9DSEFOTkVMX0tJTkRfRE0QARIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfR1JPVVBfRE0QAxIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiI6ChVDaGFubmVsU2V0dGluZ3NVcGRhdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhINCgVtdXRlZBgCIAEoCCqHAQoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABITCg9DSEFOTkVMX0tJTkRfRE0QARIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfR1JPVVBfRE0QAxIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -196,6 +196,60 @@ export type Channel = Message<"rookery.v1.Channel"> & {
  */
 export const ChannelSchema: GenMessage<Channel> = /*@__PURE__*/
   messageDesc(file_rookery_v1_guild, 2);
+
+/**
+ * Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
+ * sich geaendert.
+ *
+ * Kein Feld an `Channel`, und das ist die Entscheidung dahinter: eine
+ * Stummschaltung gehoert dem Nutzer und nicht dem Kanal. Stuende sie am
+ * Kanal, muesste jeder Leser von `Channel` wissen, fuer wen das Feld gilt --
+ * und in der Kanalliste eines Servers gilt es fuer den Anfragenden, im
+ * Ereignis an eine Gilde fuer niemanden.
+ *
+ * Die Datei ist guild.proto, weil `Channel` hier steht: die Nachricht ist
+ * die persoenliche Sicht auf genau diesen Kanal und haengt an ihm. Die
+ * verworfene Alternative war eine eigene Datei im Ton von
+ * relationship.proto -- dort war sie richtig, weil eine Freundschaft zu
+ * Gilde, Kanal und Nachricht gleich weit entfernt ist; hier waere sie eine
+ * Datei fuer zwei Felder neben dem Typ, auf den sie zeigt.
+ *
+ * **`user_id` steht nicht dabei.** Dieses Ereignis geht nur an den Nutzer
+ * selbst, je als eigenes `Envelope::to_user`, und niemals an eine Gilde --
+ * dass eine Stummschaltung allen Mitgliedern eines Servers zugestellt
+ * wuerde, waere eine Preisgabe ohne Zweck. Die ID des Empfaengers steht
+ * damit schon im Subject (`user.<id>`), und sie zusaetzlich in die Nutzlast
+ * zu legen hiesse, dem Nutzer seine eigene ID zurueckzuschicken.
+ *
+ * @generated from message rookery.v1.ChannelSettingsUpdate
+ */
+export type ChannelSettingsUpdate = Message<"rookery.v1.ChannelSettingsUpdate"> & {
+  /**
+   * @generated from field: fixed64 channel_id = 1;
+   */
+  channelId: bigint;
+
+  /**
+   * Ob dieser Kanal fuer diesen Nutzer stummgeschaltet ist.
+   *
+   * Heute ist das eine **gespeicherte Einstellung und sonst nichts**: es
+   * gibt keine Push-Benachrichtigungen (push_tokens steht im Zielschema,
+   * nicht im Code) und keine Ungelesen-Zaehler, also gibt es nichts, was
+   * sie unterdruecken koennte. Was sie bewirkt, bewirkt der Client: er
+   * stellt den Kanal leiser dar. Das steht hier, damit es niemand fuer
+   * mehr haelt.
+   *
+   * @generated from field: bool muted = 2;
+   */
+  muted: boolean;
+};
+
+/**
+ * Describes the message rookery.v1.ChannelSettingsUpdate.
+ * Use `create(ChannelSettingsUpdateSchema)` to create a new message.
+ */
+export const ChannelSettingsUpdateSchema: GenMessage<ChannelSettingsUpdate> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 3);
 
 /**
  * Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und

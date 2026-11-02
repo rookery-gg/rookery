@@ -35,11 +35,32 @@ pub fn subject(envelope: &Envelope) -> String {
         // Besitzers und nicht die eines Fremden.
         (_, Event::RelationshipUpdate(r)) => user(r.user_id),
         (_, Event::RelationshipDelete { user_id, .. }) => user(*user_id),
+        // Eine Stummschaltung steht aus demselben Grund hier oben wie eine
+        // Beziehung: sie gehoert **einem** Nutzer, und das Ereignis nennt
+        // ihn. Darum kommt das Subject aus dem Ereignis und nicht aus dem
+        // Empfaengerkreis — ein `Audience::Guild` wuerde sonst allen
+        // Mitgliedern eines Servers zeigen, wer welchen Kanal nicht liest,
+        // und das ist eine Preisgabe ohne Zweck. So ist diese Verwechslung
+        // nicht moeglich, statt nur unwahrscheinlich.
+        //
+        // Der Unterschied zum Pin darunter ist genau der: ein Pin passiert
+        // **in** einem Kanal und gehoert allen, die ihn sehen; eine
+        // Stummschaltung gehoert einem.
+        (_, Event::ChannelSettingsUpdate { user_id, .. }) => user(*user_id),
         // Direktnachrichten und alles, was einen Nutzer persoenlich
         // angeht, laufen ueber sein eigenes Subject. Beitritte auch: wer
         // beitritt, hoert die Gilde ja noch nicht.
         (Audience::User(id), _) => user(id),
         (Audience::Guild(id), Event::MessageCreate(m)) => channel(id, m.channel_id),
+        // Ein Pin geht auf das Subject des Kanals, in dem er passiert —
+        // dieselbe Form wie eine Nachricht, und aus demselben Grund: wer den
+        // Kanal offen hat, soll ihn sehen, und wer den Server nur hoert,
+        // braucht ihn nicht. Bei einem Kanal **ohne** Server gibt es dieses
+        // Subject nicht; dann steht der Umschlag auf `Audience::User`, und
+        // der Zweig darueber faengt ihn.
+        (Audience::Guild(id), Event::MessagePinUpdate { channel_id, .. }) => {
+            channel(id, *channel_id)
+        }
         // Ein DM-Kanal-Ereignis kommt **nicht** aus dem Ereignis zu seinem
         // Subject, anders als eine Beziehung — und das ist kein Versehen,
         // sondern der Unterschied zwischen den beiden Formen: eine
@@ -145,6 +166,8 @@ mod tests {
             author_id: id(4),
             content: "hallo".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         };
         let s = subject(&Envelope::to_guild(id(3), Event::MessageCreate(m)));
         assert_eq!(s, format!("guild.{}.channel.{}", id(3), id(2)));
@@ -212,6 +235,8 @@ mod tests {
             author_id: id(4),
             content: "hallo".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         };
         let s = subject(&Envelope::to_user(id(7), Event::MessageCreate(m)));
         assert_eq!(s, format!("user.{}", id(7)));
@@ -298,6 +323,64 @@ mod tests {
             let verdreht = subject(&Envelope::to_guild(id(3), e));
             assert!(!verdreht.starts_with("guild."), "{verdreht}");
         }
+    }
+
+    #[test]
+    fn ein_pin_geht_dorthin_wo_er_passiert() {
+        // Ein Pin passiert **in** einem Kanal, also auf dessen Subject --
+        // dieselbe Form wie eine Nachricht. Und bei einem Kanal ohne Server
+        // gibt es dieses Subject nicht, also an den Teilnehmer persoenlich,
+        // ohne eine 0 im Routing.
+        let e = Event::MessagePinUpdate {
+            message_id: id(1),
+            channel_id: id(2),
+            pinned: true,
+        };
+
+        // Server-Kanal: das Kanal-Subject, und das Gildenmuster muss es
+        // treffen -- sonst sieht den Pin niemand.
+        let s = subject(&Envelope::to_guild(id(3), e.clone()));
+        assert_eq!(s, format!("guild.{}.channel.{}", id(3), id(2)));
+        assert_eq!(audience(&s), Some(Audience::Guild(id(3))));
+        assert!(s.starts_with(guild_pattern(id(3)).trim_end_matches('>')));
+
+        // Kanal ohne Server: je ein Umschlag an jeden Teilnehmer, jeder auf
+        // sein persoenliches Subject. Nie ein `guild.`-Subject, und
+        // besonders nie `guild.0.…`.
+        for wer in [id(7), id(8)] {
+            let s = subject(&Envelope::to_user(wer, e.clone()));
+            assert_eq!(s, format!("user.{wer}"));
+            assert_eq!(audience(&s), Some(Audience::User(wer)));
+            assert!(!s.starts_with("guild."), "{s}");
+        }
+    }
+
+    #[test]
+    fn eine_stummschaltung_geht_nur_an_ihren_nutzer() {
+        // Eine Stummschaltung ist persoenlich. Sie allen Mitgliedern eines
+        // Servers zuzustellen waere eine Preisgabe ohne Zweck -- sie
+        // verriete, wer welchen Kanal nicht liest. Darum kommt das Subject
+        // aus dem **Ereignis** und nicht aus dem Empfaengerkreis, wie bei
+        // einer Beziehung.
+        let e = Event::ChannelSettingsUpdate {
+            user_id: id(7),
+            channel_id: id(2),
+            muted: true,
+        };
+
+        let s = subject(&Envelope::to_user(id(7), e.clone()));
+        assert_eq!(s, format!("user.{}", id(7)));
+        assert_eq!(audience(&s), Some(Audience::User(id(7))));
+        assert!(!s.starts_with("guild."), "{s}");
+
+        // Und selbst mit einem falsch gebauten Umschlag: ein
+        // `Audience::Guild` darf sie nicht in ein Gilden-Subject tragen --
+        // auch dann nicht, wenn der Kanal einen Server hat. Das ist der
+        // Unterschied zum Pin darueber, und er ist geprueft, nicht
+        // geglaubt.
+        let verdreht = subject(&Envelope::to_guild(id(3), e));
+        assert_eq!(verdreht, format!("user.{}", id(7)));
+        assert!(!verdreht.starts_with("guild."), "{verdreht}");
     }
 
     #[test]

@@ -20,10 +20,11 @@ use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody, CreateMessageBody,
-    CreateRelationshipBody, DisplayNameBody, GuildBody, GuildTemplateBody, LoginBody,
-    LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
-    RelationshipBody, SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
+    ChannelBody, ChannelSettingsBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody,
+    CreateMessageBody, CreateRelationshipBody, DisplayNameBody, GuildBody, GuildTemplateBody,
+    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
+    RelationshipBody, SessionBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody,
+    UserBody,
 };
 use crate::state::AppState;
 
@@ -168,10 +169,41 @@ where
             "/channels/{channel_id}/recipients/{user_id}",
             put(add_dm_recipient::<U, S, C>),
         )
+        // Meine persoenlichen Kanaleinstellungen. Eigene Route unter
+        // `@me` und nicht unter `/channels`: gefragt ist nicht, was an
+        // einem Kanal haengt, sondern was an mir haengt -- und die Antwort
+        // nennt Kanaele aus Servern und Direktnachrichten in einer Liste.
+        .route(
+            "/users/@me/channel-settings",
+            get(my_channel_settings::<U, S, C>),
+        )
         // Nachrichten
         .route(
             "/channels/{channel_id}/messages",
             get(messages::<U, S, C>).post(create_message::<U, S, C>),
+        )
+        // Pins. Die Liste liegt auf dem Pfad, die Uebergaenge an der ID der
+        // Nachricht -- dieselbe Form wie bei den Beziehungen, und aus
+        // demselben Grund: `PUT` und `DELETE` auf dieselbe Ressource sind
+        // ein Zustand und nicht zwei Vorgaenge.
+        //
+        // Beide Methoden in **einem** `.route()`: zwei Aufrufe auf denselben
+        // Pfad fuehrt axum zwar zusammen, aber nur solange keine Methode
+        // doppelt vorkommt -- dann ist es ein Panic beim Start und kein
+        // Uebersetzungsfehler.
+        .route("/channels/{channel_id}/pins", get(pins::<U, S, C>))
+        .route(
+            "/channels/{channel_id}/pins/{message_id}",
+            put(pin_message::<U, S, C>).delete(unpin_message::<U, S, C>),
+        )
+        // Die Einstellungen **eines** Kanals. Eigener Pfad und kein Feld in
+        // `PATCH /channels/{id}`: dort aendert der Aufrufer den Kanal fuer
+        // alle, hier nur fuer sich. Ein `muted` neben `name` waere ein
+        // Koerper, in dem zwei verschiedene Reichweiten nebeneinander
+        // stehen.
+        .route(
+            "/channels/{channel_id}/settings",
+            put(set_channel_settings::<U, S, C>),
         );
 
     // Oeffentliche Nutzerauskunft: sichtbar fuer Angemeldete.
@@ -834,6 +866,158 @@ where
     };
     let messages = state.chat.messages(channel_id, user.id, page).await?;
     Ok(Json(messages.iter().map(MessageBody::from).collect()))
+}
+
+// ── Pins und Stummschalten ──────────────────────────────────────────────
+//
+// Alle fuenf Routen hier gelten fuer **Server-Kanaele genauso wie fuer
+// Kanaele ohne Server**, und zwar ohne eine Verzweigung in diesem Modul: der
+// Dienst prueft den Zugang mit `Chat::channel_access`, und die traegt beide
+// Faelle schon. Das ist kein zusaetzliches Versprechen, sondern dieselbe
+// Funktion an einer Stelle.
+
+/// Pinnt eine Nachricht an.
+///
+/// `PUT` und nicht `POST`: der Aufruf ist idempotent — wer eine schon
+/// angepinnte Nachricht anpinnt, bekommt sie unveraendert zurueck, und es
+/// gibt kein zweites Ereignis.
+///
+/// Darf jeder mit Zugang zum Kanal. Keine Rechtepruefung, wie ueberall im
+/// Bestand — solange es keine Rollen gibt, ist Mitgliedschaft bzw. Teilnahme
+/// die einzige Pruefung.
+///
+/// Dass die Nachricht wirklich in **diesem** Kanal liegt, prueft
+/// `Chat::pin_message`, und die Antwort darauf ist 404. Die Begruendung steht
+/// dort; hier genuegt: der Kanal im Pfad ist keine Zierde.
+async fn pin_message<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<MessageBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let message = state
+        .chat
+        .pin_message(channel_id, message_id, user.id, true)
+        .await?;
+    Ok(Json(MessageBody::from(&message)))
+}
+
+/// Loest einen Pin.
+///
+/// `204` und nicht die Nachricht: der Client hat sie, und was sich geaendert
+/// hat, ist ein Bit, das er schon gesetzt hat. Das ist der Unterschied zum
+/// Anpinnen — dort kommt die Nachricht zurueck, weil der Aufrufer sie
+/// moeglicherweise aus der Pin-Liste gar nicht kennt.
+///
+/// Idempotent wie das Anpinnen: einen Pin zu loesen, den es nicht gibt, ist
+/// kein Fehler.
+async fn unpin_message<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state
+        .chat
+        .pin_message(channel_id, message_id, user.id, false)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Die angepinnten Nachrichten eines Kanals, neueste zuerst.
+///
+/// Ohne Seitenangabe, anders als `GET /channels/{id}/messages`: die Pins
+/// eines Kanals sind eine Handvoll und werden als Ganzes angezeigt. Kaeme
+/// eine Grenze dafuer, stuende sie im Modell und nicht hier.
+///
+/// Derselben Zugangspruefung unterworfen wie die Nachrichten selbst, und das
+/// ist der Punkt: sonst waere diese Route der zweite Weg, den Inhalt eines
+/// fremden Kanals zu lesen.
+async fn pins<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<Json<Vec<MessageBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let gepinnt = state.chat.pins(channel_id, user.id).await?;
+    Ok(Json(gepinnt.iter().map(MessageBody::from).collect()))
+}
+
+/// Setzt die persoenlichen Einstellungen des Anfragenden zu einem Kanal.
+///
+/// `PUT` und nicht `PATCH`: der Koerper sagt, wie es danach sein soll, und
+/// bei genau einer Einstellung ist das dasselbe. Idempotent.
+///
+/// Zugang ueber `Chat::channel_access`, also 404 fuer jeden, der den Kanal
+/// nicht sehen darf — und das ist nicht Formsache: sonst waere
+/// „stummgeschaltet, ja/nein" eine Auskunft darueber, ob der Kanal
+/// ueberhaupt existiert.
+///
+/// **Was das heute bewirkt, und was nicht:** es speichert eine Zeile. Es
+/// gibt keine Push-Benachrichtigungen und keine Ungelesen-Zaehler, also
+/// serverseitig nichts, was eine Stummschaltung unterdruecken koennte.
+/// Wirksam wird sie allein dadurch, dass der Client den Kanal leiser
+/// darstellt. Die ausfuehrliche Begruendung steht an
+/// `Chat::set_channel_muted`.
+async fn set_channel_settings<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+    Json(body): Json<UpdateChannelSettingsBody>,
+) -> Result<Json<ChannelSettingsBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let einstellungen = state
+        .chat
+        .set_channel_muted(channel_id, user.id, body.muted)
+        .await?;
+    Ok(Json(ChannelSettingsBody::from(&einstellungen)))
+}
+
+/// Meine stummgeschalteten Kanaele, je als Dezimalstring.
+///
+/// Eine Liste von **IDs** und nicht von `ChannelSettingsBody`: gespeichert
+/// sind hier nur die stummen Kanaele, `muted` waere also in jeder Zeile
+/// `true` — ein Feld, das immer dasselbe sagt, ist schlechter als keines.
+/// Die Einzelantwort auf `PUT .../settings` traegt es, weil dort beide Werte
+/// vorkommen.
+///
+/// Die Liste mischt Kanaele aus Servern und Kanaele ohne Server, und das ist
+/// richtig: die Einstellung gehoert dem Nutzer, nicht dem Server. Woher ein
+/// Kanal kommt, weiss der Client aus seiner eigenen Kanalliste.
+///
+/// Ohne Zugangspruefung je Kanal — die Begruendung und die Luecke, die das
+/// offen laesst, stehen an `Chat::muted_channels_of`.
+async fn my_channel_settings<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Snowflake>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    Ok(Json(state.chat.muted_channels_of(user.id).await?))
 }
 
 // ── Freundschaften ──────────────────────────────────────────────────────

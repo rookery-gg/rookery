@@ -800,6 +800,8 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
         // geschnitten wird.
         content: "Hallo \u{1f426}\u{200d}\u{2b1b} — Grüße aus Köln".to_owned(),
         nonce: "n-1".to_owned(),
+        mentions: Vec::new(),
+        pinned: false,
     };
     assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
     assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
@@ -867,6 +869,8 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
         author_id: autor,
         content: "hallo".to_owned(),
         nonce: "n-1".to_owned(),
+        mentions: Vec::new(),
+        pinned: false,
     };
     let erst = messages.insert(vorlage.clone()).await.unwrap();
 
@@ -975,6 +979,8 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             author_id: autor,
             content: format!("Nr. {i}"),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         };
         messages.insert(m.clone()).await.unwrap();
         alle.push(m);
@@ -988,6 +994,8 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             author_id: autor,
             content: "nicht hier".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         })
         .await
         .unwrap();
@@ -1096,6 +1104,8 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             author_id: autor,
             content: "hallo".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         })
         .await
         .unwrap();
@@ -1512,6 +1522,8 @@ async fn ein_kanal_ohne_server_und_seine_teilnehmer() {
             author_id: a,
             content: "hallo".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         })
         .await
         .unwrap();
@@ -1957,6 +1969,263 @@ async fn ein_geloeschter_nutzer_nimmt_seine_beziehungen_mit() {
 
     assert!(r.for_user(a).await.unwrap().is_empty());
     assert!(r.for_user(b).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn erwaehnungen_und_der_pin_ueberleben_den_weg_durch_die_datenbank() {
+    // Das ist der Test, auf den es bei Pins und Erwaehnungen in PostgreSQL
+    // ankommt: die Erwaehnungen liegen in einer `bigint[]`-Spalte und der
+    // Pin in einem `boolean`, und beides muss das Schreiben und
+    // Wiederlesen ueberstehen — auf **allen** Lesepfaden, denn
+    // `message_from_row` ist die eine Stelle, an der sie entstehen, und
+    // `SELECT_MESSAGE` die eine Spaltenliste.
+    let db = db!("erwaehnungen_pins");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let erwaehnt_a = db.nutzer_anlegen(&g, "dohle").await;
+    let erwaehnt_b = db.nutzer_anlegen(&g, "elster").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+            description: String::new(),
+            icon: None,
+            banner: None,
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let messages = db.messages();
+    let m = Message {
+        id: g.next_id(),
+        channel_id: kanal_id,
+        guild_id: Some(gilde_id),
+        author_id: autor,
+        content: format!("hallo <@{erwaehnt_a}> und <@{erwaehnt_b}>"),
+        nonce: String::new(),
+        // Die Reihenfolge ist die des Textes, und PostgreSQL gibt ein Array
+        // so zurueck, wie es geschrieben wurde. Darauf beruht die Zusage von
+        // `mentions_in`, und darum stehen hier zwei IDs in einer Ordnung,
+        // die **nicht** die aufsteigende ist: wuerde irgendwo sortiert,
+        // faellt es hier auf.
+        mentions: vec![erwaehnt_b, erwaehnt_a],
+        pinned: false,
+    };
+    assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
+    assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
+    assert_eq!(
+        messages.page(kanal_id, Page::newest(10)).await.unwrap(),
+        vec![m.clone()],
+        "die Erwaehnungen stehen auch auf dem Seitenpfad"
+    );
+
+    // Ohne Erwaehnung: die Spalte ist NOT NULL mit dem leeren Array als
+    // Vorgabe, also kommt die leere Liste heraus und nicht NULL.
+    let ohne = Message {
+        id: g.next_id(),
+        mentions: Vec::new(),
+        ..m.clone()
+    };
+    let gelesen = messages.insert(ohne.clone()).await.unwrap();
+    assert!(gelesen.mentions.is_empty());
+    let (nulls,): (i64,) = sqlx::query_as("SELECT count(*) FROM messages WHERE mentions IS NULL")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(nulls, 0, "leer heisst die leere Liste und nicht NULL");
+
+    // ── Der Pin ──
+    assert!(messages.pins(kanal_id).await.unwrap().is_empty());
+
+    let gepinnt = messages.set_pinned(m.id, true).await.unwrap();
+    assert!(gepinnt.pinned);
+    assert_eq!(
+        gepinnt.mentions, m.mentions,
+        "das RETURNING traegt dieselben Spalten wie SELECT_MESSAGE"
+    );
+    assert_eq!(
+        messages.pins(kanal_id).await.unwrap(),
+        vec![gepinnt.clone()]
+    );
+    // Und derselbe Zustand auf jedem anderen Lesepfad: es gibt nur eine
+    // Quelle dafuer.
+    assert!(messages.by_id(m.id).await.unwrap().unwrap().pinned);
+    assert!(
+        !messages.by_id(ohne.id).await.unwrap().unwrap().pinned,
+        "die andere Nachricht ist davon unberuehrt"
+    );
+
+    // Neueste zuerst, wie jede Seite — und das deckt sich mit der Ordnung
+    // des Teilindexes messages_pinned_idx.
+    messages.set_pinned(ohne.id, true).await.unwrap();
+    assert_eq!(
+        messages
+            .pins(kanal_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|x| x.id)
+            .collect::<Vec<_>>(),
+        vec![ohne.id, m.id],
+    );
+
+    // Loesen nimmt das Bit weg, und die Liste zeigt es.
+    assert!(!messages.set_pinned(m.id, false).await.unwrap().pinned);
+    assert_eq!(
+        messages
+            .pins(kanal_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|x| x.id)
+            .collect::<Vec<_>>(),
+        vec![ohne.id],
+    );
+
+    // Eine Nachricht, die es nicht gibt: NotFound und nicht ein stiller
+    // Erfolg ueber null geaenderte Zeilen.
+    assert_eq!(
+        messages
+            .set_pinned(g.next_id(), true)
+            .await
+            .unwrap_err()
+            .status()
+            .as_u16(),
+        404
+    );
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn kanaleinstellungen_ueberleben_die_datenbank_und_gehoeren_je_einem_nutzer() {
+    // Zwei Nutzer, ein Server-Kanal und ein Kanal ohne Server: die
+    // Einstellung gehoert dem Nutzer, nicht dem Kanal, und sie kennt den
+    // Unterschied zwischen den beiden Kanalarten nicht.
+    let db = db!("kanaleinstellungen");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: a,
+            description: String::new(),
+            icon: None,
+            banner: None,
+        })
+        .await
+        .unwrap();
+
+    let channels = db.channels();
+    let server_kanal = g.next_id();
+    channels
+        .insert(Channel {
+            id: server_kanal,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let dm_kanal = g.next_id();
+    channels
+        .insert(Channel {
+            id: dm_kanal,
+            guild_id: None,
+            kind: ChannelKind::Dm,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b],
+        })
+        .await
+        .unwrap();
+
+    // Keine Zeile heisst "nicht stummgeschaltet" und nicht "unbekannt".
+    let vorgabe = channels.settings(server_kanal, a).await.unwrap();
+    assert!(!vorgabe.muted);
+    assert_eq!(vorgabe.user_id, a);
+    assert_eq!(vorgabe.channel_id, server_kanal);
+    assert!(channels.muted_channels(a).await.unwrap().is_empty());
+
+    // Setzen, und zwar beide Arten von Kanal.
+    assert!(channels.set_muted(dm_kanal, a, true).await.unwrap().muted);
+    assert!(
+        channels
+            .set_muted(server_kanal, a, true)
+            .await
+            .unwrap()
+            .muted
+    );
+    let mut erwartet = vec![server_kanal, dm_kanal];
+    erwartet.sort_unstable();
+    assert_eq!(channels.muted_channels(a).await.unwrap(), erwartet);
+    assert!(channels.settings(dm_kanal, a).await.unwrap().muted);
+
+    // Und die Einstellung des einen gilt nicht fuer den anderen: der
+    // Primaerschluessel ist das Paar.
+    assert!(channels.muted_channels(b).await.unwrap().is_empty());
+    assert!(!channels.settings(dm_kanal, b).await.unwrap().muted);
+
+    // Idempotent: ON CONFLICT DO UPDATE statt eines zweiten INSERT, der
+    // 23505 gaebe.
+    assert!(channels.set_muted(dm_kanal, a, true).await.unwrap().muted);
+    assert_eq!(channels.muted_channels(a).await.unwrap(), erwartet);
+    let (zeilen,): (i64,) = sqlx::query_as("SELECT count(*) FROM channel_settings")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(zeilen, 2, "zweimal setzen ergibt keine zweite Zeile");
+
+    // Wieder laut: die Zeile bleibt stehen, aber sie faellt aus der Liste —
+    // "muted = false" sagt dasselbe wie keine Zeile.
+    assert!(!channels.set_muted(dm_kanal, a, false).await.unwrap().muted);
+    assert_eq!(
+        channels.muted_channels(a).await.unwrap(),
+        vec![server_kanal]
+    );
+
+    // ON DELETE CASCADE: ein geloeschter Kanal nimmt die Einstellungen mit.
+    // Ohne das zeigte "meine stummen Kanaele" einen Kanal weiter an, den es
+    // nicht mehr gibt — und genau diese Richtung braucht den Index
+    // channel_settings_channel_idx.
+    channels.delete(server_kanal).await.unwrap();
+    assert!(channels.muted_channels(a).await.unwrap().is_empty());
+
+    // Und ein geloeschter Nutzer nimmt seine Einstellungen mit.
+    channels.set_muted(dm_kanal, b, true).await.unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(rookery_store::to_db(b))
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    assert!(channels.muted_channels(b).await.unwrap().is_empty());
 
     db.aufraeumen().await;
 }

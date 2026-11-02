@@ -124,6 +124,63 @@ pub enum Event {
         /// Welche Zeile daraus verschwindet.
         other_id: Snowflake,
     },
+    /// Eine Nachricht ist angepinnt oder geloest worden.
+    ///
+    /// Das **einzige** Ereignis dieses Schritts mit zwei Empfaengerkreisen,
+    /// und der Unterschied ist kein Sonderfall, sondern dieselbe Regel wie
+    /// bei [`Event::MessageCreate`]: ein Pin passiert **in** einem Kanal.
+    /// Hat der Kanal einen Server, geht er an die Gilde und dort auf das
+    /// Subject des Kanals; hat er keinen, geht je ein
+    /// [`Envelope::to_user`] an jeden Teilnehmer. Dass es dieselbe Regel
+    /// ist, heisst auch: es ist derselbe Code, weil `Chat::channel_access`
+    /// beides schon traegt.
+    ///
+    /// Traegt **nicht** die ganze Nachricht. Geaendert hat sich ein Bit, und
+    /// eine volle Nachricht waere die Zusage, dass jedes Feld darin aktuell
+    /// ist — derselbe Grund, aus dem [`Event::GuildUpdate`] auf dem Draht
+    /// nicht `Guild` ist. Der Client setzt das Flag an der Nachricht, die er
+    /// schon hat.
+    ///
+    /// Die **Gilde** steht nicht dabei: bei einem Server-Kanal steht sie
+    /// schon im Empfaengerkreis, und bei einem Kanal ohne Server gibt es sie
+    /// nicht. Ein Feld dafuer waere dort eine 0 — also genau die
+    /// Null-Server-ID, gegen die dieser Schritt gebaut ist.
+    MessagePinUpdate {
+        /// Welche Nachricht.
+        message_id: Snowflake,
+        /// In welchem Kanal sie liegt. Daraus baut `subject()` bei einem
+        /// Server-Kanal das Kanal-Subject.
+        channel_id: Snowflake,
+        /// true = angepinnt, false = geloest. Zwei Ereignisse daraus zu
+        /// machen waere derselbe Vorgang unter zwei Namen.
+        pinned: bool,
+    },
+    /// Die persoenlichen Einstellungen eines Nutzers zu einem Kanal haben
+    /// sich geaendert.
+    ///
+    /// Geht **immer** nur an den Nutzer selbst, als ein
+    /// [`Envelope::to_user`], und das gilt auch bei einem Server-Kanal: eine
+    /// Stummschaltung ist persoenlich, und sie allen Mitgliedern eines
+    /// Servers zuzustellen waere eine Preisgabe ohne Zweck — sie verriete,
+    /// wer welchen Kanal nicht liest.
+    ///
+    /// Darum traegt das Ereignis `user_id`, obwohl die Drahtform
+    /// `rookery.v1.ChannelSettingsUpdate` es nicht tut: `subject()` leitet
+    /// sein Subject **aus dem Ereignis** ab und nicht aus dem
+    /// Empfaengerkreis, genau wie bei [`Event::RelationshipUpdate`] und aus
+    /// demselben Grund. Ein falsch gebautes `Audience::Guild` kann diese
+    /// Einstellung dann nicht in ein Gilden-Subject tragen — die
+    /// Verwechslung ist nicht moeglich, statt nur unwahrscheinlich. Auf dem
+    /// Draht steht das Feld nicht, weil der Empfaenger es ist: ihm seine
+    /// eigene ID zurueckzuschicken sagt ihm nichts.
+    ChannelSettingsUpdate {
+        /// Wem die Einstellung gehoert — also der Empfaenger.
+        user_id: Snowflake,
+        /// Fuer welchen Kanal sie gilt.
+        channel_id: Snowflake,
+        /// Ob der Kanal fuer diesen Nutzer stummgeschaltet ist.
+        muted: bool,
+    },
 }
 
 /// Ein Ereignis samt Empfaengerkreis.

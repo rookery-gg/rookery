@@ -92,6 +92,8 @@ fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
         author_id: Snowflake::from_parts(1_767_225_600_000, 3, 10).unwrap(),
         content: "hallo".to_owned(),
         nonce: "abc".to_owned(),
+        mentions: Vec::new(),
+        pinned: false,
     };
     let f = protocol::dispatch(
         7,

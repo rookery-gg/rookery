@@ -50,6 +50,22 @@ pub const PAGE_LIMIT_DEFAULT: u32 = 50;
 /// Wie viele Nachrichten eine Seite hoechstens liefert.
 pub const PAGE_LIMIT_MAX: u32 = 100;
 
+/// Wie viele Nachrichten ein Kanal hoechstens angepinnt haben kann.
+///
+/// Die Pin-Liste eines Kanals wird **ungeblaettert** ausgeliefert, und das
+/// ist Absicht: eine Pinnwand ist eine Uebersicht, und wer durch sie
+/// blaettern muss, hat keine mehr. Dann braucht aber das Pinnen eine
+/// Obergrenze, sonst waechst die eine Antwort ohne Deckel -- und eine Liste
+/// ohne Grenze **und** ohne Blaettern ist genau die Stelle, an der ein
+/// einzelner Kanal eine Antwort von beliebiger Groesse erzeugt.
+///
+/// Die Grenze steht darum beim Pinnen und nicht beim Lesen: ein Limit auf
+/// der Leseseite wuerde Pins verschweigen, die es gibt, und das ist
+/// schlechter als ein ehrliches "hier ist Schluss" beim Setzen. Dieselbe
+/// Zahl wie bei Discord -- nicht aus Nachahmung, sondern weil sie dort an
+/// derselben Abwaegung haengt und sich bewaehrt hat.
+pub const PINS_MAX: usize = 50;
+
 /// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guild {
@@ -291,6 +307,29 @@ pub struct Message {
     /// Vom Client gesetzte Kennung, damit seine optimistische Kopie
     /// zusammengefuehrt werden kann. Leer heisst: keine.
     pub nonce: String,
+    /// Die erwaehnten Nutzer, in der Reihenfolge ihres Auftretens im Text
+    /// und ohne Doppelte.
+    ///
+    /// Gelesen wird die Liste beim Schreiben aus [`Message::content`], von
+    /// [`mentions_in`]; gespeichert wird sie, weil sie die Nachricht
+    /// ueberleben muss. Die Begruendung, warum sie neben dem Text steht und
+    /// nicht bei jedem Lesen neu zerlegt wird, steht an [`mentions_in`].
+    ///
+    /// Leer heisst: niemand erwaehnt. Darum `Vec` und nicht
+    /// `Option<Vec<..>>` — eine leere Liste und „keine Liste" wuerden
+    /// dasselbe bedeuten, und zwei Formen fuer dieselbe Aussage sind eine zu
+    /// viel.
+    pub mentions: Vec<Snowflake>,
+    /// Ob die Nachricht in ihrem Kanal angepinnt ist.
+    ///
+    /// Ein Feld an der Nachricht und **keine** eigene Tabelle `pins` mit
+    /// einem `pinned_at`: die waere eine zweite Quelle fuer dieselbe
+    /// Tatsache, und auf dem Draht traegt den Pin ohnehin
+    /// `rookery.v1.Message.flags` mit `MESSAGE_FLAG_PINNED` — das Feld
+    /// muesste dann aus ihr abgeleitet werden. Wann gepinnt wurde, weiss
+    /// damit niemand, und niemand fragt danach: die Pin-Liste eines Kanals
+    /// kommt wie jede Seite neueste zuerst, also nach der ID der Nachricht.
+    pub pinned: bool,
 }
 
 impl Message {
@@ -298,6 +337,144 @@ impl Message {
     #[must_use]
     pub const fn created_at_ms(&self) -> u64 {
         self.id.timestamp_ms()
+    }
+}
+
+/// Die Nutzer, die ein Text erwaehnt — in der Reihenfolge ihres Auftretens
+/// und ohne Doppelte.
+///
+/// Die Form ist `<@` + Dezimalzahl + `>`, wie bei Discord. Sie ist nicht
+/// schoen und darum die richtige: sie enthaelt keinen Namen. Ein
+/// `@benutzername` im Text waere eine Erwaehnung, die bricht, sobald der
+/// Nutzer sich umbenennt; die ID bricht nie, und den Namen dazu holt der
+/// Client aus dem Nutzer, den er ohnehin laedt.
+///
+/// **Geprueft wird nicht, ob die ID ueberhaupt ein Nutzer ist oder Zugang zu
+/// dem Kanal hat, in dem die Nachricht steht.** Das waere je Erwaehnung eine
+/// Abfrage, und sie kaufte nichts: eine Erwaehnung, die ins Leere zeigt,
+/// zeigt ins Leere — der Client stellt sie dann als ID dar, so wie er jede
+/// ID darstellt, zu der er keinen Nutzer kennt. Eine Pruefung waere
+/// ausserdem die Auskunft „diese ID gehoert einem Nutzer", und zwar an
+/// jeden, der eine Nachricht schreiben darf. Das ist eine **bewusste
+/// Luecke**, kein Versehen.
+///
+/// Was es ausdruecklich nicht gibt: `@everyone` und Erwaehnungen von Rollen.
+/// Rollen gibt es in diesem Projekt noch nicht, und `@everyone` ist kein
+/// Name, sondern ein Recht — beides gehoert dem Schritt mit den Rollen.
+/// `rookery.v1.Message.mention_roles` (Feld 13) bleibt darum leer.
+///
+/// Und es gibt **keinen Erwaehnungszaehler**.
+/// `rookery.v1.ReadState.mention_count` steht im Gateway-Protokoll, aber ein
+/// Schreibpfad dafuer haengt am Ungelesen-Zaehler, und den gibt es nicht:
+/// ohne ihn ist nicht bekannt, bis wohin ein Nutzer gelesen hat, also auch
+/// nicht, wie viele Erwaehnungen danach kamen. Eine Zahl, die immer 0 ist,
+/// ist schlechter als keine.
+///
+/// Gezaehlt wird in **Bytes** und nicht in Zeichen: `<`, `@`, `>` und die
+/// Ziffern sind alle ASCII, und ein Byte-Scan ueber einen UTF-8-Text kann
+/// an keiner Mehrbytefolge in die Mitte eines Zeichens geraten — die
+/// Folgebytes haben alle das hohe Bit gesetzt und sehen keiner Ziffer
+/// gleich.
+#[must_use]
+pub fn mentions_in(text: &str) -> Vec<Snowflake> {
+    let bytes = text.as_bytes();
+    let mut gefunden: Vec<Snowflake> = Vec::new();
+    let mut i = 0;
+
+    while i + 2 < bytes.len() {
+        if bytes[i] != b'<' || bytes[i + 1] != b'@' {
+            i += 1;
+            continue;
+        }
+        let anfang = i + 2;
+        let mut ende = anfang;
+        while ende < bytes.len() && bytes[ende].is_ascii_digit() {
+            ende += 1;
+        }
+        // Keine Ziffer oder kein `>` dahinter: das sieht nur aus wie eine
+        // Erwaehnung. Weiter **beim naechsten Byte** und nicht hinter dem
+        // Fehlschlag, denn in `<<@1>` beginnt die Erwaehnung am zweiten `<`.
+        if ende == anfang || ende >= bytes.len() || bytes[ende] != b'>' {
+            i += 1;
+            continue;
+        }
+        // Eine Zahl, die in keine `u64` passt, ist keine Snowflake und damit
+        // keine Erwaehnung. Uebersprungen und nicht abgelehnt: eine
+        // Nachricht wegen einer Ziffernfolge im Text zurueckzuweisen waere
+        // eine Pruefung des Textes, und der Text ist frei.
+        //
+        // Die 0 faellt mit heraus, und zwar nicht nebenbei: eine Snowflake
+        // ist nie 0, weil sie immer einen Zeitanteil traegt, und genau
+        // darauf beruht die Konvention „0 heisst kein Server" bzw. „keine
+        // Kategorie" auf dem Draht. Ein `<@0>` im Text in die Liste zu
+        // nehmen hiesse, diese Null in ein Feld zu tragen, in dem sie
+        // anderswo das Fehlen bedeutet.
+        match text[anfang..ende].parse::<u64>() {
+            Ok(roh) if roh != 0 => {
+                let id = Snowflake::from_raw(roh);
+                // Entdoppelt ueber eine lineare Suche und nicht ueber ein
+                // Set: die Reihenfolge des Auftretens ist die Zusage dieser
+                // Funktion, und bei hoechstens einer Handvoll Erwaehnungen
+                // je Nachricht ist `contains` der kuerzere Weg zu ihr.
+                if !gefunden.contains(&id) {
+                    gefunden.push(id);
+                }
+            }
+            _ => {}
+        }
+        i = ende + 1;
+    }
+    gefunden
+}
+
+/// Was ein Nutzer fuer **einen** Kanal persoenlich eingestellt hat.
+///
+/// Steht in `model.rs` und nicht in einer eigenen Datei im Ton von
+/// [`crate::relationship`]: dort war die eigene Datei richtig, weil eine
+/// Freundschaft zu Gilde, Kanal und Nachricht gleich weit entfernt ist — sie
+/// ist das Paar aus zwei Nutzern und haengt an keinem davon. Eine
+/// Kanaleinstellung haengt an genau einem Ding dieser Datei, am [`Channel`],
+/// und sie steht darum daneben.
+///
+/// **Kein Feld am [`Channel`]**, und das ist die Entscheidung dahinter: die
+/// Einstellung gehoert dem Nutzer. Stuende sie am Kanal, muesste jeder Leser
+/// von [`Channel`] wissen, fuer wen sie gilt — in der Kanalliste eines
+/// Servers fuer den Anfragenden, in einem Ereignis an eine Gilde fuer
+/// niemanden.
+///
+/// Eine eigene Snowflake hat sie nicht: sie **ist** das Paar aus Nutzer und
+/// Kanal, dieselbe Lage wie bei [`GuildMember`] und
+/// [`crate::Relationship`]. Einen Zeitpunkt traegt sie anders als die beiden
+/// trotzdem nicht — niemand fragt, seit wann ein Kanal stumm ist, und eine
+/// Spalte dafuer waere ein Feld, das heute leer bliebe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelSettings {
+    /// Wem die Einstellung gehoert.
+    pub user_id: Snowflake,
+    /// Fuer welchen Kanal sie gilt.
+    pub channel_id: Snowflake,
+    /// Ob der Kanal fuer diesen Nutzer stummgeschaltet ist.
+    ///
+    /// Was das heute **bewirkt**, steht an
+    /// [`crate::Chat::set_channel_muted`], und es ist weniger, als der Name
+    /// verspricht.
+    pub muted: bool,
+}
+
+impl ChannelSettings {
+    /// Der Zustand eines Kanals, zu dem ein Nutzer nichts eingestellt hat.
+    ///
+    /// Keine Zeile heisst „nicht stummgeschaltet", und nicht „unbekannt":
+    /// eine Einstellung, die es nicht gibt, ist die Vorgabe. Darum steht der
+    /// Standard hier und nicht als `unwrap_or_else` an jeder Lesestelle —
+    /// die zweite davon wuerde ihn irgendwann anders setzen.
+    #[must_use]
+    pub const fn vorgabe(user_id: Snowflake, channel_id: Snowflake) -> Self {
+        Self {
+            user_id,
+            channel_id,
+            muted: false,
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use rookery_core::Error;
 use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, GuildMember, Message, Page};
+use crate::model::{Channel, ChannelSettings, Guild, GuildMember, Message, Page};
 use crate::relationship::{Relationship, RelationshipState};
 
 /// Gilden und ihre Mitglieder.
@@ -252,6 +252,78 @@ pub trait ChannelStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error>;
+
+    // ── Persoenliche Einstellungen je Nutzer und Kanal ──────────────────
+    //
+    // Hier und nicht in einem eigenen Trait, und das ist eine Entscheidung
+    // gegen das naheliegende: `channel_settings` ist eine Tabelle fuer sich,
+    // also waere `ChannelSettingsStore` die saubere Linie. Zwei Gruende
+    // dagegen, und der zweite ist der schwerere.
+    //
+    // Erstens ist `channel_settings (user_id, channel_id, …)` dieselbe Art
+    // Tabelle wie `channel_recipients (channel_id, user_id)` — ein Paar aus
+    // Kanal und Nutzer, bloss in der anderen Leserichtung —, und die steht
+    // hier. Ein eigener Trait fuer die eine und nicht fuer die andere waere
+    // eine Grenze ohne Regel dahinter.
+    //
+    // Zweitens kostet ein fuenfter Speicher mehr als diese drei Methoden
+    // wert sind: er muesste durch `Chat::new`, durch `PgStore`, durch den
+    // Zustand der REST-Schicht und durch jeden Testaufbau gefaedelt werden.
+    // Und beide Wege, die ihn brauchen, gehen vorher durch
+    // `Chat::channel_access` — also ohnehin durch diesen Speicher.
+    //
+    // Verworfen bleibt der eigene Trait als der Weg, der richtig wird, sobald
+    // mehr als eine Einstellung hier liegt: „aus meiner Liste nehmen",
+    // Benachrichtigungsstufen, ein eigener Lesezustand. Dann ist es nicht
+    // mehr ein Anhang am Kanal, sondern ein Gegenstand.
+
+    /// Setzt die Stummschaltung eines Nutzers fuer einen Kanal.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe eine Zeile.
+    /// Zurueck kommt, was danach gilt.
+    ///
+    /// Der Speicher prueft **nicht**, ob der Nutzer den Kanal sehen darf —
+    /// das tut [`crate::Chat::set_channel_muted`] mit
+    /// `Chat::channel_access`. Hier steht der Hinweis, damit niemand den
+    /// Speicher direkt fuer einen Zugangspfad benutzt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error>;
+
+    /// Die Kanaele, die ein Nutzer stummgeschaltet hat, aufsteigend nach ID.
+    ///
+    /// Nur die stummen und nicht alle Zeilen: eine Zeile mit `muted = false`
+    /// sagt dasselbe wie keine Zeile, und sie mitzugeben hiesse, dem Client
+    /// die Unterscheidung „nicht stumm" gegen „nichts eingestellt"
+    /// aufzumachen, die es nicht gibt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error>;
+
+    /// Was fuer einen Nutzer in einem Kanal gilt.
+    ///
+    /// Gibt [`ChannelSettings`] und nicht `Option<ChannelSettings>`: keine
+    /// Zeile heisst „nicht stummgeschaltet" und nicht „unbekannt", also ist
+    /// die Vorgabe die Antwort. Die Begruendung steht an
+    /// [`ChannelSettings::vorgabe`].
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error>;
 }
 
 /// Nachrichten.
@@ -294,6 +366,41 @@ pub trait MessageStore: Send + Sync + 'static {
 
     /// Loescht alle Nachrichten eines Kanals.
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error>;
+
+    /// Pinnt eine Nachricht an oder loest sie, und gibt zurueck, was nun
+    /// gespeichert ist.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe Nachricht.
+    ///
+    /// Dass die Nachricht wirklich in dem Kanal liegt, in dem der Aufrufer
+    /// Zugang hat, prueft **nicht** diese Methode, sondern
+    /// [`crate::Chat::pin_message`] — hier kommt nur eine Nachrichten-ID
+    /// herein, und der Kanal daran ist der, in dem sie steht, nicht der, den
+    /// der Aufrufer meinte. Der Hinweis steht hier, damit niemand den
+    /// Speicher direkt hinter eine Route haengt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Nachricht nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error>;
+
+    /// Die angepinnten Nachrichten eines Kanals, **neueste zuerst**.
+    ///
+    /// Dieselbe Ordnung wie jede Seite, und nach der ID der Nachricht und
+    /// nicht nach dem Zeitpunkt des Pinnens: den gibt es nicht, weil es
+    /// keine `pins`-Tabelle gibt, die ihn tragen koennte. Die Begruendung
+    /// steht an [`crate::Message::pinned`].
+    ///
+    /// Ohne Seitenangabe, anders als [`MessageStore::page`]: die Pins eines
+    /// Kanals sind eine Handvoll und werden als Ganzes angezeigt. Kaeme eine
+    /// Grenze dafuer, waere sie dieselbe wie bei Discord, und die steht dann
+    /// im Modell und nicht hier.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error>;
 }
 
 /// Freundschaften und Blocks.
@@ -548,6 +655,27 @@ impl<T: ChannelStore> ChannelStore for std::sync::Arc<T> {
     async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
         (**self).find_dm(a, b).await
     }
+
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        (**self).set_muted(channel_id, user_id, muted).await
+    }
+
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        (**self).muted_channels(user_id).await
+    }
+
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error> {
+        (**self).settings(channel_id, user_id).await
+    }
 }
 
 #[async_trait]
@@ -566,6 +694,14 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
         (**self).delete_for_channel(channel_id).await
+    }
+
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error> {
+        (**self).set_pinned(message_id, pinned).await
+    }
+
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
+        (**self).pins(channel_id).await
     }
 }
 
@@ -746,6 +882,17 @@ impl GuildStore for MemoryGuildStore {
 pub struct MemoryChannelStore {
     channels: RwLock<HashMap<u64, Channel>>,
     recipients: RwLock<HashMap<u64, BTreeSet<u64>>>,
+    /// Die persoenlichen Einstellungen, abgebildet vom Paar auf die Zeile —
+    /// genau wie `channel_settings` in PostgreSQL ihren Primaerschluessel
+    /// `(user_id, channel_id)` hat.
+    ///
+    /// Der Schluessel ist `(user_id, channel_id)` und nicht umgekehrt, obwohl
+    /// `recipients` nach dem Kanal abbildet: hier ist die Leserichtung
+    /// „meine stummen Kanaele", und dieselbe Reihenfolge steht in der
+    /// Migration. Eine `HashMap` hat davon nichts, aber zwei Ordnungen fuer
+    /// dasselbe Paar sind der Weg, auf dem die beiden Umsetzungen
+    /// auseinanderlaufen.
+    settings: RwLock<HashMap<(u64, u64), ChannelSettings>>,
 }
 
 impl MemoryChannelStore {
@@ -840,6 +987,15 @@ impl ChannelStore for MemoryChannelStore {
         // ON DELETE CASCADE, hier muss es dastehen.
         let mut alle = self.recipients.write().map_err(poisoned)?;
         let teilnehmer = alle.remove(&id.raw()).unwrap_or_default();
+        // Die persoenlichen Einstellungen genauso, und aus demselben Grund:
+        // in PostgreSQL haengt `channel_settings.channel_id` mit
+        // ON DELETE CASCADE am Kanal. Stehengelassen waeren sie Zeilen zu
+        // einem Kanal, den es nicht mehr gibt — und „meine stummen Kanaele"
+        // zeigte ihn weiter an.
+        self.settings
+            .write()
+            .map_err(poisoned)?
+            .retain(|(_, cid), _| cid != &id.raw());
         Ok(Channel {
             recipients: if channel.guild_id.is_some() {
                 Vec::new()
@@ -948,6 +1104,45 @@ impl ChannelStore for MemoryChannelStore {
             _ => Ok(None),
         }
     }
+
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        let mut alle = self.settings.write().map_err(poisoned)?;
+        let zeile = alle
+            .entry((user_id.raw(), channel_id.raw()))
+            .or_insert_with(|| ChannelSettings::vorgabe(user_id, channel_id));
+        zeile.muted = muted;
+        Ok(*zeile)
+    }
+
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let alle = self.settings.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Snowflake> = alle
+            .values()
+            .filter(|s| s.user_id == user_id && s.muted)
+            .map(|s| s.channel_id)
+            .collect();
+        gefunden.sort_unstable();
+        Ok(gefunden)
+    }
+
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error> {
+        Ok(self
+            .settings
+            .read()
+            .map_err(poisoned)?
+            .get(&(user_id.raw(), channel_id.raw()))
+            .copied()
+            .unwrap_or_else(|| ChannelSettings::vorgabe(user_id, channel_id)))
+    }
 }
 
 /// Nachrichten im Arbeitsspeicher.
@@ -1038,6 +1233,27 @@ impl MessageStore for MemoryMessageStore {
             .count() as u64;
         messages.retain(|_, m| m.channel_id != channel_id);
         Ok(count)
+    }
+
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error> {
+        let mut messages = self.messages.write().map_err(poisoned)?;
+        let message = messages
+            .get_mut(&message_id.raw())
+            .ok_or_else(|| Error::not_found("Nachricht"))?;
+        message.pinned = pinned;
+        Ok(message.clone())
+    }
+
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
+        let messages = self.messages.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Message> = messages
+            .values()
+            .filter(|m| m.channel_id == channel_id && m.pinned)
+            .cloned()
+            .collect();
+        // Neueste zuerst, wie jede Seite dieses Speichers.
+        gefunden.sort_by_key(|m| std::cmp::Reverse(m.id));
+        Ok(gefunden)
     }
 }
 

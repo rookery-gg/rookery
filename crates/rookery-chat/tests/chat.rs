@@ -650,6 +650,8 @@ async fn ein_teilnehmer_kommt_an_den_kanal_und_an_seine_nachrichten() {
             author_id: a,
             content: "hallo".to_owned(),
             nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
         })
         .await
         .unwrap();

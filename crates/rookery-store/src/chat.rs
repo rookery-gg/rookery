@@ -1,7 +1,9 @@
 //! Gilden, Kanaele, Nachrichten und Freundschaften in PostgreSQL.
 
 use async_trait::async_trait;
-use rookery_chat::model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
+use rookery_chat::model::{
+    Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Message, Page,
+};
 use rookery_chat::relationship::{Relationship, RelationshipState};
 use rookery_chat::store::{ChannelStore, GuildStore, MessageStore, RelationshipStore};
 use rookery_core::Error;
@@ -588,6 +590,92 @@ impl ChannelStore for PgChannelStore {
 
         Ok(channel)
     }
+
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        // ON CONFLICT DO UPDATE und nicht erst ein SELECT: der Dienst ruft
+        // das auch dann, wenn eine Zeile schon dasteht, und zwei
+        // gleichzeitige Aufrufe wuerden sich sonst zwischen Pruefen und
+        // Schreiben ueberholen -- der zweite bekaeme 23505 statt einer
+        // Einstellung. Dieselbe Form wie `GuildStore::add_member` und
+        // `RelationshipStore::request`.
+        //
+        // `RETURNING` statt eines Zuruecklesens: die Zeile ist drei Felder
+        // breit, und eine zweite Abfrage dafuer waere eine Datenbankrunde
+        // fuer etwas, das die erste schon in der Hand hat.
+        let row = sqlx::query(
+            "INSERT INTO channel_settings (user_id, channel_id, muted) VALUES ($1, $2, $3)
+             ON CONFLICT (user_id, channel_id) DO UPDATE SET muted = $3
+             RETURNING user_id, channel_id, muted",
+        )
+        .bind(to_db(user_id))
+        .bind(to_db(channel_id))
+        .bind(muted)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        settings_from_row(&row)
+    }
+
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        // Nur die stummen: eine Zeile mit `muted = false` sagt dasselbe wie
+        // keine Zeile. Die Ordnung ist die des Primaerschluessels, und der
+        // traegt diese Leserichtung -- siehe den Kopf der Tabelle in
+        // 0009_pins_und_stumm.sql.
+        let rows = sqlx::query(
+            "SELECT channel_id FROM channel_settings
+             WHERE user_id = $1 AND muted ORDER BY channel_id",
+        )
+        .bind(to_db(user_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        rows.iter()
+            .map(|row| {
+                row.try_get("channel_id")
+                    .map(from_db)
+                    .map_err(|e| Error::internal(format!("channel_settings-Zeile: {e}")))
+            })
+            .collect()
+    }
+
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error> {
+        let row = sqlx::query(
+            "SELECT user_id, channel_id, muted FROM channel_settings
+             WHERE user_id = $1 AND channel_id = $2",
+        )
+        .bind(to_db(user_id))
+        .bind(to_db(channel_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        // Keine Zeile heisst "nicht stummgeschaltet" und nicht "unbekannt" --
+        // die Begruendung steht an `ChannelSettings::vorgabe`.
+        match row.as_ref() {
+            Some(row) => settings_from_row(row),
+            None => Ok(ChannelSettings::vorgabe(user_id, channel_id)),
+        }
+    }
+}
+
+/// Liest eine Kanaleinstellung aus einer Zeile.
+fn settings_from_row(row: &PgRow) -> Result<ChannelSettings, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("channel_settings-Zeile: {e}"));
+    Ok(ChannelSettings {
+        user_id: from_db(row.try_get("user_id").map_err(lesefehler)?),
+        channel_id: from_db(row.try_get("channel_id").map_err(lesefehler)?),
+        muted: row.try_get("muted").map_err(lesefehler)?,
+    })
 }
 
 /// Nachrichten in PostgreSQL.
@@ -632,6 +720,10 @@ fn message_from_row(row: &PgRow) -> Result<Message, Error> {
     let lesefehler = |e: sqlx::Error| Error::internal(format!("messages-Zeile: {e}"));
     let nonce: Option<String> = row.try_get("nonce").map_err(lesefehler)?;
     let guild_id: Option<i64> = row.try_get("guild_id").map_err(lesefehler)?;
+    // `Vec<i64>` und nicht `Option<Vec<i64>>`: die Spalte ist NOT NULL mit
+    // DEFAULT '{}', weil "niemand erwaehnt" die leere Liste ist und nicht
+    // NULL. Die Begruendung steht im Kopf von 0009_pins_und_stumm.sql.
+    let mentions: Vec<i64> = row.try_get("mentions").map_err(lesefehler)?;
     Ok(Message {
         id: from_db(row.try_get("id").map_err(lesefehler)?),
         channel_id: from_db(row.try_get("channel_id").map_err(lesefehler)?),
@@ -642,12 +734,28 @@ fn message_from_row(row: &PgRow) -> Result<Message, Error> {
         // braucht keine Deduplizierung, und NULL darf im Teilindex beliebig
         // oft vorkommen.
         nonce: nonce.unwrap_or_default(),
+        // Die Reihenfolge des Arrays ist die des Textes; PostgreSQL gibt ein
+        // Array so zurueck, wie es geschrieben wurde. Darauf beruht die
+        // Zusage von `rookery_chat::mentions_in`, und darum wird hier nicht
+        // sortiert.
+        mentions: mentions.into_iter().map(from_db).collect(),
+        pinned: row.try_get("pinned").map_err(lesefehler)?,
     })
 }
 
 /// Der gemeinsame Anfang aller Nachrichtenabfragen.
-const SELECT_MESSAGE: &str =
-    "SELECT id, channel_id, guild_id, author_id, content, nonce FROM messages";
+const SELECT_MESSAGE: &str = "SELECT id, channel_id, guild_id, author_id, content, nonce,
+            mentions, pinned
+     FROM messages";
+
+/// Die Spalten, die ein `RETURNING` zurueckgeben muss, damit
+/// [`message_from_row`] damit arbeiten kann.
+///
+/// Ausgeschrieben neben [`SELECT_MESSAGE`] und nicht daraus gebaut, genau wie
+/// bei [`RETURNING_RELATIONSHIP`]: ein `RETURNING` nimmt keine
+/// `FROM`-Klausel.
+const RETURNING_MESSAGE: &str = "RETURNING id, channel_id, guild_id, author_id, content, nonce,
+            mentions, pinned";
 
 #[async_trait]
 impl MessageStore for PgMessageStore {
@@ -667,9 +775,17 @@ impl MessageStore for PgMessageStore {
         }
 
         let guild = message.guild_id.map(to_db);
+        // Die Erwaehnungen gehen als `bigint[]` mit und werden nicht aus dem
+        // Text abgeleitet: der Dienst hat sie beim Schreiben gelesen, und
+        // eine zweite Zerlegung hier waere eine zweite Quelle fuer dieselbe
+        // Tatsache -- mit der Folge, dass eine Nachricht nach dem
+        // Wiederlesen andere Erwaehnungen traegt als das Ereignis, das sie
+        // verteilt hat.
+        let mentions: Vec<i64> = message.mentions.iter().copied().map(to_db).collect();
         let res = sqlx::query(
-            "INSERT INTO messages (id, channel_id, guild_id, author_id, content, nonce)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO messages
+                 (id, channel_id, guild_id, author_id, content, nonce, mentions, pinned)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(to_db(message.id))
         .bind(to_db(message.channel_id))
@@ -677,6 +793,8 @@ impl MessageStore for PgMessageStore {
         .bind(to_db(message.author_id))
         .bind(&message.content)
         .bind(nonce.as_deref())
+        .bind(&mentions)
+        .bind(message.pinned)
         .execute(&self.pool)
         .await;
 
@@ -776,6 +894,54 @@ impl MessageStore for PgMessageStore {
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
         Ok(count as u64)
+    }
+
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error> {
+        // `RETURNING` und kein Zuruecklesen: der Aufrufer braucht die ganze
+        // Nachricht, und ein UPDATE gefolgt von einem SELECT koennte
+        // dazwischen eine andere Fassung sehen. Gleichzeitig beantwortet die
+        // Zahl der Zeilen die Frage, ob es die Nachricht gibt -- darum
+        // `fetch_optional` und nicht erst ein `by_id`.
+        //
+        // Dass die Nachricht im **richtigen** Kanal liegt, steht nicht in
+        // dieser Bedingung, obwohl es verlockend waere: diese Methode kennt
+        // den Kanal nicht, den der Aufrufer meinte. Geprueft wird es in
+        // `Chat::pin_message`, wo der Kanal und sein Zugang schon in der
+        // Hand sind -- und waere es hier, waere dort die Pruefung weg und
+        // ein zweiter Aufrufer ohne sie dastehen.
+        let row = sqlx::query(&format!(
+            "UPDATE messages SET pinned = $2 WHERE id = $1 {RETURNING_MESSAGE}"
+        ))
+        .bind(to_db(message_id))
+        .bind(pinned)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        row.as_ref()
+            .map(message_from_row)
+            .transpose()?
+            .ok_or_else(|| Error::not_found("Nachricht"))
+    }
+
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
+        // `WHERE pinned` deckt sich mit der Bedingung des Teilindexes
+        // messages_pinned_idx aus 0009_pins_und_stumm.sql -- nur dann nimmt
+        // PostgreSQL ihn, und nur dann liest die Abfrage die Handvoll
+        // gepinnten Zeilen statt den Kanal.
+        //
+        // Ohne LIMIT, anders als `page`: die Pins eines Kanals sind eine
+        // Handvoll und werden als Ganzes angezeigt. Die Begruendung steht am
+        // Trait.
+        let rows = sqlx::query(&format!(
+            "{SELECT_MESSAGE} WHERE channel_id = $1 AND pinned ORDER BY id DESC"
+        ))
+        .bind(to_db(channel_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        rows.iter().map(message_from_row).collect()
     }
 }
 
