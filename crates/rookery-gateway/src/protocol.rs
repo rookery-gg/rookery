@@ -38,6 +38,14 @@ pub mod close_code {
     /// gelesen hat. Im zweiten Fall muss er nach dem neuen `IDENTIFY` die
     /// fehlenden Nachrichten per REST nachladen.
     pub const SESSION_LAGGED: u16 = 4011;
+    /// Eine andere Verbindung hat diese Sitzung uebernommen.
+    ///
+    /// Ein `RESUME` nimmt das Schreibrecht an der Sitzung mit. Merkt der
+    /// alte Socket das, ist er nicht mehr diese Sitzung — zwei Sockets mit
+    /// derselben Kennung wuerden unabhaengig weiterzaehlen. Der Client muss
+    /// hier nichts tun: er hat die Uebernahme selbst veranlasst, und wenn
+    /// nicht, ist sein Token woanders im Einsatz.
+    pub const SESSION_SUPERSEDED: u16 = 4012;
 }
 
 /// Die einzige Protokollversion.

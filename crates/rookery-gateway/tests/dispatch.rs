@@ -27,7 +27,9 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
 use rookery_chat::{Chat, LocalEvents};
-use rookery_gateway::GatewayState;
+use rookery_gateway::resume::{Replay, ResumeBuffer as _};
+use rookery_gateway::{GatewayState, MemoryResumeBuffer};
+use rookery_id::Snowflake;
 use rookery_proto::v1;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -43,18 +45,30 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Welt {
     api: Router,
     ws_base: String,
+    /// Derselbe Puffer, den das Gateway benutzt.
+    ///
+    /// Die Nachklang-Tests brauchen ihn: ohne ihn waeren sie ein
+    /// Zeitrennen zwischen "der Nachklang hat abgelegt" und "der Client
+    /// setzt fort" — und das Fortsetzen loest den Nachklang ab, also
+    /// pruefte ein verlorenes Rennen nichts, ohne rot zu werden.
+    puffer: Arc<MemoryResumeBuffer>,
 }
 
 async fn welt() -> Welt {
-    welt_mit_puffer(1000).await
+    welt_mit(1000, Duration::from_secs(120)).await
 }
 
 /// Wie [`welt`], aber mit einer bestimmten Pufferlaenge.
-///
-/// Eigener Einstieg, weil nur die Resume-Tests sich fuer die Laenge
-/// interessieren — und einer von ihnen braucht sie kurz, um die Luecke
-/// ueberhaupt erreichen zu koennen.
 async fn welt_mit_puffer(laenge: usize) -> Welt {
+    welt_mit(laenge, Duration::from_secs(120)).await
+}
+
+/// Wie [`welt`], aber mit eigener Pufferlaenge und eigenem Resume-Fenster.
+///
+/// Eigener Einstieg, weil nur die Resume-Tests sich dafuer interessieren:
+/// einer braucht den Puffer kurz, um die Luecke ueberhaupt zu erreichen,
+/// ein anderer das Fenster kurz, um sein Ende abzuwarten.
+async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
     let auth = Arc::new(
         Auth::new(
             Arc::new(MemoryUserStore::new()),
@@ -80,17 +94,15 @@ async fn welt_mit_puffer(laenge: usize) -> Welt {
         events.clone(),
     ));
 
+    let puffer = Arc::new(MemoryResumeBuffer::new(fenster, laenge));
     let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         guilds,
         events,
-        Arc::new(rookery_gateway::MemoryResumeBuffer::new(
-            Duration::from_secs(120),
-            laenge,
-        )),
+        Arc::clone(&puffer) as _,
         BEAT,
-        Duration::from_secs(120),
+        fenster,
         "test-knoten".to_owned(),
     ));
 
@@ -103,6 +115,7 @@ async fn welt_mit_puffer(laenge: usize) -> Welt {
     Welt {
         api,
         ws_base: format!("ws://{addr}/"),
+        puffer,
     }
 }
 
@@ -725,4 +738,171 @@ async fn wer_zu_weit_zurueck_liegt_bekommt_invalid_session() {
     let mut s = w.begruessen().await;
     send(&mut s, &resume_frame(&a, &ready.session_id, 1)).await;
     abgelehnt(&mut s).await;
+}
+
+// ---------------------------------------------------------------------------
+// Die Sitzung ueberlebt den Socket
+// ---------------------------------------------------------------------------
+
+impl Welt {
+    /// Wartet, bis der Nachklang den Rahmen `seq` abgelegt hat.
+    ///
+    /// Ohne dieses Warten waere jeder Nachklang-Test ein Rennen: ein
+    /// `RESUME` nimmt das Schreibrecht mit, und ein Nachklang, der noch
+    /// nicht abgelegt hat, kommt danach nicht mehr dazu. Der Test wuerde
+    /// dann gelegentlich gruen sein, ohne geprueft zu haben, was er prueft.
+    async fn abgelegt(&self, session: &str, seq: u64) {
+        let id = Snowflake::from_raw(session.parse().expect("Kennung"));
+        let frist = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(Replay::Frames(f)) = self.puffer.replay(id, seq - 1).await {
+                if f.first().map(|(s, _)| *s) == Some(seq) {
+                    return;
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < frist,
+                "Rahmen {seq} nicht im Puffer von {session}",
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn was_in_der_unterbrechung_entsteht_wird_nachgespielt() {
+    // Der eigentliche Zweck des Nachklangs. Ohne ihn liesse sich nur
+    // nachspielen, was der Server schon geschrieben hatte — hier entsteht
+    // die Nachricht erst, *nachdem* der Socket weg ist.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    let (status, _) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+            Some(&b),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (mut sa, _) = w.verbinden(&a).await;
+    let (sb, ready_b) = w.verbinden(&b).await;
+
+    // Socket weg, Sitzung bleibt.
+    drop(sb);
+
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "waehrend b weg war"}),
+    )
+    .await;
+    assert_eq!(message(&mut sa).await.0, 2, "a bekommt sie sofort");
+    w.abgelegt(&ready_b.session_id, 2).await;
+
+    // Jetzt fortsetzen. b war beim Stand 1 und hat die Nachricht nie
+    // gesehen — sie kommt aus dem Nachklang.
+    let mut sb = w.begruessen().await;
+    send(&mut sb, &resume_frame(&b, &ready_b.session_id, 1)).await;
+    let (seq, m) = message(&mut sb).await;
+    assert_eq!(seq, 2);
+    assert_eq!(m.content, "waehrend b weg war");
+    nichts_anliegend(&mut sb).await;
+
+    // Und es laeuft weiter, als waere nichts gewesen.
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "danach"}),
+    )
+    .await;
+    let (seq, m) = message(&mut sb).await;
+    assert_eq!(seq, 3);
+    assert_eq!(m.content, "danach");
+}
+
+#[tokio::test]
+async fn der_nachklang_endet_mit_dem_fenster_und_wirft_weg() {
+    // Das Ende des Nachklangs muss das Ende der Sitzung sein. Lebte der
+    // Puffer laenger als sein Schreiber, gelaenge ein Fortsetzen danach
+    // und unterschlueg alles, was in der Zwischenzeit entstand — bei
+    // lueckenlosen Nummern, also unsichtbar.
+    let w = welt_mit(1000, Duration::from_millis(300)).await;
+    let a = w.nutzer("kraehe").await;
+    let (socket, ready) = w.verbinden(&a).await;
+    let id = Snowflake::from_raw(ready.session_id.parse().unwrap());
+
+    drop(socket);
+    let frist = tokio::time::Instant::now() + Duration::from_secs(5);
+    while w.puffer.replay(id, 0).await.unwrap() != Replay::Impossible {
+        assert!(
+            tokio::time::Instant::now() < frist,
+            "Sitzung nach dem Fenster nicht verworfen",
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut s = w.begruessen().await;
+    send(&mut s, &resume_frame(&a, &ready.session_id, 1)).await;
+    abgelehnt(&mut s).await;
+}
+
+#[tokio::test]
+async fn eine_uebernahme_schliesst_die_alte_verbindung() {
+    // Zwei Sockets mit derselben Sitzungskennung wuerden unabhaengig
+    // weiterzaehlen. Der alte muss das merken, und zwar *bevor* er einen
+    // Rahmen mit einer Nummer sendet, die beim neuen schon anders belegt
+    // ist — darum wird abgelegt, bevor gesendet wird.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let (_, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    let (mut alt, ready) = w.verbinden(&a).await;
+
+    let mut neu = w.begruessen().await;
+    send(&mut neu, &resume_frame(&a, &ready.session_id, 1)).await;
+    nichts_anliegend(&mut neu).await;
+
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "an die neue"}),
+    )
+    .await;
+
+    // Die neue fuehrt die Sitzung.
+    let (seq, m) = message(&mut neu).await;
+    assert_eq!(seq, 2);
+    assert_eq!(m.content, "an die neue");
+    // Die alte wird geschlossen, ohne den Rahmen bekommen zu haben.
+    geschlossen_mit(&mut alt, 4012).await;
+}
+
+#[tokio::test]
+async fn zweimal_fortsetzen_laesst_den_ersten_versuch_zurueck() {
+    // Derselbe Mechanismus, nur ohne lebenden Vorgaenger: zwei
+    // Fortsetzungsversuche nacheinander, der zweite gewinnt.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let (_, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    let (erste, ready) = w.verbinden(&a).await;
+    drop(erste);
+
+    let mut zweite = w.begruessen().await;
+    send(&mut zweite, &resume_frame(&a, &ready.session_id, 1)).await;
+    nichts_anliegend(&mut zweite).await;
+
+    let mut dritte = w.begruessen().await;
+    send(&mut dritte, &resume_frame(&a, &ready.session_id, 1)).await;
+    nichts_anliegend(&mut dritte).await;
+
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "an die letzte"}),
+    )
+    .await;
+    assert_eq!(message(&mut dritte).await.0, 2);
+    geschlossen_mit(&mut zweite, 4012).await;
 }

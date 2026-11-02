@@ -1,6 +1,7 @@
 //! Eine Verbindung von der Annahme bis zum Schliessen.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -13,9 +14,10 @@ use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
 use rookery_proto::v1;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::Receiver;
 
 use crate::protocol::{self, close_code, Closing, Params};
-use crate::resume::{gap_within, Replay};
+use crate::resume::{gap_within, Appended, Claim, Lease, Replay};
 use crate::state::GatewayState;
 
 /// Nimmt die Verbindung an — oder lehnt sie ab, bevor der Socket steht.
@@ -45,41 +47,16 @@ where
 }
 
 /// Fuehrt eine angenommene Verbindung und schliesst sie mit einem Grund.
+///
+/// Danach klingt die Sitzung weiter, wenn sie darf — siehe [`nachklang`].
 async fn serve<U, S, C>(mut socket: WebSocket, state: GatewayState<U, S, C>)
 where
     U: UserStore,
     S: SessionStore,
     C: Clock,
 {
-    let closing = match run(&mut socket, &state).await {
-        Ok(closing) => closing,
-        Err(closing) => closing,
-    };
-
-    tracing::debug!(code = closing.code, grund = %closing.reason, "Verbindung geschlossen");
-    let _ = socket
-        .send(Message::Close(Some(CloseFrame {
-            code: closing.code,
-            reason: closing.reason.into(),
-        })))
-        .await;
-}
-
-/// Der Ablauf einer Verbindung.
-///
-/// Gibt in beiden Faellen einen Schliessgrund zurueck; `Ok` heisst nur, dass
-/// er nicht aus einem Fehler kommt.
-async fn run<U, S, C>(
-    socket: &mut WebSocket,
-    state: &GatewayState<U, S, C>,
-) -> Result<Closing, Closing>
-where
-    U: UserStore,
-    S: SessionStore,
-    C: Clock,
-{
     let beat_ms = u32::try_from(state.heartbeat_interval.as_millis()).unwrap_or(u32::MAX);
-    send(socket, &protocol::hello(beat_ms, &state.node)).await?;
+    let begruesst = send(&mut socket, &protocol::hello(beat_ms, &state.node)).await;
 
     // Abonniert wird **vor** dem IDENTIFY, nicht danach. Zwischen dem Lesen
     // der Gildenliste und dem ersten Lesen aus der Verteilung darf keine
@@ -88,23 +65,79 @@ where
     // keinen Anlass, sie nachzuladen.
     let mut events = state.events.subscribe();
 
-    // Bis zum IDENTIFY gilt eine eigene, kuerzere Frist. Ein Socket, der
-    // sich nie identifiziert, kostet trotzdem einen Dateideskriptor, und das
-    // ist der billigste Weg, einen Gateway-Knoten zu fuellen.
-    let mut sitzung = match recv(socket, state.heartbeat_interval).await? {
-        Incoming::Frame(frame) => anmelden(socket, state, &frame).await?,
-        Incoming::Pong => {
-            return Err(Closing::new(
-                close_code::NOT_AUTHENTICATED,
-                "IDENTIFY erwartet",
-            ))
-        }
-        Incoming::Closed => return Ok(Closing::new(1000, "Client hat geschlossen")),
+    // Die Sitzung wird hier gehalten und nicht in `betrieb` verbraucht:
+    // sie soll den Socket ueberleben. Darum borgt `betrieb` sie nur —
+    // auch ein Abbruch mit `?` laesst sie damit zurueck.
+    let (closing, sitzung) = match begruesst {
+        Err(c) => (c, None),
+        Ok(()) => match anmeldung(&mut socket, &state).await {
+            Err(c) => (c, None),
+            Ok(mut s) => {
+                let c = betrieb(&mut socket, &state, &mut s, &mut events)
+                    .await
+                    .unwrap_or_else(|c| c);
+                (c, Some(s))
+            }
+        },
     };
 
-    // Nach READY: Herzschlaege in der einen Richtung, DISPATCH in der
-    // anderen. Drei verpasste Fristen beendet der Client selbst, der Server
-    // wartet darum nur knapp darueber.
+    tracing::debug!(code = closing.code, grund = %closing.reason, "Verbindung geschlossen");
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code: closing.code,
+            reason: closing.reason.clone().into(),
+        })))
+        .await;
+    drop(socket);
+
+    // Erst jetzt. Der Client soll den Grund sofort haben und nicht erst,
+    // wenn das Resume-Fenster abgelaufen ist.
+    if let Some(sitzung) = sitzung {
+        nachklang(&state, sitzung, events, &closing).await;
+    }
+}
+
+/// Wartet auf den ersten Rahmen und macht daraus eine Sitzung.
+///
+/// Bis zum IDENTIFY gilt eine eigene, kuerzere Frist. Ein Socket, der sich
+/// nie identifiziert, kostet trotzdem einen Dateideskriptor, und das ist
+/// der billigste Weg, einen Gateway-Knoten zu fuellen.
+async fn anmeldung<U, S, C>(
+    socket: &mut WebSocket,
+    state: &GatewayState<U, S, C>,
+) -> Result<Sitzung, Closing>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    match recv(socket, state.heartbeat_interval).await? {
+        Incoming::Frame(frame) => anmelden(socket, state, &frame).await,
+        Incoming::Pong => Err(Closing::new(
+            close_code::NOT_AUTHENTICATED,
+            "IDENTIFY erwartet",
+        )),
+        Incoming::Closed => Err(Closing::new(1000, "Client hat geschlossen")),
+    }
+}
+
+/// Der Betrieb nach `READY`: Herzschlaege hin, `DISPATCH` zurueck.
+///
+/// Gibt in beiden Faellen einen Schliessgrund zurueck; `Ok` heisst nur, dass
+/// er nicht aus einem Fehler kommt.
+async fn betrieb<U, S, C>(
+    socket: &mut WebSocket,
+    state: &GatewayState<U, S, C>,
+    sitzung: &mut Sitzung,
+    events: &mut Receiver<Arc<Envelope>>,
+) -> Result<Closing, Closing>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    // Drei verpasste Fristen beendet der Client selbst, der Server wartet
+    // darum nur knapp darueber.
     let abstand = state.heartbeat_interval.mul_f32(3.5);
     let mut frist = Instant::now() + abstand;
 
@@ -128,29 +161,59 @@ where
                     Incoming::Pong => {}
                     Incoming::Frame(frame) => client_frame(socket, &frame).await?,
                 }
+                // Jedes Lebenszeichen frischt die Lebensdauer der Sitzung
+                // auf. Ohne das haengt sie am letzten Ereignis, und eine
+                // untaetige Verbindung waere nach einem Resume-Fenster
+                // nicht mehr fortsetzbar, obwohl sie offen ist.
+                match state.resume.touch(sitzung.session, sitzung.lease).await {
+                    Ok(Appended::Stored | Appended::Gone) => {}
+                    Ok(Appended::Superseded) => return Err(uebernommen(sitzung)),
+                    Err(e) => {
+                        tracing::warn!(
+                            fehler = %e,
+                            session = %sitzung.session,
+                            "Lebensdauer der Sitzung nicht aufgefrischt",
+                        );
+                    }
+                }
             }
             ereignis = events.recv() => match ereignis {
                 Ok(envelope) => {
                     if let Some(frame) = sitzung.annehmen(&envelope) {
-                        // Erst ablegen, dann senden, und ein misslungenes
-                        // Ablegen hindert das Senden nicht: der Client
-                        // bekommt den Rahmen, nur fortsetzen laesst sich
-                        // die Sitzung ab hier nicht mehr lueckenlos. Dass
-                        // das Loch nicht stillschweigend durchgeht,
-                        // sichert `gap_within` beim Nachspielen — nicht
-                        // die Annahme, dass hier nichts schiefgeht.
+                        // Erst ablegen, dann senden. Die Reihenfolge ist
+                        // kein Zufall: hat ein anderer Socket die Sitzung
+                        // uebernommen, faellt das hier auf, *bevor* ein
+                        // Rahmen mit einer Nummer hinausgeht, die dort
+                        // schon anders belegt ist.
+                        //
+                        // Ein misslungenes Ablegen hindert das Senden
+                        // dagegen nicht: der Client bekommt den Rahmen,
+                        // nur fortsetzen laesst sich die Sitzung ab hier
+                        // nicht mehr lueckenlos. Dass das Loch nicht
+                        // stillschweigend durchgeht, sichert `gap_within`
+                        // beim Nachspielen.
                         let roh = protocol::encode(&frame);
-                        if let Err(e) = state
+                        match state
                             .resume
-                            .append(sitzung.session, sitzung.seq, &roh)
+                            .append(sitzung.session, sitzung.lease, sitzung.seq, &roh)
                             .await
                         {
-                            tracing::warn!(
-                                fehler = %e,
-                                session = %sitzung.session,
-                                seq = sitzung.seq,
-                                "Rahmen nicht im Resume-Puffer abgelegt",
-                            );
+                            Ok(Appended::Stored) => {}
+                            Ok(Appended::Gone) => {
+                                tracing::debug!(
+                                    session = %sitzung.session,
+                                    "Sitzung abgelaufen, Verbindung laeuft weiter",
+                                );
+                            }
+                            Ok(Appended::Superseded) => return Err(uebernommen(sitzung)),
+                            Err(e) => {
+                                tracing::warn!(
+                                    fehler = %e,
+                                    session = %sitzung.session,
+                                    seq = sitzung.seq,
+                                    "Rahmen nicht im Resume-Puffer abgelegt",
+                                );
+                            }
                         }
                         send_raw(socket, roh).await?;
                     }
@@ -160,15 +223,19 @@ where
                     // hilft hier nicht, und das ist kein Mangel: er haelt,
                     // was diese Sitzung gesendet hat, und genau diese
                     // Ereignisse hat sie nie gesendet. Verloren gingen sie
-                    // vor dem Ablegen, in der Verteilung. Ein ehrliches
-                    // INVALID_SESSION ist besser als eine Verbindung, die
-                    // stillschweigend Nachrichten unterschlaegt: danach
-                    // identifiziert der Client neu und laedt per REST nach.
+                    // vor dem Ablegen, in der Verteilung.
+                    //
+                    // Darum wird die Sitzung hier weggeworfen und nicht
+                    // bloss fuer ungueltig erklaert. Ein Puffer, der ein
+                    // INVALID_SESSION ueberlebt, laesst ein Fortsetzen
+                    // gelingen, dem Inhalt fehlt — bei lueckenlosen
+                    // Nummern, also unsichtbar fuer `gap_within`.
                     tracing::warn!(
                         user_id = %sitzung.user_id,
                         verpasst,
                         "Verbindung hat Ereignisse verpasst",
                     );
+                    verwerfen(state, sitzung.session, "Ereignisse verpasst").await;
                     send(socket, &protocol::invalid_session(false)).await?;
                     return Err(Closing::new(
                         close_code::SESSION_LAGGED,
@@ -185,6 +252,156 @@ where
             },
         }
     }
+}
+
+/// Der Schliessgrund, wenn ein anderer Socket die Sitzung uebernommen hat.
+fn uebernommen(sitzung: &Sitzung) -> Closing {
+    tracing::info!(
+        user_id = %sitzung.user_id,
+        session = %sitzung.session,
+        "Sitzung von einer anderen Verbindung uebernommen",
+    );
+    Closing::new(
+        close_code::SESSION_SUPERSEDED,
+        "diese Sitzung wird von einer anderen Verbindung gefuehrt",
+    )
+}
+
+/// Wirft eine Sitzung weg und meldet, wenn das misslingt.
+///
+/// Misslingt es, bleibt der Puffer bis zum Ablauf seiner Lebensdauer
+/// stehen. Dass ein Fortsetzen darauf nichts Falsches ergibt, haengt dann
+/// an `gap_within` — bei einem Loch mitten im Puffer greift das, bei
+/// Ereignissen, die nie eine Nummer bekamen, nicht. Darum ist das eine
+/// Warnung und keine Nebensache.
+async fn verwerfen<U, S, C>(state: &GatewayState<U, S, C>, session: Snowflake, grund: &str) {
+    if let Err(e) = state.resume.discard(session).await {
+        tracing::warn!(fehler = %e, %session, grund, "Sitzung nicht verworfen");
+    } else {
+        tracing::debug!(%session, grund, "Sitzung verworfen");
+    }
+}
+
+/// Ob eine Sitzung ihren Socket ueberdauern darf.
+///
+/// Zustimmend aufgezaehlt, nicht ablehnend: eine Sitzung, die nicht
+/// fortgesetzt werden darf, darf es unter keinen Umstaenden. Ein
+/// Schliessgrund, der hier noch nicht steht, bedeutet darum "nicht
+/// fortsetzbar" — der Client bekommt beim Versuch ein ehrliches
+/// INVALID_SESSION, und das ist der harmlose Ausgang.
+///
+/// Nicht dabei und mit Absicht:
+///
+/// - **1001**, der Herunterfahrende Prozess. Nachklingen koennte er nicht
+///   (die Verteilung ist zu), und ein Puffer ohne Schreiber ist genau die
+///   stille Luecke. Nach einem Deploy identifizieren Clients neu. Das zu
+///   verbessern ist Sache von `RECONNECT` und einer Uebergabe zwischen
+///   Knoten.
+/// - Alles, was der Client falsch gemacht hat, und alles, wo schon ein
+///   `INVALID_SESSION` hinausging.
+const fn darf_nachklingen(code: u16) -> bool {
+    matches!(
+        code,
+        // Der Client hat sich ordentlich abgemeldet — und kommt doch oft
+        // wieder: ein Handy, das in den Hintergrund geht, schliesst sauber.
+        1000
+        // Senden gescheitert, also der Transport tot. Der haeufigste Fall.
+        | close_code::UNKNOWN_ERROR
+        // Kein Herzschlag mehr. Der Client ist weg, ohne etwas falsch
+        // gemacht zu haben — genau der Mobilfunkwechsel.
+        | close_code::SESSION_TIMED_OUT
+    )
+}
+
+/// Haelt die Sitzung am Leben, nachdem der Socket weg ist.
+///
+/// Das ist der Teil, der `RESUME` zu dem macht, was die
+/// Protokollbeschreibung verspricht: ohne ihn liesse sich nur nachspielen,
+/// was der Server schon geschrieben und der Client nicht mehr gelesen hat.
+/// Hier laeuft dasselbe Abonnement weiter und legt ab, was in der
+/// Unterbrechung entsteht.
+///
+/// Das Ende dieser Schleife ist das Ende der Sitzung. Lebte der Puffer
+/// laenger als sein Schreiber, wuerde ein Fortsetzen danach gelingen und
+/// alles unterschlagen, was in der Zwischenzeit entstand — mit
+/// lueckenlosen Sequenznummern. Darum wird am Ende verworfen, ausser die
+/// Sitzung lebt bei einem anderen Socket weiter.
+async fn nachklang<U, S, C>(
+    state: &GatewayState<U, S, C>,
+    mut sitzung: Sitzung,
+    mut events: Receiver<Arc<Envelope>>,
+    closing: &Closing,
+) {
+    if !darf_nachklingen(closing.code) {
+        verwerfen(state, sitzung.session, "nicht fortsetzbar").await;
+        return;
+    }
+
+    tracing::debug!(
+        user_id = %sitzung.user_id,
+        session = %sitzung.session,
+        fenster_s = state.resume_window.as_secs(),
+        "Sitzung klingt ohne Socket weiter",
+    );
+
+    let bis = Instant::now() + state.resume_window;
+    let grund = loop {
+        let rest = bis.saturating_duration_since(Instant::now());
+        if rest.is_zero() {
+            break "Resume-Fenster abgelaufen";
+        }
+        let Ok(ereignis) = tokio::time::timeout(rest, events.recv()).await else {
+            break "Resume-Fenster abgelaufen";
+        };
+        match ereignis {
+            Ok(envelope) => {
+                let Some(frame) = sitzung.annehmen(&envelope) else {
+                    continue;
+                };
+                let roh = protocol::encode(&frame);
+                match state
+                    .resume
+                    .append(sitzung.session, sitzung.lease, sitzung.seq, &roh)
+                    .await
+                {
+                    Ok(Appended::Stored) => {}
+                    // Fortgesetzt, und zwar woanders. Nichts wegwerfen:
+                    // die Sitzung gehoert jetzt einem anderen Socket.
+                    Ok(Appended::Superseded) => {
+                        tracing::debug!(
+                            session = %sitzung.session,
+                            "Nachklang endet, Sitzung wurde uebernommen",
+                        );
+                        return;
+                    }
+                    // Schon weg — abgelaufen oder verworfen. Dann gibt es
+                    // auch nichts mehr zu verwerfen.
+                    Ok(Appended::Gone) => return,
+                    Err(e) => {
+                        tracing::warn!(
+                            fehler = %e,
+                            session = %sitzung.session,
+                            seq = sitzung.seq,
+                            "Nachklang konnte nicht ablegen",
+                        );
+                        break "Ablage nicht erreichbar";
+                    }
+                }
+            }
+            // Dasselbe wie im Betrieb: was hier verloren geht, bekommt nie
+            // eine Nummer, und darum findet es keine Pruefung spaeter.
+            Err(RecvError::Lagged(verpasst)) => {
+                tracing::warn!(
+                    session = %sitzung.session,
+                    verpasst,
+                    "Nachklang hat Ereignisse verpasst",
+                );
+                break "Ereignisse im Nachklang verpasst";
+            }
+            Err(RecvError::Closed) => break "Server fährt herunter",
+        }
+    };
+    verwerfen(state, sitzung.session, grund).await;
 }
 
 /// Ein Rahmen vom Client, nach dem `IDENTIFY`.
@@ -228,6 +445,10 @@ struct Sitzung {
     /// Die Kennung dieser Gateway-Sitzung — der Griff, an dem ein Resume
     /// ansetzt, und der Schluessel des Puffers.
     session: Snowflake,
+    /// Das Schreibrecht an dieser Sitzung. Ein `RESUME` nimmt es mit; an
+    /// einer abgelaufenen Marke merkt dieser Socket, dass er nicht mehr
+    /// diese Sitzung ist.
+    lease: Lease,
     user_id: Snowflake,
     /// Die Gilden dieses Nutzers. Der Filter, der entscheidet, welche
     /// Ereignisse diese Verbindung betreffen.
@@ -347,40 +568,53 @@ where
             }
         })?;
 
+    // Pruefen und Uebernehmen in einem Schritt. Zwei Dinge haengen daran:
+    //
     // Wem eine Sitzung gehoert, entscheidet der Puffer und nicht der
     // Client. Ohne diese Pruefung koennte jeder mit einem gueltigen Token
     // eine fremde Sitzungskennung fortsetzen und deren Ereignisse
     // mitlesen — die Kennung steht in READY, sie wandert durch Logs und
-    // ist kein Geheimnis. In der Protokollbeschreibung steht das nicht;
-    // es steht hier.
-    let besitzer = state.resume.owner(session).await.map_err(|e| {
+    // ist kein Geheimnis.
+    //
+    // Und das Schreibrecht wandert mit. Ein Nachklang auf diesem oder
+    // einem anderen Knoten schreibt noch in denselben Puffer; ab hier
+    // nicht mehr, und er erfaehrt es an seinem naechsten Ablegen.
+    let marke = match state.resume.claim(session, user.id).await.map_err(|e| {
         tracing::error!(fehler = %e, "Resume-Puffer nicht lesbar");
         Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
-    })?;
-    if besitzer != Some(user.id) {
-        if besitzer.is_some() {
+    })? {
+        Claim::Granted(marke) => marke,
+        Claim::Foreign => {
             tracing::warn!(
                 user_id = %user.id,
                 session = %session,
                 "RESUME auf eine fremde Sitzung abgelehnt",
             );
+            return ablehnen(socket).await;
         }
-        return ablehnen(socket).await;
-    }
+        Claim::Unknown => return ablehnen(socket).await,
+    };
 
-    let Replay::Frames(rahmen) = state
+    // Ab hier ist der Besitz bewiesen und das Schreibrecht genommen.
+    // Scheitert das Nachspielen jetzt, ist die Sitzung erledigt: der alte
+    // Schreiber ist abgeloest, ein neuer kommt nicht, und ein Puffer ohne
+    // Schreiber laesst einen zweiten Versuch gelingen, dem Inhalt fehlt.
+    // Also wegwerfen, nicht bloss ablehnen.
+    let nachspielbar = state
         .resume
         .replay(session, wieder.seq)
         .await
         .map_err(|e| {
             tracing::error!(fehler = %e, "Resume-Puffer nicht lesbar");
             Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
-        })?
-    else {
+        })?;
+    let Replay::Frames(rahmen) = nachspielbar else {
+        verwerfen(state, session, "Puffer reicht nicht zurueck").await;
         return ablehnen(socket).await;
     };
     if gap_within(&rahmen, wieder.seq) {
         tracing::warn!(session = %session, seq = wieder.seq, "Loch im Resume-Puffer");
+        verwerfen(state, session, "Loch im Puffer").await;
         return ablehnen(socket).await;
     }
 
@@ -408,6 +642,7 @@ where
     );
     Ok(Sitzung {
         session,
+        lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
         seq: weiter,
@@ -467,14 +702,20 @@ where
     // laeuft die Verbindung trotzdem — sie ist dann nur nicht
     // fortsetzbar, und das ist unendlich besser, als sie abzuweisen. Der
     // Client merkt es erst, wenn er es versucht, und bekommt dann ein
-    // ehrliches INVALID_SESSION.
-    if let Err(e) = state.resume.open(gateway_session, user.id).await {
-        tracing::warn!(
-            fehler = %e,
-            session = %gateway_session,
-            "Resume-Puffer nicht eroeffnet, Sitzung ist nicht fortsetzbar",
-        );
-    }
+    // ehrliches INVALID_SESSION. Die Marke 0 vergibt keine Ablage, also
+    // schlaegt ab hier jedes Ablegen als `Gone` oder `Superseded` fehl —
+    // folgenlos fuer den Socket, aber nicht stillschweigend.
+    let marke = match state.resume.open(gateway_session, user.id).await {
+        Ok(marke) => marke,
+        Err(e) => {
+            tracing::warn!(
+                fehler = %e,
+                session = %gateway_session,
+                "Resume-Puffer nicht eroeffnet, Sitzung ist nicht fortsetzbar",
+            );
+            0
+        }
+    };
 
     tracing::info!(
         user_id = %user.id,
@@ -485,6 +726,7 @@ where
     );
     Ok(Sitzung {
         session: gateway_session,
+        lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
         seq: protocol::READY_SEQ,

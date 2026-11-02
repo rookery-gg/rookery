@@ -5,23 +5,31 @@
 //! Nachrichten werden ueber die REST-API gesendet, nicht hier. Das haelt den
 //! Schreibpfad an einer Stelle und den Socket frei von Rechenarbeit.
 //!
-//! `RESUME` setzt eine neue Verbindung an eine alte Sitzung an und spielt
-//! nach, was dem Client fehlt — siehe [`resume`]. Was es dabei *noch nicht*
-//! leistet, steht unten.
+//! Eine Sitzung ist nicht derselbe Gegenstand wie ein Socket. Stirbt der
+//! Socket, laeuft sie ein Resume-Fenster lang weiter: dasselbe Abonnement,
+//! derselbe Zaehler, und abgelegt wird in den Puffer, aus dem ein `RESUME`
+//! nachspielt. Erst wenn das Fenster ablaeuft, ist sie zu Ende. Welcher
+//! Socket eine Sitzung fuehren darf, entscheidet ein Schreibrecht, das ein
+//! `RESUME` mitnimmt — siehe [`resume`].
+//!
+//! Was das kostet: je getrennte Sitzung ein Abonnement und ein Task,
+//! hoechstens ein Resume-Fenster lang. Bei 120 s bezahlt also jeder
+//! Abbruch zwei Minuten Speicher — das ist der Preis dafuer, dass ein
+//! Netzwechsel keine Nachrichten verliert.
 //!
 //! Was noch fehlt und wovon abhaengt:
 //!
-//! - **Die Sitzung endet mit dem Socket.** Der Puffer wird vom
-//!   Verbindungs-Task gefuellt, und zwar beim Senden. Stirbt der Socket,
-//!   stirbt der Task, und was danach entsteht, legt niemand ab. Nachspielen
-//!   laesst sich damit heute nur, was der Server schon geschrieben hat und
-//!   der Client nicht mehr gelesen hat — der haeufigste Fall bei einem
-//!   Netzwechsel, aber nicht der einzige. Damit eine Sitzung die
-//!   Unterbrechung ueberdauert, muss sie den Socket ueberleben: ein Task,
-//!   der das Abonnement das Resume-Fenster lang weiterliest und ablegt. Dass
-//!   dabei nicht zwei Knoten gleichzeitig in denselben Puffer schreiben,
-//!   braucht eine Absprache in Redis und gehoert zur NATS-Stufe.
-//! - **`DISPATCH`** braucht NATS. Bis dahin hat niemand etwas zu senden.
+//! - **`DISPATCH`** braucht NATS. Bis dahin hat niemand etwas zu senden —
+//!   und bis dahin sieht eine nachklingende Sitzung nur, was *dieser*
+//!   Prozess verteilt. Das Schreibrecht traegt den Wechsel zwischen Knoten
+//!   schon: setzt der Client woanders fort, hoert der alte Nachklang beim
+//!   naechsten Ablegen auf. Nur die Ereignisse selbst kommen noch nicht
+//!   herum.
+//! - **Ein Neustart beendet jede Sitzung.** Nachklaenge sind Tasks, und
+//!   beim Herunterfahren verteilt auch niemand mehr; ein Puffer ohne
+//!   Schreiber waere genau die stille Luecke. Nach einem Deploy
+//!   identifizieren Clients darum neu. Eine Uebergabe an einen anderen
+//!   Knoten braucht `RECONNECT` und NATS.
 //! - **zstd** ist noch nicht eingebaut; `compress` wird gelesen und
 //!   abgelehnt, damit ein Client nicht stillschweigend Rohdaten bekommt, wo
 //!   er einen Strom erwartet.
@@ -37,7 +45,7 @@ pub mod resume;
 mod state;
 
 pub use protocol::{close_code, Closing, Params};
-pub use resume::{MemoryResumeBuffer, Replay, ResumeBuffer};
+pub use resume::{Appended, Claim, Lease, MemoryResumeBuffer, Replay, ResumeBuffer};
 pub use state::GatewayState;
 
 use axum::routing::get;
