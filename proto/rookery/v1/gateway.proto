@@ -138,15 +138,28 @@ message Dispatch {
     ChannelUpdate channel_update = 12;
     ChannelDelete channel_delete = 13;
     // 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
-    // 52 und 53; 50, 51, 54 und 55 gehoeren den uebrigen Teilen desselben
-    // Schritts (die beiden DM-Kanal-Ereignisse, Pins, Stummschalten) und
-    // werden hier **nicht** vorsorglich eingetragen -- ein Feld, das heute
-    // niemand sendet, waere eine Zusage ohne Deckung, und eine Nummer, die
-    // schon dasteht, verleitet dazu, sie mit dem naechsten Typ zu belegen,
-    // der gerade passt.
+    // 50 bis 53; 54 und 55 gehoeren dem uebrigen Teil desselben Schritts
+    // (Pins, Stummschalten) und werden hier **nicht** vorsorglich
+    // eingetragen -- ein Feld, das heute niemand sendet, waere eine Zusage
+    // ohne Deckung, und eine Nummer, die schon dasteht, verleitet dazu, sie
+    // mit dem naechsten Typ zu belegen, der gerade passt. 56-59 bleiben
+    // frei.
     //
-    // Beide gehen ueber `user.<id>`, nie ueber ein Gilden-Subject: eine
-    // Freundschaft hat keinen Server.
+    // Alle vier gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
+    // weder eine Freundschaft noch eine Direktnachricht hat einen Server.
+    //
+    // Warum `dm_channel_create` eine eigene Nummer hat und nicht
+    // `channel_create` (Feld 9) mitbenutzt: ein Client, der nicht
+    // verzweigt, wuerde einen DM-Kanal in die Kanalliste eines Servers mit
+    // der ID 0 einsortieren -- `guild_id` ist dort 0, und 0 heisst "kein
+    // Server". Ein eigenes Feld macht die Unterscheidung unuebersehbar und
+    // kostet eine Nummer, die fuer diesen Schritt ohnehin reserviert ist.
+    //
+    // Beide tragen `Channel` und nicht `ChannelUpdate`: bei einem Kanal
+    // ohne Server aendert sich auch die Teilnehmerliste, und die steht nur
+    // in `Channel` (Feld 8, `recipient_ids`).
+    Channel dm_channel_create = 50;
+    Channel dm_channel_update = 51;
     RelationshipUpdate relationship_update = 52;
     RelationshipDelete relationship_delete = 53;
   }

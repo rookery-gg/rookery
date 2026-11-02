@@ -16,6 +16,30 @@ pub const CHANNEL_NAME_MIN: usize = 1;
 pub const CHANNEL_NAME_MAX: usize = 100;
 /// Laengster erlaubter Text eines Kanal-Themas.
 pub const CHANNEL_TOPIC_MAX: usize = 1024;
+/// Wie viele Teilnehmer ein Gruppen-DM hoechstens hat — den Anlegenden
+/// **eingeschlossen**.
+///
+/// Zehn, und das ist keine technische Grenze: die Teilnehmer stehen in
+/// `channel_recipients`, und die Tabelle traegt auch hundert. Die Zahl ist
+/// dieselbe wie bei Discord, und sie steht hier aus zwei Gruenden. Erstens
+/// baut der Client die Beschriftung eines Gruppenkanals ohne Namen aus den
+/// Teilnehmern — bei zehn ist das noch eine Zeile, bei hundert eine Liste.
+/// Zweitens ist ein Gruppen-DM ohne Rollen und ohne Moderation nur so lange
+/// benutzbar, wie jeder jeden kennt; wer mehr braucht, legt einen Server an,
+/// und genau dort gibt es spaeter Rechte.
+///
+/// Die Grenze steht im Modell und nicht als Zahl im Dienst, weil die REST-
+/// Schicht sie in ihrer Fehlermeldung nennen muss und ein zweiter Ort fuer
+/// dieselbe Zahl der Weg ist, auf dem die beiden auseinanderlaufen.
+pub const GROUP_DM_RECIPIENTS_MAX: usize = 10;
+
+/// Wie viele **andere** ein Gruppen-DM mindestens hat.
+///
+/// Zwei, denn mit genau einem anderen ist es kein Gruppen-DM, sondern ein
+/// 1:1-Kanal — und der entsteht auf seinem eigenen Weg, siehe
+/// `Chat::open_dm`.
+pub const GROUP_DM_OTHERS_MIN: usize = 2;
+
 /// Laengster erlaubter Nachrichtentext, in Zeichen.
 pub const CONTENT_MAX: usize = 4000;
 /// Laengste erlaubte Client-Kennung einer Nachricht.
@@ -379,6 +403,40 @@ pub fn normalize_guild_description(raw: &str) -> Result<String, Error> {
 /// [`Error::InvalidArgument`] mit dem Feld `name`.
 pub fn normalize_channel_name(raw: &str) -> Result<String, Error> {
     normalize_name(raw, CHANNEL_NAME_MIN, CHANNEL_NAME_MAX)
+}
+
+/// Prueft und normalisiert den Namen eines Gruppen-DM.
+///
+/// Eigene Pruefung und nicht [`normalize_channel_name`], obwohl es um
+/// dasselbe Feld derselben Struktur geht: diese verlangt mindestens
+/// [`CHANNEL_NAME_MIN`] Zeichen, und bei einem Gruppen-DM ist **leer
+/// erlaubt** und heisst etwas — „dieser Kanal hat keinen Namen, der Client
+/// baut die Beschriftung aus den Teilnehmern". Das ist dieselbe Bedeutung
+/// wie bei einem 1:1-Kanal, der nie einen Namen hat.
+///
+/// Darum im Ton von [`normalize_channel_topic`], das Leerstring ebenfalls
+/// erlaubt, und nicht als Sonderfall im Dienst: ein `if name.is_empty()`
+/// neben dem Aufruf von [`normalize_channel_name`] waere eine Pruefung an
+/// zwei Stellen, und die zweite vergisst irgendwann jemand.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `name`.
+pub fn normalize_group_dm_name(raw: &str) -> Result<String, Error> {
+    let name = raw.trim();
+    if name.chars().count() > CHANNEL_NAME_MAX {
+        return Err(Error::invalid(
+            "name",
+            format!("hoechstens {CHANNEL_NAME_MAX} Zeichen"),
+        ));
+    }
+    if rookery_core::text::has_invisible(name) {
+        return Err(Error::invalid(
+            "name",
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 /// Prueft und normalisiert ein Kanal-Thema.

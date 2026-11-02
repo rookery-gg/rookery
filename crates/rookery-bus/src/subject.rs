@@ -40,6 +40,24 @@ pub fn subject(envelope: &Envelope) -> String {
         // beitritt, hoert die Gilde ja noch nicht.
         (Audience::User(id), _) => user(id),
         (Audience::Guild(id), Event::MessageCreate(m)) => channel(id, m.channel_id),
+        // Ein DM-Kanal-Ereignis kommt **nicht** aus dem Ereignis zu seinem
+        // Subject, anders als eine Beziehung — und das ist kein Versehen,
+        // sondern der Unterschied zwischen den beiden Formen: eine
+        // Beziehungszeile gehoert genau einem Nutzer und nennt ihn, ein
+        // `Channel` gehoert allen seinen Teilnehmern und nennt keinen
+        // besonders. Welcher gemeint ist, steht darum nur im Umschlag, und
+        // genau deshalb geht je **ein** Umschlag an jeden Teilnehmer. Der
+        // richtig gebaute Fall `Audience::User` faengt der Zweig darueber.
+        //
+        // Bleibt der falsch gebaute: ein `Audience::Guild` an einem Kanal,
+        // der keinen Server hat. Das waere ein Programmierfehler, und die
+        // Frage ist nur, welcher Ausgang der schadloseste ist. `meta(id)`
+        // waere der schlimmste — dann saehe jedes Mitglied eines Servers
+        // einen Kanal, mit dem es nichts zu tun hat. Also das persoenliche
+        // Subject dieser ID: Snowflakes sind ueber alle Arten hinweg
+        // eindeutig, eine Gilden-ID gehoert also keinem Nutzer, und dort
+        // hoert niemand zu. Lieber niemand als alle Falschen.
+        (Audience::Guild(id), Event::DmChannelCreate(_) | Event::DmChannelUpdate(_)) => user(id),
         // Alles, was an der Struktur der Gilde dreht, geht auf ihr
         // Meta-Subject: Beschreibung, Kanalliste, Kategorien. Auch das
         // Loeschen eines Kanals -- wer ihn offen hat, erfaehrt es hier und
@@ -244,6 +262,41 @@ mod tests {
             // Beziehung nicht in ein Gilden-Subject tragen.
             let verdreht = subject(&Envelope::to_guild(id(3), e));
             assert_eq!(verdreht, format!("user.{}", id(7)));
+        }
+    }
+
+    #[test]
+    fn ein_dm_kanal_ereignis_geht_an_den_nutzer_und_nie_an_eine_gilde() {
+        // Ein Kanal ohne Server hat kein Gilden-Subject, unter dem er
+        // verteilt werden koennte -- und darf keines bekommen: wer nicht
+        // teilnimmt, soll nicht einmal erfahren, dass zwei Leute
+        // miteinander schreiben. Geprueft, nicht geglaubt.
+        let c = Channel {
+            id: id(50),
+            guild_id: None,
+            kind: ChannelKind::GroupDm,
+            name: "Die Kraehen vom Dach".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![id(7), id(8), id(9)],
+        };
+        for e in [Event::DmChannelCreate(c.clone()), Event::DmChannelUpdate(c)] {
+            // Der richtig gebaute Umschlag: je einer an jeden Teilnehmer,
+            // und jeder geht auf sein persoenliches Subject.
+            for wer in [id(7), id(8), id(9)] {
+                let s = subject(&Envelope::to_user(wer, e.clone()));
+                assert_eq!(s, format!("user.{wer}"));
+                assert_eq!(audience(&s), Some(Audience::User(wer)));
+                assert!(!s.starts_with("guild."), "{s}");
+            }
+            // Und selbst ein falsch gebauter: niemals ein Gilden-Subject.
+            // Anders als bei einer Beziehung kann das Subject hier nicht aus
+            // dem Ereignis kommen -- ein Kanal gehoert mehreren --, also
+            // bleibt nur, dass das Falsche bei niemandem landet statt bei
+            // allen Mitgliedern eines Servers.
+            let verdreht = subject(&Envelope::to_guild(id(3), e));
+            assert!(!verdreht.starts_with("guild."), "{verdreht}");
         }
     }
 

@@ -654,7 +654,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 52, 53")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 50, 51, 52, 53")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -699,15 +699,30 @@ pub mod dispatch {
         #[prost(message, tag="13")]
         ChannelDelete(super::ChannelDelete),
         /// 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
-        /// 52 und 53; 50, 51, 54 und 55 gehoeren den uebrigen Teilen desselben
-        /// Schritts (die beiden DM-Kanal-Ereignisse, Pins, Stummschalten) und
-        /// werden hier **nicht** vorsorglich eingetragen -- ein Feld, das heute
-        /// niemand sendet, waere eine Zusage ohne Deckung, und eine Nummer, die
-        /// schon dasteht, verleitet dazu, sie mit dem naechsten Typ zu belegen,
-        /// der gerade passt.
+        /// 50 bis 53; 54 und 55 gehoeren dem uebrigen Teil desselben Schritts
+        /// (Pins, Stummschalten) und werden hier **nicht** vorsorglich
+        /// eingetragen -- ein Feld, das heute niemand sendet, waere eine Zusage
+        /// ohne Deckung, und eine Nummer, die schon dasteht, verleitet dazu, sie
+        /// mit dem naechsten Typ zu belegen, der gerade passt. 56-59 bleiben
+        /// frei.
         ///
-        /// Beide gehen ueber `user.<id>`, nie ueber ein Gilden-Subject: eine
-        /// Freundschaft hat keinen Server.
+        /// Alle vier gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
+        /// weder eine Freundschaft noch eine Direktnachricht hat einen Server.
+        ///
+        /// Warum `dm_channel_create` eine eigene Nummer hat und nicht
+        /// `channel_create` (Feld 9) mitbenutzt: ein Client, der nicht
+        /// verzweigt, wuerde einen DM-Kanal in die Kanalliste eines Servers mit
+        /// der ID 0 einsortieren -- `guild_id` ist dort 0, und 0 heisst "kein
+        /// Server". Ein eigenes Feld macht die Unterscheidung unuebersehbar und
+        /// kostet eine Nummer, die fuer diesen Schritt ohnehin reserviert ist.
+        ///
+        /// Beide tragen `Channel` und nicht `ChannelUpdate`: bei einem Kanal
+        /// ohne Server aendert sich auch die Teilnehmerliste, und die steht nur
+        /// in `Channel` (Feld 8, `recipient_ids`).
+        #[prost(message, tag="50")]
+        DmChannelCreate(super::Channel),
+        #[prost(message, tag="51")]
+        DmChannelUpdate(super::Channel),
         #[prost(message, tag="52")]
         RelationshipUpdate(super::RelationshipUpdate),
         #[prost(message, tag="53")]

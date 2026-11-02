@@ -442,6 +442,41 @@ pub struct CreateRelationshipBody {
     pub username: String,
 }
 
+/// Anfragekoerper von `POST /api/v1/users/@me/channels`.
+///
+/// **Ein** DTO fuer beide Faelle, mit `Option`-Feldern, und der Handler
+/// verzweigt: `{"recipient_id": "…"}` ist der 1:1-Kanal,
+/// `{"recipient_ids": ["…", "…"], "name": "…"}` die Gruppe. Genau **eines**
+/// von beidem muss gesetzt sein; sonst gibt es [`rookery_core::Error`] mit
+/// dem Feldnamen.
+///
+/// Warum eine Route und nicht zwei: es ist dieselbe Sache mit einer anderen
+/// Zahl von Teilnehmern. Zwei Routen waeren zwei Namen fuer einen Vorgang,
+/// und die Grenze zwischen ihnen laege genau dort, wo dieser Dienst sie
+/// ohnehin verschiebt — mit **einem** anderen in `recipient_ids` entsteht
+/// kein Gruppenkanal, sondern der 1:1-Kanal, weil ein Gruppenkanal mit zwei
+/// Teilnehmern ein zweiter Verlauf neben dem ersten waere. Discord macht es
+/// aus demselben Grund mit einer Route.
+///
+/// Das zweite Feld heisst `recipient_ids` und nicht `recipient_id` mit
+/// einer Liste darin: ein Feld, das einmal eine ID und einmal eine Liste
+/// traegt, muesste jeder Leser erst auf seinen Typ pruefen, und ein Client,
+/// der die Liste vergisst, legte stillschweigend den falschen Kanal an.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateDmChannelBody {
+    /// Der andere Teilnehmer eines 1:1-Kanals, als Dezimalstring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_id: Option<Snowflake>,
+    /// Die anderen Teilnehmer eines Gruppenkanals, je als Dezimalstring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_ids: Option<Vec<Snowflake>>,
+    /// Der Name des Gruppenkanals. Leer ist erlaubt und heisst: der Client
+    /// baut die Beschriftung aus den Teilnehmern. Bei einem 1:1-Kanal hat
+    /// das Feld keine Wirkung — der hat keinen Namen.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// Eine Sitzung, wie sie die Geraeteliste zeigt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionBody {

@@ -154,6 +154,40 @@ impl Welt {
             .await
     }
 
+    /// `PUT` mit Token und ohne Koerper.
+    ///
+    /// Die Beziehungspfade brauchen es: annehmen ist idempotent und darum
+    /// `PUT`.
+    async fn put(&self, pfad: &str, token: &str) -> (StatusCode, Value) {
+        self.anfrage(
+            Request::builder()
+                .method("PUT")
+                .uri(pfad)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// `GET` mit Token.
+    async fn get(&self, pfad: &str, token: &str) -> (StatusCode, Value) {
+        self.anfrage(
+            Request::builder()
+                .uri(pfad)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    }
+
+    /// Die eigene ID zu einem Token.
+    async fn eigene_id(&self, token: &str) -> String {
+        let (_, ich) = self.get("/api/v1/users/@me", token).await;
+        ich["id"].as_str().unwrap().to_owned()
+    }
+
     /// Registriert einen Nutzer und meldet ihn an; gibt das Token zurueck.
     async fn nutzer(&self, name: &str) -> String {
         let (status, body) = self
@@ -392,6 +426,185 @@ async fn zwei_clients_unterhalten_sich() {
         assert_eq!(m.content, "ja, da!");
         assert!(m.nonce.is_empty(), "ohne Kennung bleibt das Feld leer");
     }
+}
+
+/// Ein 1:1-Kanal zwischen zwei Nutzern, ueber die REST-Pfade.
+///
+/// Mit der Freundschaft davor, weil ein Kanal ohne Server sie voraussetzt.
+async fn direktnachricht(w: &Welt, a: &str, b: &str, b_name: &str) -> String {
+    let (status, body) = w
+        .post(
+            "/api/v1/users/@me/relationships",
+            Some(a),
+            json!({"username": b_name}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a_id = w.eigene_id(a).await;
+    let (status, body) = w
+        .put(&format!("/api/v1/users/@me/relationships/{a_id}"), b)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let b_id = w.eigene_id(b).await;
+    let (status, kanal) = w
+        .post(
+            "/api/v1/users/@me/channels",
+            Some(a),
+            json!({"recipient_id": b_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kanal}");
+    kanal["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn eine_direktnachricht_erreicht_beide_ohne_eine_zeile_im_gateway() {
+    // Das Abnahmekriterium der Direktnachrichten, und zwar ueber echte
+    // WebSockets: eine Nachricht in einem Kanal **ohne Server** erreicht
+    // jeden Teilnehmer, den Verfasser eingeschlossen.
+    //
+    // Dass im Gateway dafuer keine Zeile hinzukam, steht nicht nur im
+    // Kommentar, sondern hier: `READY.guild_ids` ist **leer** — diese
+    // Sockets abonnieren keine einzige Gilde. Was sie haben, ist das
+    // persoenliche Subject `user.<id>`, dem das Gateway bei `IDENTIFY`
+    // schon folgte, bevor es Direktnachrichten gab. Kaeme die Nachricht
+    // ueber ein Gilden-Subject, bekaeme sie hier niemand.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let fremd = w.nutzer("fremdling").await;
+    let kanal_id = direktnachricht(&w, &a, &b, "dohle").await;
+
+    let (mut sa, ready_a) = w.verbinden(&a).await;
+    let (mut sb, ready_b) = w.verbinden(&b).await;
+    let (mut sf, ready_f) = w.verbinden(&fremd).await;
+    for (ready, wer) in [(&ready_a, "a"), (&ready_b, "b"), (&ready_f, "fremd")] {
+        assert!(
+            ready.guild_ids.is_empty(),
+            "kein Server im Spiel ({wer}): {:?}",
+            ready.guild_ids,
+        );
+    }
+
+    let (status, geschrieben) = w
+        .post(
+            &format!("/api/v1/channels/{kanal_id}/messages"),
+            Some(&a),
+            json!({"content": "nur fuer dich", "nonce": "a-1"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{geschrieben}");
+
+    for (socket, wer) in [(&mut sa, "a"), (&mut sb, "b")] {
+        let (seq, m) = message(socket).await;
+        assert_eq!(seq, 2, "erstes DISPATCH nach READY ({wer})");
+        assert_eq!(m.content, "nur fuer dich", "{wer}");
+        assert_eq!(m.channel_id.to_string(), kanal_id, "{wer}");
+        // 0 heisst auf dem Draht "kein Server". Und das ist die Falle, auf
+        // die der ganze Schritt achtet: waere daraus unterwegs eine
+        // Server-ID geworden, laege die Nachricht im Subject
+        // `guild.0.channel.<id>`.
+        assert_eq!(m.guild_id, 0, "{wer}");
+    }
+
+    // Und wer nicht teilnimmt, bekommt nichts — ohne Gilde, ohne
+    // Mitgliedschaft und ohne irgendeine Pruefung im Gateway: sein Subject
+    // ist ein anderes.
+    nichts_anliegend(&mut sf).await;
+
+    // Die Antwort zurueck, damit die Unterhaltung in beide Richtungen
+    // belegt ist.
+    let (status, _) = w
+        .post(
+            &format!("/api/v1/channels/{kanal_id}/messages"),
+            Some(&b),
+            json!({"content": "angekommen"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    for (socket, wer) in [(&mut sa, "a"), (&mut sb, "b")] {
+        let (seq, m) = message(socket).await;
+        assert_eq!(seq, 3, "die Sequenz zaehlt je Verbindung weiter ({wer})");
+        assert_eq!(m.content, "angekommen", "{wer}");
+    }
+    nichts_anliegend(&mut sf).await;
+}
+
+#[tokio::test]
+async fn ein_neuer_dm_kanal_erreicht_seine_teilnehmer() {
+    // Das Gegenstueck zu `ein_neuer_kanal_erreicht_die_mitglieder`, nur
+    // ohne Server: `DmChannelCreate` traegt den ganzen Kanal samt
+    // Teilnehmern, damit der Client ihn ohne REST-Runde anzeigen kann. Ein
+    // eigenes Feld (50) und nicht `channel_create` (9) — ein Client, der
+    // nicht verzweigt, wuerde ihn sonst unter einem Server mit der ID 0
+    // einsortieren.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+
+    // Erst befreunden, dann verbinden, dann den Kanal anlegen: so liegt
+    // das Ereignis hinter den Abonnements und nicht davor.
+    let (status, body) = w
+        .post(
+            "/api/v1/users/@me/relationships",
+            Some(&a),
+            json!({"username": "dohle"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a_id = w.eigene_id(&a).await;
+    let b_id = w.eigene_id(&b).await;
+    let (status, body) = w
+        .put(&format!("/api/v1/users/@me/relationships/{a_id}"), &b)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (mut sa, _) = w.verbinden(&a).await;
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    let (status, kanal) = w
+        .post(
+            "/api/v1/users/@me/channels",
+            Some(&a),
+            json!({"recipient_id": b_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kanal}");
+    let kanal_roh: u64 = kanal["id"].as_str().unwrap().parse().unwrap();
+
+    // Beide erfahren davon, auch der Anlegende: seine anderen Geraete
+    // sollen den Kanal auch sehen.
+    for (socket, wer) in [(&mut sa, "a"), (&mut sb, "b")] {
+        let (_, e) = dispatch(socket).await;
+        let v1::dispatch::Event::DmChannelCreate(c) = e else {
+            panic!("kein DM_CHANNEL_CREATE ({wer}): {e:?}");
+        };
+        assert_eq!(c.id, kanal_roh, "{wer}");
+        assert_eq!(c.guild_id, 0, "kein Server ({wer})");
+        assert_eq!(c.kind(), v1::ChannelKind::Dm, "{wer}");
+        let mut teilnehmer = c.recipient_ids.clone();
+        teilnehmer.sort_unstable();
+        let mut erwartet = vec![a_id.parse::<u64>().unwrap(), b_id.parse().unwrap()];
+        erwartet.sort_unstable();
+        assert_eq!(teilnehmer, erwartet, "{wer}");
+    }
+
+    // Ein zweiter Aufruf ist idempotent und schickt darum nichts.
+    let (status, noch_mal) = w
+        .post(
+            "/api/v1/users/@me/channels",
+            Some(&b),
+            json!({"recipient_id": a_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{noch_mal}");
+    assert_eq!(
+        noch_mal["id"].as_str().unwrap().parse::<u64>().unwrap(),
+        kanal_roh
+    );
+    nichts_anliegend(&mut sa).await;
+    nichts_anliegend(&mut sb).await;
 }
 
 #[tokio::test]

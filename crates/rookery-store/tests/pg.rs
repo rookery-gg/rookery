@@ -1627,6 +1627,188 @@ async fn ein_gruppenkanal_mit_zwei_leuten_ist_kein_einzelkanal() {
 }
 
 #[tokio::test]
+async fn find_dm_nimmt_nur_die_menge_aus_genau_zwei() {
+    // Die zweite Haelfte der Zusage von `find_dm`, und die haengt an der
+    // Abfrage und nicht an einer Regel im Dienst: `INTERSECT` allein findet
+    // jeden Kanal, in dem beide **auch** dabei sind. Darum zaehlt die
+    // Abfrage die Teilnehmer dazu. Ohne diese Zahl wuerde ein Gruppenkanal
+    // mit drei Leuten als 1:1-Kanal zweier von ihnen durchgehen, und der
+    // dritte saesse still in einem Gespraech, das er fuer eine Gruppe hielt.
+    let db = db!("find_dm_genau_zwei");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+    let c = db.nutzer_anlegen(&g, "elster").await;
+
+    let channels = db.channels();
+    let dreier = g.next_id();
+    channels
+        .insert(Channel {
+            id: dreier,
+            guild_id: None,
+            kind: ChannelKind::GroupDm,
+            name: "Die Kraehen vom Dach".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b, c],
+        })
+        .await
+        .unwrap();
+
+    // Alle drei Paare sind in diesem Kanal dabei, und keines davon ist ein
+    // 1:1-Kanal.
+    for (x, y) in [(a, b), (b, c), (a, c)] {
+        assert!(channels.find_dm(x, y).await.unwrap().is_none(), "{x}/{y}");
+    }
+
+    // Jetzt der echte 1:1-Kanal von a und b daneben. Gefunden wird er, und
+    // zwar er und nicht die Gruppe.
+    let einzel = g.next_id();
+    channels
+        .insert(Channel {
+            id: einzel,
+            guild_id: None,
+            kind: ChannelKind::Dm,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        channels.find_dm(a, b).await.unwrap().map(|c| c.id),
+        Some(einzel),
+    );
+    assert_eq!(
+        channels.find_dm(b, a).await.unwrap().map(|c| c.id),
+        Some(einzel),
+    );
+
+    // Und ein 1:1-Kanal, aus dem einer gegangen ist, ist keiner mehr: die
+    // Menge ist nicht mehr {a, b}. Das ist der Grund, warum ein 1:1-Kanal
+    // sich nicht verlassen laesst -- sonst waere er danach unauffindbar und
+    // ein neuer waere ein zweiter mit halbem Verlauf.
+    channels.remove_recipient(einzel, b).await.unwrap();
+    assert!(channels.find_dm(a, b).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn dm_for_user_zeigt_jedem_seine_kanaele_in_der_ordnung_des_index() {
+    // `dm_for_user` ist die Abfrage hinter `GET /api/v1/users/@me/channels`.
+    // Zwei Zusagen stehen darin, und beide haengen an SQL: nur Kanaele
+    // **ohne** Server, und aufsteigend nach ID. Die Reihenfolge ist
+    // ausdruecklich die nach ID und nicht die nach der letzten Nachricht --
+    // dafuer braeuchte es einen Lesezustand, den es noch nicht gibt, und
+    // eine Reihenfolge, die nur so aussieht, waere schlechter als die
+    // ehrliche.
+    let db = db!("dm_for_user_ordnung");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+    let c = db.nutzer_anlegen(&g, "elster").await;
+
+    // Ein Server mit einem Kanal, in dem a Mitglied ist: er gehoert nicht
+    // in diese Liste.
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: a,
+            description: String::new(),
+            icon: None,
+            banner: None,
+        })
+        .await
+        .unwrap();
+    db.guilds().add_member(gilde_id, a).await.unwrap();
+
+    let channels = db.channels();
+    channels
+        .insert(Channel {
+            id: g.next_id(),
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    // Drei Kanaele ohne Server, absteigend angelegt waere schoener zum
+    // Pruefen -- die IDs steigen mit dem Generator, also entsteht die
+    // Reihenfolge hier von selbst. Geprueft wird darum zusaetzlich, dass
+    // die Antwort sortiert ist und nicht bloss in Einfuegereihenfolge
+    // herauskommt.
+    let einzel_ab = g.next_id();
+    let gruppe = g.next_id();
+    let einzel_ac = g.next_id();
+    for (id, kind, teilnehmer) in [
+        (einzel_ab, ChannelKind::Dm, vec![a, b]),
+        (gruppe, ChannelKind::GroupDm, vec![a, b, c]),
+        (einzel_ac, ChannelKind::Dm, vec![a, c]),
+    ] {
+        channels
+            .insert(Channel {
+                id,
+                guild_id: None,
+                kind,
+                name: String::new(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                recipients: teilnehmer,
+            })
+            .await
+            .unwrap();
+    }
+
+    let meine = channels.dm_for_user(a).await.unwrap();
+    assert_eq!(
+        meine.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![einzel_ab, gruppe, einzel_ac],
+        "aufsteigend nach ID, und kein Server-Kanal dabei",
+    );
+    assert!(meine.iter().all(|c| c.guild_id.is_none()));
+    // Jeder Kanal traegt seine Teilnehmer: ohne sie koennte der Client die
+    // Beschriftung eines Kanals ohne Namen nicht bauen, und genau das tut
+    // er bei einem 1:1-Kanal immer.
+    assert_eq!(meine[1].recipients, vec![a, b, c]);
+
+    // b sieht zwei, c sieht zwei, und beide sehen nicht denselben.
+    assert_eq!(
+        channels
+            .dm_for_user(b)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        vec![einzel_ab, gruppe],
+    );
+    assert_eq!(
+        channels
+            .dm_for_user(c)
+            .await
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>(),
+        vec![gruppe, einzel_ac],
+    );
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
 async fn eine_beziehung_sind_zwei_zeilen_und_bleibt_es_in_postgres() {
     // Was 0008_freundschaften.sql zusagt, gegen eine echte Datenbank: zwei
     // Zeilen je Beziehung, je mit **ihrer** Sicht, und created_at aus

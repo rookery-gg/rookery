@@ -172,14 +172,14 @@ pub const fn guild_templates() -> &'static [GuildTemplate] {
 /// ist Mitgliedschaft die einzige Pruefung — wer in einer Gilde ist, darf
 /// dort alles.
 ///
-/// **Direktnachrichten** sind halb da: das Modell traegt Kanaele ohne Server
-/// ([`Channel::guild_id`] ist `Option`), der Zugang ueber die Teilnehmer
-/// entscheidet in [`Chat::channel_access`], und die Datenbank kennt
-/// `channel_recipients`. Was fehlt, sind die Wege, auf denen ein solcher
-/// Kanal entsteht und seine Nachrichten verteilt werden — `POST
-/// /api/v1/users/@me/channels`, die Teilnehmerpfade und das Verteilen je
-/// Teilnehmer. Bis dahin kann es keinen Kanal ohne Server geben, und die
-/// Stellen, die ihn behandeln muessten, sagen das an sich selbst.
+/// **Direktnachrichten** sind da: [`Chat::open_dm`] und
+/// [`Chat::create_group_dm`] legen Kanaele ohne Server an, der Zugang ueber
+/// die Teilnehmer entscheidet in [`Chat::channel_access`], und
+/// [`Chat::send_message`] verteilt je ein Ereignis an jeden Teilnehmer statt
+/// eines an eine Gilde. Was es ausdruecklich **nicht** gibt: Sprach- und
+/// Videoanrufe in einer Direktnachricht (es gibt im ganzen Projekt keine
+/// Uebertragung) und ein Gruppenbild (das haengt an den Datei-Uploads). Kein
+/// Feld davon steht irgendwo herum.
 ///
 /// **Freundschaften** sind vollstaendig da — mit einer Ausnahme, und die ist
 /// Absicht: dieser Dienst kennt **keine Nutzer, nur IDs**, und das soll so
@@ -762,10 +762,10 @@ impl Chat {
         // Ueber diese Route entsteht ein Kanal **in einem Server**, und ein
         // Kanal ohne Server ist genau das nicht. Darum abgelehnt wie ein
         // Sprachkanal darueber -- nicht weil die Art fehlte, sondern weil
-        // sie hier nicht hergehoert. Entstehen soll sie unter
+        // sie hier nicht hergehoert. Er entsteht unter
         // `POST /api/v1/users/@me/channels`, wo die Teilnehmer im Koerper
-        // stehen und Freundschaft geprueft werden kann; diesen Weg baut der
-        // naechste Schritt.
+        // stehen und Freundschaft geprueft wird: [`Chat::open_dm`] und
+        // [`Chat::create_group_dm`].
         if matches!(kind, ChannelKind::Dm | ChannelKind::GroupDm) {
             return Err(Error::invalid(
                 "kind",
@@ -829,9 +829,11 @@ impl Chat {
         // Diese Methode ist der Weg ueber die Server-Routen: sie nimmt eine
         // Gilde, prueft Mitgliedschaft darin und verteilt an sie. Eine
         // Direktnachricht gehoert nicht hierher — ihr Gruppenname aendert
-        // sich auf demselben REST-Pfad, aber hinter einer eigenen
-        // Verzweigung an `channel.guild_id`, und die baut der naechste
-        // Schritt.
+        // sich auf demselben REST-Pfad `PATCH /api/v1/channels/{id}`, aber
+        // hinter der Verzweigung an `channel.guild_id`, die der Handler
+        // dort fuehrt, und dann in [`Chat::rename_group_dm`]. Die Pruefung
+        // bleibt trotzdem hier stehen: sie gilt auch fuer einen Aufrufer,
+        // der nicht ueber REST kommt.
         if matches!(bestand.kind, ChannelKind::Dm | ChannelKind::GroupDm) {
             return Err(Error::invalid(
                 "channel_id",
@@ -873,9 +875,10 @@ impl Chat {
 
         // Erst nachlesen, dann loeschen: aus demselben Grund wie in
         // `update_channel` darf ein Kanal ohne Server nicht ueber die
-        // Server-Routen verschwinden. Ein Teilnehmer verlaesst ihn mit
-        // `DELETE /api/v1/channels/{id}/recipients/@me`, und diesen Weg baut
-        // der naechste Schritt.
+        // Server-Routen verschwinden. Einen Gruppen-DM **loescht** niemand;
+        // man verlaesst ihn mit
+        // `DELETE /api/v1/channels/{id}/recipients/@me` ([`Chat::leave_dm`]),
+        // und wenn der letzte geht, raeumt der Dienst ihn selbst weg.
         let bestand = self
             .channels
             .by_id(channel_id)
@@ -968,33 +971,6 @@ impl Chat {
             ));
         }
 
-        // Verteilt wird heute nur fuer Server-Kanaele. Fuer einen Kanal ohne
-        // Server geht je ein `Envelope::to_user` an jeden Teilnehmer, den
-        // Verfasser eingeschlossen — das baut der naechste Schritt, zusammen
-        // mit dem Weg, auf dem so ein Kanal ueberhaupt entsteht. Solange es
-        // diesen Weg nicht gibt, kann der Fall hier nicht eintreten:
-        // `create_channel` lehnt `Dm` und `GroupDm` ab, und eine andere
-        // Stelle, die einen Kanal ohne Server anlegt, gibt es nicht.
-        //
-        // Trotzdem `Error::internal` und nicht ein stilles Nichts: wenn es
-        // doch passiert, hat jemand das Anlegen gebaut und das Verteilen
-        // vergessen, und dann ist eine geschriebene Nachricht, die bei
-        // niemandem ankommt, der schlechtere Ausgang als ein 500. Ein
-        // `tracing::error!` allein waere eine Zeile im Protokoll, die
-        // niemand liest, waehrend der Client eine erfolgreiche Antwort
-        // bekommt — also genau das lautlose Verschwinden, das hier nicht
-        // passieren soll.
-        //
-        // Geprueft **vor** dem Schreiben: nach dem Schreiben abzubrechen
-        // hiesse, eine Nachricht steht im Kanal und der Client hat 500
-        // gesehen. Das ist genau der Zustand, von dem niemand weiss, welcher
-        // er ist.
-        let Some(guild_id) = channel.guild_id else {
-            return Err(Error::internal(
-                "Nachricht in einem Kanal ohne Server: das Verteilen dafuer gibt es noch nicht",
-            ));
-        };
-
         let message = Message {
             id: self.ids.next_id(),
             channel_id,
@@ -1007,12 +983,50 @@ impl Chat {
 
         // Erst schreiben, dann verteilen. Die andere Reihenfolge wuerde
         // Clients eine Nachricht zeigen, die ein Neuladen nicht mehr findet.
-        self.events
-            .publish(Envelope::to_guild(
-                guild_id,
-                Event::MessageCreate(gespeichert.clone()),
-            ))
-            .await;
+        //
+        // Hier stand, bis es Direktnachrichten gab, ein `Error::internal`
+        // fuer den Kanal ohne Server: das Verteilen dafuer fehlte, und eine
+        // geschriebene Nachricht, die bei niemandem ankommt, waere der
+        // schlechtere Ausgang gewesen als ein 500. Jetzt ist der Fall
+        // behandelt, und der Zweig ist weg.
+        match channel.guild_id {
+            // Server-Kanal: ein Umschlag an die Gilde. Welche Sockets ihn
+            // sehen, entscheidet das Abonnement des Knotens und der Filter
+            // der Sitzung.
+            Some(guild_id) => {
+                self.events
+                    .publish(Envelope::to_guild(
+                        guild_id,
+                        Event::MessageCreate(gespeichert.clone()),
+                    ))
+                    .await;
+            }
+            // Kanal ohne Server: je **ein** Umschlag an jeden Teilnehmer,
+            // den Verfasser eingeschlossen — seine anderen Geraete sollen
+            // die Nachricht sehen. Kein Gilden-Subject und keine 0 im
+            // Routing; das Ereignis selbst bleibt `MessageCreate`, denn es
+            // ist dieselbe Sache, nur an einen anderen Empfaengerkreis.
+            //
+            // Das reicht **ohne eine Zeile im Gateway**, und zwar an drei
+            // nachgesehenen Stellen: `subject()` in
+            // `rookery-bus/src/subject.rs` bildet `Audience::User(id)` auf
+            // `user.<id>` ab, das Gateway ruft in
+            // `rookery-gateway/src/connection.rs` bei `IDENTIFY` **und** bei
+            // `RESUME` `interest.follow_user(user.id)` (und `follow_user`
+            // folgt genau `subject::user(id)`), und `Sitzung::annehmen`
+            // laesst `Audience::User(id) => id == self.user_id` durch. Der
+            // Weg steht also schon ganz da; was fehlte, war dieser Zweig.
+            None => {
+                for empfaenger in empfaengerkreis(&channel.recipients, author_id) {
+                    self.events
+                        .publish(Envelope::to_user(
+                            empfaenger,
+                            Event::MessageCreate(gespeichert.clone()),
+                        ))
+                        .await;
+                }
+            }
+        }
         Ok(gespeichert)
     }
 
@@ -1293,6 +1307,483 @@ impl Chat {
         self.relationships.for_user(user_id).await
     }
 
+    // ── Direktnachrichten ───────────────────────────────────────────────
+    //
+    // Ein Kanal ohne Server. Was ihn von einem Server-Kanal unterscheidet,
+    // steht an drei Stellen und nur dort: `guild_id` ist `None`, die
+    // Teilnehmer stehen in `channel_recipients` statt in der
+    // Mitgliederliste eines Servers, und verteilt wird je Teilnehmer statt
+    // an ein Gilden-Subject.
+    //
+    // **Voraussetzung ist Freundschaft**, und das gilt fuer jeden Weg hier.
+    // Die verworfene Alternative — „befreundet **oder** in einem
+    // gemeinsamen Server" — gehoert hierher, weil sie die naheliegende
+    // ist: sie braucht die Schnittmenge zweier Mitgliederlisten, und diese
+    // Abfrage gibt es nicht. Sie kommt mit ihr, nicht vorher; bis dahin ist
+    // Freundschaft die Regel, und fuer diesen Schritt ist sie die passende
+    // — er heisst „Freunde & Direktnachrichten".
+    //
+    // Was es hier ausdruecklich **nicht** gibt, und woran es haengt: eine
+    // Besitzerrolle fuer Gruppen (das waere eine Rechtepruefung, und die
+    // gehoert dem Schritt mit den Rollen — bis dahin darf jeder
+    // Teilnehmer, was ein Teilnehmer darf), Sprach- und Videoanrufe (es
+    // gibt im ganzen Projekt keine Uebertragung) und ein Gruppenbild (das
+    // haengt an den Datei-Uploads).
+
+    /// Oeffnet den 1:1-Kanal zwischen zwei Nutzern.
+    ///
+    /// **Idempotent**: gibt es den Kanal zwischen genau diesen zwei schon,
+    /// kommt er zurueck — ohne dass ein zweiter entsteht und ohne ein
+    /// Ereignis. Das ist nicht Bequemlichkeit, sondern notwendig: zwei
+    /// 1:1-Kanaele zwischen denselben zwei Leuten waeren ein Verlauf, der
+    /// sich auf zwei Kanaele verteilt, und keine Seite waere die richtige.
+    /// Darum sucht [`store::ChannelStore::find_dm`] nach der genauen
+    /// Teilnehmermenge **und** der Art.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei einem Kanal mit sich selbst;
+    /// [`Error::NotFound`], wenn die beiden nicht befreundet sind oder
+    /// einer den anderen blockiert hat — in beiden Faellen dieselbe
+    /// Antwort wie bei einem unbekannten Nutzer; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn open_dm(&self, from: Snowflake, to: Snowflake) -> Result<Channel, Error> {
+        // **Vor** `find_dm`, und nicht danach: `find_dm(a, a)` fiele auf
+        // eine Teilnehmermenge mit einem Element herein, das `BTreeSet`
+        // fasst `{a, a}` zu `{a}` zusammen. Darauf zu bauen, dass dann
+        // nichts gefunden wird, hiesse, die Regel in eine Eigenschaft
+        // einer Mengenimplementierung zu legen.
+        nicht_man_selbst(from, to)?;
+        self.nur_unter_freunden(from, to).await?;
+
+        if let Some(bestand) = self.channels.find_dm(from, to).await? {
+            // Kein Ereignis: der Kanal ist fuer beide nicht neu, und ein
+            // zweites `DmChannelCreate` wuerde ihn in jeder Liste ein
+            // zweites Mal anlegen oder — bei einem Client, der nach ID
+            // zusammenfuehrt — gar nichts tun. Beides ist kein Gewinn.
+            return Ok(bestand);
+        }
+
+        // Ein 1:1-Kanal hat **keinen** Namen. Die Beschriftung baut der
+        // Client aus dem anderen Teilnehmer, und das ist die einzige, die
+        // richtig sein kann: ein gespeicherter Name waere fuer beide
+        // derselbe, und beide sehen den jeweils anderen.
+        let channel = self
+            .dm_kanal_anlegen(ChannelKind::Dm, String::new(), &[from, to])
+            .await?;
+        tracing::info!(channel_id = %channel.id, %from, %to, "Direktnachricht geoeffnet");
+        Ok(channel)
+    }
+
+    /// Legt einen Gruppen-DM an.
+    ///
+    /// Zwei bis neun andere, also hoechstens
+    /// [`model::GROUP_DM_RECIPIENTS_MAX`] Teilnehmer mit dem Anlegenden.
+    /// Jeder von ihnen muss ein Freund des Anlegenden sein.
+    ///
+    /// Mit genau **einem** anderen ist es kein Gruppen-DM, sondern ein
+    /// 1:1 — dieser Aufruf lenkt dann auf [`Chat::open_dm`] um, statt
+    /// abzulehnen. Abzulehnen waere vertretbar, aber der Schaden liegt auf
+    /// der anderen Seite: ein `GroupDm` mit zwei Teilnehmern findet
+    /// [`store::ChannelStore::find_dm`] nicht, also wuerde ein spaeteres
+    /// [`Chat::open_dm`] einen **zweiten** Kanal zwischen denselben zwei
+    /// anlegen und der Verlauf laege auf zwei Kanaelen. Umlenken ist der
+    /// einzige Ausgang ohne diesen zweiten Kanal. Ein mitgeschickter Name
+    /// faellt dabei weg, weil ein 1:1-Kanal keinen hat.
+    ///
+    /// Der **Name** darf leer sein und heisst dann dasselbe wie bei einem
+    /// 1:1-Kanal: der Client baut die Beschriftung aus den Teilnehmern.
+    /// Geprueft wird er darum mit [`model::normalize_group_dm_name`] und
+    /// nicht mit [`model::normalize_channel_name`], das mindestens ein
+    /// Zeichen verlangt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] bei zu wenigen oder zu vielen anderen
+    /// und bei unbrauchbarem Namen; [`Error::NotFound`], wenn einer der
+    /// anderen kein Freund ist oder blockiert hat — dieselbe Antwort wie
+    /// bei einem unbekannten Nutzer; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn create_group_dm(
+        &self,
+        owner: Snowflake,
+        others: &[Snowflake],
+        name: &str,
+    ) -> Result<Channel, Error> {
+        // Der Anlegende ist immer Teilnehmer; steht er in `others`, ist das
+        // eine Doppelung und kein Fehler. Doppelte IDs genauso: die Tabelle
+        // `channel_recipients` hat (channel_id, user_id) als
+        // Primaerschluessel, zwei gleiche Zeilen gibt es dort nicht. Also
+        // erst zusammenfassen, dann zaehlen -- sonst waere „zwei andere"
+        // mit `["b", "b"]` erfuellt und der Kanal hieraus ein 1:1 mit zwei
+        // Teilnehmern, den `find_dm` nie findet.
+        let mut andere: Vec<Snowflake> = Vec::new();
+        for id in others {
+            if *id != owner && !andere.contains(id) {
+                andere.push(*id);
+            }
+        }
+
+        // Ein anderer: das ist ein 1:1. Begruendung an der Methode.
+        if andere.len() == 1 {
+            return self.open_dm(owner, andere[0]).await;
+        }
+        if andere.len() < model::GROUP_DM_OTHERS_MIN {
+            return Err(Error::invalid(
+                "recipient_ids",
+                format!(
+                    "mindestens {} andere Teilnehmer",
+                    model::GROUP_DM_OTHERS_MIN
+                ),
+            ));
+        }
+        if andere.len() + 1 > model::GROUP_DM_RECIPIENTS_MAX {
+            return Err(Error::invalid(
+                "recipient_ids",
+                format!(
+                    "hoechstens {} Teilnehmer, den Anlegenden eingeschlossen",
+                    model::GROUP_DM_RECIPIENTS_MAX
+                ),
+            ));
+        }
+
+        let name = model::normalize_group_dm_name(name)?;
+        // Jeder einzeln geprueft, und **vor** dem Anlegen: ein Kanal, der
+        // entsteht und dann an einem Teilnehmer scheitert, waere ein
+        // halber Kanal, den niemand aufraeumt.
+        for anderer in &andere {
+            self.nur_unter_freunden(owner, *anderer).await?;
+        }
+
+        let mut teilnehmer = andere;
+        teilnehmer.push(owner);
+        let channel = self
+            .dm_kanal_anlegen(ChannelKind::GroupDm, name, &teilnehmer)
+            .await?;
+        tracing::info!(
+            channel_id = %channel.id,
+            %owner,
+            teilnehmer = channel.recipients.len(),
+            "Gruppen-Direktnachricht angelegt"
+        );
+        Ok(channel)
+    }
+
+    /// Nimmt einen Teilnehmer in einen Gruppen-DM auf.
+    ///
+    /// Darf **jeder** Teilnehmer, und nur fuer einen **eigenen** Freund.
+    /// Eine Besitzerrolle fuer Gruppen gibt es nicht: das waere eine
+    /// Rechtepruefung, und die gehoert dem Schritt mit den Rollen. Dass der
+    /// Neue ein Freund des Aufnehmenden sein muss und nicht aller
+    /// Teilnehmer, ist dieselbe Regel wie beim Anlegen — wer in einer
+    /// Gruppe ist, hat zugestimmt, mit den Freunden der anderen darin zu
+    /// sein.
+    ///
+    /// Zu einem **1:1-Kanal** laesst sich niemand hinzufuegen. Was Discord
+    /// tut — aus dem 1:1 einen neuen Gruppenkanal machen — ist hier
+    /// ausdruecklich **nicht** gebaut: das waere ein zweiter Kanal mit
+    /// einem Verlauf, der im ersten liegt, und keiner von beiden waere der
+    /// vollstaendige.
+    ///
+    /// Idempotent: wer schon Teilnehmer ist, bleibt es, der Kanal kommt
+    /// unveraendert zurueck, und es gibt kein Ereignis.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt, der Aufrufer
+    /// nicht teilnimmt oder der Neue kein Freund ist;
+    /// [`Error::InvalidArgument`] bei einem Server-Kanal, einem
+    /// 1:1-Kanal und bei einer voll besetzten Gruppe;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn add_dm_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        new_id: Snowflake,
+    ) -> Result<Channel, Error> {
+        let channel = self.gruppe_als_teilnehmer(channel_id, user_id).await?;
+
+        // Vor der Freundschaftspruefung, und das faengt zwei Faelle in
+        // einem: den schon aufgenommenen Teilnehmer und den Aufrufer
+        // selbst. Danach gefragt waere „bist du mit dir befreundet?" mit
+        // der Antwort 404 — ein Fehler fuer etwas, das schon so ist, wie
+        // der Aufrufer es wollte.
+        if channel.recipients.contains(&new_id) {
+            return Ok(channel);
+        }
+        if channel.recipients.len() + 1 > model::GROUP_DM_RECIPIENTS_MAX {
+            return Err(Error::invalid(
+                "user_id",
+                format!("hoechstens {} Teilnehmer", model::GROUP_DM_RECIPIENTS_MAX),
+            ));
+        }
+        self.nur_unter_freunden(user_id, new_id).await?;
+
+        self.channels.add_recipient(channel_id, new_id).await?;
+        // Frisch gelesen und nicht selbst zusammengesetzt: die
+        // Teilnehmerliste kommt aufsteigend nach ID zurueck, und das
+        // Ereignis soll dieselbe Liste tragen, die ein `GET` zeigt.
+        let aktualisiert = self
+            .channels
+            .by_id(channel_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        tracing::info!(%channel_id, %user_id, %new_id, "Teilnehmer aufgenommen");
+
+        // Dem Neuen ein `Create`, den anderen ein `Update`: fuer ihn ist
+        // der Kanal neu, fuer sie hat er sich geaendert.
+        self.events
+            .publish(Envelope::to_user(
+                new_id,
+                Event::DmChannelCreate(aktualisiert.clone()),
+            ))
+            .await;
+        self.an_jeden(
+            &channel.recipients,
+            Event::DmChannelUpdate(aktualisiert.clone()),
+        )
+        .await;
+        Ok(aktualisiert)
+    }
+
+    /// Verlaesst einen Gruppen-DM.
+    ///
+    /// Geht der **letzte** Teilnehmer, wird der Kanal geloescht. Ihn stehen
+    /// zu lassen waere eine Zeile ohne Weg zu ihr: an einen Kanal ohne
+    /// Teilnehmer kommt niemand mehr heran — `channel_access` prueft die
+    /// Teilnahme, und aufnehmen darf nur ein Teilnehmer. Er waere damit
+    /// unsichtbar, unloeschbar und wuerde seine Nachrichten fuer immer
+    /// halten. Die Nachrichten gehen mit, in PostgreSQL ueber
+    /// `ON DELETE CASCADE`.
+    ///
+    /// Ein **1:1-Kanal** laesst sich nicht verlassen. Zwei Gruende, und der
+    /// zweite ist der wichtigere: er haette danach einen Teilnehmer, und
+    /// [`store::ChannelStore::find_dm`] findet ihn nicht mehr — ein neuer
+    /// Kanal mit demselben Gegenueber waere ein zweiter, und der Verlauf
+    /// laege auf beiden. Und was ein Nutzer hier eigentlich will, ist nicht
+    /// „verlassen", sondern „aus meiner Liste nehmen"; das ist eine
+    /// persoenliche Einstellung wie das Stummschalten und gehoert zu
+    /// Teilauftrag (e), nicht hierher.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt oder der Aufrufer
+    /// nicht teilnimmt; [`Error::InvalidArgument`] bei einem Server-Kanal
+    /// und einem 1:1-Kanal; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn leave_dm(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        let channel = self.gruppe_als_teilnehmer(channel_id, user_id).await?;
+
+        self.channels.remove_recipient(channel_id, user_id).await?;
+        let bleiben: Vec<Snowflake> = channel
+            .recipients
+            .iter()
+            .copied()
+            .filter(|id| *id != user_id)
+            .collect();
+
+        if bleiben.is_empty() {
+            self.channels.delete(channel_id).await?;
+            tracing::info!(%channel_id, %user_id, "letzter Teilnehmer gegangen, Kanal geloescht");
+            // Kein Ereignis: es ist niemand mehr da, dem man es sagen
+            // koennte.
+            return Ok(());
+        }
+
+        tracing::info!(%channel_id, %user_id, "Gruppen-Direktnachricht verlassen");
+        // Nur die Bleibenden, und der Verlassende bekommt **nichts** — die
+        // Begruendung und die Luecke, die das offen laesst, stehen an
+        // [`Event::DmChannelUpdate`].
+        let ohne_ihn = Channel {
+            recipients: bleiben.clone(),
+            ..channel
+        };
+        self.an_jeden(&bleiben, Event::DmChannelUpdate(ohne_ihn))
+            .await;
+        Ok(())
+    }
+
+    /// Aendert den Namen eines Gruppen-DM.
+    ///
+    /// Darf jeder Teilnehmer, aus demselben Grund wie beim Aufnehmen: es
+    /// gibt keine Besitzerrolle, und die waere eine Rechtepruefung.
+    ///
+    /// Ein leerer Name ist erlaubt und nimmt den Namen **weg** — danach
+    /// baut der Client die Beschriftung wieder aus den Teilnehmern. Das ist
+    /// kein Sonderfall, sondern dieselbe Bedeutung wie bei einem Kanal, der
+    /// nie einen Namen hatte.
+    ///
+    /// Ein **1:1-Kanal** laesst sich nicht umbenennen: er hat keinen Namen,
+    /// und einen zu setzen hiesse, dass einer der beiden die Beschriftung
+    /// des anderen bestimmt — der Name steht am Kanal und damit bei beiden.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt oder der Aufrufer
+    /// nicht teilnimmt; [`Error::InvalidArgument`] bei einem Server-Kanal,
+    /// einem 1:1-Kanal und bei unbrauchbarem Namen; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn rename_group_dm(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        name: &str,
+    ) -> Result<Channel, Error> {
+        let channel = self.gruppe_als_teilnehmer(channel_id, user_id).await?;
+        let name = model::normalize_group_dm_name(name)?;
+
+        // Thema, Position und Kategorie bleiben, wie sie sind: ein Kanal
+        // ohne Server hat kein Thema, steht in keiner Kategorie und in
+        // keiner sortierten Liste. Sie mitzuschreiben ist nicht schoen,
+        // aber `update` nimmt sie — und sie aus dem Bestand zu nehmen ist
+        // ehrlicher, als hier Standardwerte zu setzen, die ein spaeteres
+        // Feld still zuruecksetzen wuerden.
+        let aktualisiert = self
+            .channels
+            .update(
+                channel_id,
+                &name,
+                &channel.topic,
+                channel.position,
+                channel.parent_id,
+            )
+            .await?;
+
+        tracing::info!(%channel_id, %user_id, "Gruppenname geaendert");
+        self.an_jeden(
+            &aktualisiert.recipients,
+            Event::DmChannelUpdate(aktualisiert.clone()),
+        )
+        .await;
+        Ok(aktualisiert)
+    }
+
+    /// Die Kanaele ohne Server, an denen ein Nutzer teilnimmt.
+    ///
+    /// Aeltester zuerst. Nach der letzten Nachricht zu sortieren braucht
+    /// einen Lesezustand, den es noch nicht gibt — und eine Reihenfolge, die
+    /// nur so aussieht, waere schlechter als die ehrliche nach ID.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn dm_channels_of(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        self.channels.dm_for_user(user_id).await
+    }
+
+    /// Bricht ab, wenn die beiden nicht befreundet sind.
+    ///
+    /// **404, genau wie ein unbekannter Nutzer**, und aus demselben Grund
+    /// wie bei [`Chat::nicht_blockiert`]: ein eigener Fehler „ihr seid
+    /// nicht befreundet" ist bei einem Blockierten die Auskunft „dieser
+    /// Nutzer existiert", und wer blockiert wurde, soll es nicht an einer
+    /// anderen Antwort merken. Beide Faelle muessen darum ununterscheidbar
+    /// sein, und das heisst: dieselbe Antwort mit demselben Text.
+    ///
+    /// Der Block wird mit [`Chat::nicht_blockiert`] geprueft und nicht hier
+    /// noch einmal — eine zweite Pruefung fuer dieselbe Regel ist die, die
+    /// irgendwann von der ersten abweicht.
+    async fn nur_unter_freunden(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        self.nicht_blockiert(a, b).await?;
+        let befreundet = self
+            .relationships
+            .between(a, b)
+            .await?
+            .is_some_and(|r| r.state == RelationshipState::Friend);
+        if !befreundet {
+            return Err(Error::not_found("Nutzer"));
+        }
+        Ok(())
+    }
+
+    /// Legt einen Kanal ohne Server an und sagt es allen Teilnehmern.
+    ///
+    /// Eine Stelle fuer 1:1 und Gruppe, damit die Teilnehmer und das
+    /// Ereignis nicht zweimal gebaut werden — und damit niemand das zweite
+    /// vergisst: ein Kanal, von dem ein Teilnehmer nichts erfaehrt, ist fuer
+    /// ihn nicht da.
+    async fn dm_kanal_anlegen(
+        &self,
+        kind: ChannelKind,
+        name: String,
+        teilnehmer: &[Snowflake],
+    ) -> Result<Channel, Error> {
+        let mut recipients = teilnehmer.to_vec();
+        // Aufsteigend nach ID, weil beide Speicher die Liste so
+        // zurueckgeben: das Ereignis und ein spaeteres `GET` sollen
+        // dieselbe Reihenfolge zeigen.
+        recipients.sort_unstable();
+
+        let channel = Channel {
+            id: self.ids.next_id(),
+            guild_id: None,
+            kind,
+            name,
+            // Ein Kanal ohne Server hat kein Thema, steht in keiner
+            // Kategorie und in keiner sortierten Liste. Die Felder sind
+            // die des einen Kanaltyps, und leer heisst hier: gibt es
+            // nicht.
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients,
+        };
+        // `insert` schreibt die Teilnehmer **mit**, in einer Transaktion.
+        // Darum stehen sie am Kanal und nicht in einer Schleife danach: ein
+        // Kanal ohne Server, dessen Teilnehmerzeilen erst im zweiten Aufruf
+        // kommen, ist zwischen beiden fuer niemanden zugaenglich.
+        self.channels.insert(channel.clone()).await?;
+        self.an_jeden(&channel.recipients, Event::DmChannelCreate(channel.clone()))
+            .await;
+        Ok(channel)
+    }
+
+    /// Prueft, dass der Kanal ein Gruppen-DM ist und der Aufrufer dabei.
+    ///
+    /// Die gemeinsame Vorhut von Aufnehmen, Verlassen und Umbenennen. Alle
+    /// drei brauchen dieselben drei Pruefungen in derselben Reihenfolge, und
+    /// die Reihenfolge ist der Punkt: **erst** der Zugang (404 fuer jeden,
+    /// der nicht teilnimmt — auch fuer den, der nur raet, ob es den Kanal
+    /// gibt), **dann** die Art. Umgekehrt verriete die Fehlermeldung „das
+    /// ist ein 1:1-Kanal" einem Fremden, was fuer ein Kanal dort liegt.
+    async fn gruppe_als_teilnehmer(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Channel, Error> {
+        let channel = self.channel_access(channel_id, user_id).await?;
+        // Ausgeschrieben und ohne Wildcard-Zweig, damit eine neue Kanalart
+        // hier eine Entscheidung erzwingt.
+        match channel.kind {
+            ChannelKind::GroupDm => Ok(channel),
+            // Die Begruendungen stehen an den drei Methoden, die hierher
+            // kommen; der Text sagt dem Client, was er stattdessen tun kann.
+            ChannelKind::Dm => Err(Error::invalid(
+                "channel_id",
+                "ein 1:1-Kanal hat keine Teilnehmerliste und keinen Namen; \
+                 fuer eine Gruppe wird ein neuer Gruppenkanal angelegt",
+            )),
+            ChannelKind::Text | ChannelKind::Voice | ChannelKind::Category => Err(Error::invalid(
+                "channel_id",
+                "ein Kanal in einem Server hat keine eigenen Teilnehmer; \
+                 er hat die Mitglieder seines Servers",
+            )),
+        }
+    }
+
+    /// Schickt jedem Teilnehmer **ein eigenes** `Envelope::to_user`.
+    ///
+    /// Und nicht einen Umschlag mit mehreren Empfaengern: ein Umschlag
+    /// traegt genau ein Subject, und `Audience::User` ist das persoenliche
+    /// eines Nutzers. Dass daraus `user.<id>` wird und dass das Gateway
+    /// genau dem folgt, steht beim Verteilen in [`Chat::send_message`].
+    async fn an_jeden(&self, teilnehmer: &[Snowflake], event: Event) {
+        for wer in teilnehmer {
+            self.events
+                .publish(Envelope::to_user(*wer, event.clone()))
+                .await;
+        }
+    }
+
     /// Bricht ab, wenn einer der beiden den anderen blockiert hat.
     ///
     /// **404, genau wie ein unbekannter Name** — und mit demselben Text, den
@@ -1410,7 +1901,35 @@ impl Chat {
     }
 }
 
-/// Eine Beziehung mit sich selbst gibt es nicht.
+/// Die Teilnehmer, an die eine Nachricht geht — der Verfasser gewiss dabei.
+///
+/// Das loest den einen Fall auf, der beim Verteilen ohne Server bleibt: ein
+/// Kanal ohne Server **und** ohne Teilnehmer waere eine Nachricht an
+/// niemanden. Dafuer stand hier bis zu diesem Schritt ein
+/// `Error::internal`; jetzt ist es anders geloest, und zwar aus zwei
+/// Gruenden.
+///
+/// Erstens kann die Liste nicht leer sein: `channel_access` hat vor dem
+/// Schreiben festgestellt, dass der Verfasser Teilnehmer **ist**, und beide
+/// lesen dieselben Zeilen (`channel_recipients`). Ein Fehlerzweig dafuer
+/// waere einer, der nie laeuft und darum nie geprueft wird.
+///
+/// Zweitens ist ein Fehler **nach** dem Schreiben der schlechteste Ausgang:
+/// die Nachricht stuende im Kanal und der Client haette 500 gesehen. Also
+/// nicht abbrechen, sondern die Zusage strukturell halten — wenn die Liste
+/// gegen alle Erwartung den Verfasser nicht enthaelt, kommt er dazu. Dann
+/// sieht die Nachricht wenigstens er, statt niemand, und ein Kanal mit einem
+/// Teilnehmer ist genau das: einer, in dem einer mit sich schreibt.
+fn empfaengerkreis(recipients: &[Snowflake], author_id: Snowflake) -> Vec<Snowflake> {
+    let mut alle = recipients.to_vec();
+    if !alle.contains(&author_id) {
+        alle.push(author_id);
+    }
+    alle
+}
+
+/// Eine Beziehung mit sich selbst gibt es nicht — und ein 1:1-Kanal auch
+/// nicht.
 ///
 /// [`Error::InvalidArgument`] und nicht 404: dass es den Nutzer gibt, weiss
 /// der Aufrufer, er ist es selbst. Hier etwas zu verschweigen waere

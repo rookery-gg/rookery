@@ -639,10 +639,9 @@ async fn ein_teilnehmer_kommt_an_den_kanal_und_an_seine_nachrichten() {
     let kanal = nutzer(50);
     channels.insert(dm(kanal, &[a, b])).await.unwrap();
 
-    // Die Nachricht kommt direkt in den Speicher: `send_message` kann sie
-    // heute nicht schreiben, weil es das Verteilen dafuer noch nicht gibt
-    // (siehe den Test darunter). Gelesen wird sie trotzdem schon, und genau
-    // das prueft dieser Test.
+    // Die Nachricht kommt direkt in den Speicher: dieser Test prueft den
+    // **Zugang** zu Kanal und Verlauf, und der soll nicht daran haengen,
+    // dass der Schreibpfad funktioniert. Den prueft `direktnachrichten.rs`.
     let m = messages
         .insert(Message {
             id: nutzer(60),
@@ -669,31 +668,12 @@ async fn ein_teilnehmer_kommt_an_den_kanal_und_an_seine_nachrichten() {
     }
 }
 
-#[tokio::test]
-async fn in_einen_kanal_ohne_server_schreibt_heute_noch_niemand() {
-    // Die sichtbare Luecke: das Verteilen je Teilnehmer gibt es noch nicht,
-    // und darum laesst `send_message` die Nachricht nicht durch, statt sie
-    // zu schreiben und bei niemandem abzuliefern. 500 und nicht 400 — der
-    // Aufrufer hat nichts falsch gemacht, uns fehlt ein Stueck.
-    let (chat, events, channels, messages, _) = chat_mit_speichern();
-    let a = nutzer(1);
-    let b = nutzer(2);
-    let kanal = nutzer(50);
-    channels.insert(dm(kanal, &[a, b])).await.unwrap();
-
-    let err = chat.send_message(kanal, a, "hallo", "").await.unwrap_err();
-    assert_eq!(err.status().as_u16(), 500, "{err}");
-
-    // Geprueft wird vor dem Schreiben: nach einem 500 steht keine Nachricht
-    // im Kanal, die ein Neuladen zeigen wuerde.
-    assert!(messages
-        .page(kanal, Page::newest(10))
-        .await
-        .unwrap()
-        .is_empty());
-    // Und verteilt wurde erst recht nichts.
-    assert!(events.is_empty());
-}
+// Dass in einen Kanal ohne Server geschrieben **wird** und die Nachricht an
+// jeden Teilnehmer geht, prueft `direktnachrichten.rs`. Hier stand dafuer
+// ein Test, der die Luecke festhielt: `send_message` gab einen 500, weil es
+// das Verteilen je Teilnehmer nicht gab. Die Luecke ist geschlossen, und ein
+// Test auf den Fehler von damals waere jetzt ein Test auf das Gegenteil der
+// Zusage.
 
 #[tokio::test]
 async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {

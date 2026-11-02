@@ -60,6 +60,41 @@ pub enum Event {
     ChannelDelete(Channel),
     /// Eine Nachricht ist geschrieben worden.
     MessageCreate(Message),
+    /// Ein Kanal ohne Server ist fuer den Empfaenger neu: gerade angelegt,
+    /// oder jemand hat ihn hinzugefuegt.
+    ///
+    /// Geht an **jeden** Teilnehmer, je als eigenes [`Envelope::to_user`] —
+    /// ein Kanal, von dem ein Teilnehmer nichts erfaehrt, ist fuer ihn nicht
+    /// da, und er erfuehre erst beim naechsten `GET
+    /// /api/v1/users/@me/channels` davon.
+    ///
+    /// Eigenes Ereignis und nicht [`Event::ChannelCreate`], aus demselben
+    /// Grund, aus dem es auf dem Draht eine eigene Feldnummer hat: ein
+    /// Client, der nicht verzweigt, wuerde einen Kanal ohne Server in die
+    /// Kanalliste eines Servers mit der ID 0 einsortieren. Zwei Namen machen
+    /// die Unterscheidung unuebersehbar.
+    ///
+    /// Der **neu hinzugefuegte** Teilnehmer bekommt dieses Ereignis und
+    /// nicht [`Event::DmChannelUpdate`]: fuer ihn ist der Kanal neu, und ein
+    /// Update auf etwas, das er nicht hat, haette er nirgends einzutragen.
+    DmChannelCreate(Channel),
+    /// Ein Kanal ohne Server hat sich geaendert: sein Gruppenname, oder
+    /// seine Teilnehmerliste.
+    ///
+    /// Geht an alle Teilnehmer, die ihn schon haben. Traegt den **ganzen**
+    /// Kanal samt Teilnehmern, weil beides sich aendern kann und eine
+    /// Teilliste den Empfaenger raten liesse, was gleich geblieben ist.
+    ///
+    /// Wer **verlassen** hat, bekommt hierueber nichts. Ein `Update`, in
+    /// dessen Teilnehmerliste der Empfaenger selbst fehlt, waere
+    /// widerspruechlich — es sagte ihm „dein Kanal hat sich geaendert" und
+    /// gleichzeitig „du bist nicht dabei". Ein eigenes Loeschereignis waere
+    /// die ehrliche Form, kostet aber eine Feldnummer, die der Entwurf fuer
+    /// diesen Schritt nicht vergibt (50 und 51, und beide sind belegt). Die
+    /// Luecke bleibt also sichtbar stehen: die anderen Geraete des
+    /// Verlassenden erfahren es beim naechsten `GET
+    /// /api/v1/users/@me/channels`.
+    DmChannelUpdate(Channel),
     /// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
     ///
     /// Geht an **beide** Seiten, und jede bekommt **ihre** Zeile: wird eine

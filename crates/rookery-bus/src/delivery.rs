@@ -56,6 +56,13 @@ pub fn dispatch(event: &Event) -> v1::Dispatch {
         Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
         Event::ChannelUpdate(c) => v1::dispatch::Event::ChannelUpdate(channel_update(c)),
         Event::ChannelDelete(c) => v1::dispatch::Event::ChannelDelete(channel_delete(c)),
+        // Beide tragen den **ganzen** Kanal und nicht `ChannelUpdate`: bei
+        // einem Kanal ohne Server aendert sich auch die Teilnehmerliste, und
+        // die traegt nur `Channel`. Dass es ueberhaupt zwei eigene Felder
+        // sind und nicht `channel_create`/`channel_update`, steht am Oneof in
+        // `gateway.proto`.
+        Event::DmChannelCreate(c) => v1::dispatch::Event::DmChannelCreate(channel(c)),
+        Event::DmChannelUpdate(c) => v1::dispatch::Event::DmChannelUpdate(channel(c)),
         Event::RelationshipUpdate(r) => {
             v1::dispatch::Event::RelationshipUpdate(relationship_update(r))
         }
