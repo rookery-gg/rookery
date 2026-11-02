@@ -14,7 +14,17 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { immer } from "zustand/middleware/immer";
 
 import type { GatewayStatus } from "./gateway";
-import type { Channel, Guild, Message, Snowflake, User } from "./rest";
+import type {
+  Channel,
+  Guild,
+  Member,
+  Message,
+  Overwrite,
+  Role,
+  RoleView,
+  Snowflake,
+  User,
+} from "./rest";
 
 /**
  * Was ein `guildUpdate` am Eintrag einer Gilde aendert.
@@ -45,6 +55,28 @@ export interface SpeicherZustand {
   kanaele: Record<Snowflake, Channel[]>;
   /** Nachrichten je Kanal, aelteste zuerst. */
   nachrichten: Record<Snowflake, Message[]>;
+  /** Rollen je Server, aufsteigend nach `position`. @everyone sitzt auf 0. */
+  rollen: Record<Snowflake, Role[]>;
+  /** Mitglieder je Server, in der Reihenfolge des Servers. */
+  mitglieder: Record<Snowflake, Member[]>;
+  /**
+   * Die **eigenen** Rechte je Server, als Dezimalstring.
+   *
+   * Gerechnet hat sie der Server. Hier steht sein Ergebnis und nichts
+   * Nachgerechnetes: zwei Auswertungen laufen auseinander, und die des
+   * Clients waere die, auf die sich niemand verlassen darf.
+   */
+  rechte: Record<Snowflake, string>;
+  /** Ueberschreibungen je Kanal, vollstaendig oder gar nicht. */
+  ueberschreibungen: Record<Snowflake, Overwrite[]>;
+  /**
+   * „Als Rolle anzeigen": welche Rolle gerade vorgeschaut wird.
+   *
+   * Eine Vorschau und keine Rolle, die man annimmt -- `rechte` bleibt
+   * davon unberuehrt. Eine Vorschau, die die eigenen Rechte aenderte,
+   * waere eine Erlaubnis.
+   */
+  sichtRolle: { gilde: Snowflake; rolle: Snowflake; ansicht: RoleView } | null;
   /** Was gerade offen ist. */
   offen: { gilde: Snowflake | null; kanal: Snowflake | null };
   status: GatewayStatus;
@@ -57,6 +89,22 @@ export interface SpeicherZustand {
   kanalDazu: (kanal: Channel) => void;
   setNachrichten: (channelId: Snowflake, nachrichten: Message[]) => void;
   nachrichtDazu: (nachricht: Message) => void;
+  setRollen: (guildId: Snowflake, rollen: Role[]) => void;
+  /** Legt an oder ersetzt -- `ROLE_CREATE` und `ROLE_UPDATE` enden hier. */
+  rolleDazu: (rolle: Role) => void;
+  rolleWeg: (guildId: Snowflake, roleId: Snowflake) => void;
+  setMitglieder: (guildId: Snowflake, mitglieder: Member[]) => void;
+  setMemberRollen: (
+    guildId: Snowflake,
+    userId: Snowflake,
+    roleIds: Snowflake[],
+  ) => void;
+  setRechte: (guildId: Snowflake, rechte: string) => void;
+  setUeberschreibungen: (
+    channelId: Snowflake,
+    ueberschreibungen: Overwrite[],
+  ) => void;
+  setSichtRolle: (sicht: SpeicherZustand["sichtRolle"]) => void;
   oeffnen: (gilde: Snowflake | null, kanal: Snowflake | null) => void;
   setStatus: (status: GatewayStatus) => void;
   /** Nach dem Abmelden, und nach einem `READY` mit `frisch`. */
@@ -71,6 +119,11 @@ const LEER = {
   gildenFolge: [],
   kanaele: {},
   nachrichten: {},
+  rollen: {},
+  mitglieder: {},
+  rechte: {},
+  ueberschreibungen: {},
+  sichtRolle: null,
   offen: { gilde: null, kanal: null },
 } satisfies Omit<
   SpeicherZustand,
@@ -83,6 +136,14 @@ const LEER = {
   | "kanalDazu"
   | "setNachrichten"
   | "nachrichtDazu"
+  | "setRollen"
+  | "rolleDazu"
+  | "rolleWeg"
+  | "setMitglieder"
+  | "setMemberRollen"
+  | "setRechte"
+  | "setUeberschreibungen"
+  | "setSichtRolle"
   | "oeffnen"
   | "setStatus"
   | "leeren"
@@ -189,6 +250,74 @@ export function erzeugeSpeicher(): Speicher {
           liste.splice(stelle < 0 ? liste.length : stelle, 0, nachricht);
         }),
 
+      setRollen: (guildId, rollen) =>
+        set((z) => {
+          z.rollen[guildId] = [...rollen].sort(nachPosition);
+        }),
+
+      // Angelegt und geaendert landen beide hier: ein `ROLE_UPDATE` kann
+      // die Position verschieben, und eine Liste, die danach noch in der
+      // alten Reihenfolge stuende, zeigte die Hierarchie falsch -- und
+      // genau die entscheidet, wer wen anfassen darf. Darum wird nach
+      // jedem Eintrag neu sortiert und nicht nur angehaengt.
+      rolleDazu: (rolle) =>
+        set((z) => {
+          const liste = (z.rollen[rolle.guild_id] ??= []);
+          const stelle = liste.findIndex((r) => r.id === rolle.id);
+          if (stelle < 0) liste.push(rolle);
+          else liste[stelle] = rolle;
+          liste.sort(nachPosition);
+        }),
+
+      rolleWeg: (guildId, roleId) =>
+        set((z) => {
+          const liste = z.rollen[guildId];
+          if (liste !== undefined) {
+            z.rollen[guildId] = liste.filter((r) => r.id !== roleId);
+          }
+          // Eine gestrichene Rolle aus den Zuweisungen mitnehmen: der
+          // Server schickt kein `MEMBER_ROLES_UPDATE` je Mitglied, weil
+          // das bei grossen Servern ein Ereignissturm waere. Die Chips
+          // in der Mitgliederliste wuerden sonst eine Rolle zeigen, die
+          // es nicht mehr gibt.
+          const leute = z.mitglieder[guildId];
+          if (leute === undefined) return;
+          for (const m of leute) {
+            m.role_ids = m.role_ids.filter((id) => id !== roleId);
+          }
+        }),
+
+      setMitglieder: (guildId, mitglieder) =>
+        set((z) => {
+          z.mitglieder[guildId] = mitglieder;
+        }),
+
+      setMemberRollen: (guildId, userId, roleIds) =>
+        set((z) => {
+          const liste = z.mitglieder[guildId];
+          if (liste === undefined) return;
+          const m = liste.find((e) => e.user_id === userId);
+          // Kein Eintrag heisst: die Mitgliederliste dieses Servers ist
+          // nie geladen worden. Dann ist nichts zu heilen -- wer sie
+          // oeffnet, holt sie frisch.
+          if (m !== undefined) m.role_ids = roleIds;
+        }),
+
+      setRechte: (guildId, rechte) =>
+        set((z) => {
+          z.rechte[guildId] = rechte;
+        }),
+
+      setUeberschreibungen: (channelId, ueberschreibungen) =>
+        set((z) => {
+          z.ueberschreibungen[channelId] = ueberschreibungen;
+        }),
+
+      setSichtRolle: (sicht) =>
+        set((z) => {
+          z.sichtRolle = sicht;
+        }),
+
       oeffnen: (gilde, kanal) =>
         set((z) => {
           z.offen = { gilde, kanal };
@@ -205,6 +334,18 @@ export function erzeugeSpeicher(): Speicher {
         }),
     })),
   );
+}
+
+/**
+ * Rollen aufsteigend nach `position`, bei Gleichstand nach `id`.
+ *
+ * Dieselbe Ordnung wie im `RoleStore` des Servers. Gleichstand gibt es:
+ * waehrend einer Umsortierung kann er kurz sichtbar sein, und zwei Listen,
+ * die ihn verschieden aufloesen, zeigten die Hierarchie verschieden.
+ */
+function nachPosition(a: Role, b: Role): number {
+  if (a.position !== b.position) return a.position - b.position;
+  return jungerAls(a.id, b.id) ? 1 : -1;
 }
 
 /** Ob `a` spaeter entstanden ist als `b`. Beide sind Dezimalzahlen als Text. */

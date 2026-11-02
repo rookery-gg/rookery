@@ -28,7 +28,7 @@ export interface User {
   email?: string;
 }
 
-/** Eine Gilde. Rollen und Rechte gibt es noch nicht. */
+/** Eine Gilde. Was der Nutzer liest, heisst Server; im Protokoll `guild`. */
 export interface Guild {
   id: Snowflake;
   name: string;
@@ -182,6 +182,103 @@ export const MAX_ICON_BYTES = 2 * 1024 * 1024;
 /** Die Grenze fuer ein Serverbanner, gleich der des Servers. */
 export const MAX_BANNER_BYTES = 8 * 1024 * 1024;
 
+// Rollen und Rechte.
+//
+// `permissions`, `allow` und `deny` sind Dezimalstrings und keine Zahlen --
+// dieselbe Regel wie bei den Snowflakes und aus demselben Grund: ein
+// Bitfeld, das waechst, verliert als `number` ab 2^53 still Bits, und ein
+// Recht, das dabei verschwindet, faellt niemandem auf. Gerechnet wird mit
+// `bigint`, siehe `rechte`.
+
+/** Eine Rolle. `color` ist `0xRRGGBB`; 0 heisst keine Farbe, nicht Schwarz. */
+export interface Role {
+  id: Snowflake;
+  guild_id: Snowflake;
+  name: string;
+  color: number;
+  position: number;
+  permissions: string;
+  created_at_ms: number;
+}
+
+/** Was ein Kanal gegenueber der Serverebene zusaetzlich erlaubt oder verbietet. */
+export interface Overwrite {
+  channel_id: Snowflake;
+  kind: "role" | "member";
+  target_id: Snowflake;
+  allow: string;
+  deny: string;
+}
+
+/**
+ * Ein Mitglied samt seinen Rollen.
+ *
+ * `role_ids` traegt `@everyone` **nicht**: jedes Mitglied hat sie, und eine
+ * Liste, die sie manchmal fuehrt, waere genau die Mehrdeutigkeit, die das
+ * Weglassen vermeidet.
+ */
+export interface Member {
+  guild_id: Snowflake;
+  user_id: Snowflake;
+  joined_at_ms: number;
+  role_ids: Snowflake[];
+}
+
+/**
+ * Die eigenen Rechte auf Serverebene, gerechnet vom Server.
+ *
+ * `names` ist dieselbe Menge in Worten. Der Client nutzt trotzdem die Bits:
+ * `names` ist fuer Protokolle und Fehlermeldungen da, nicht als zweite
+ * Quelle fuer dieselbe Wahrheit.
+ */
+export interface MyPermissions {
+  guild_id: Snowflake;
+  permissions: string;
+  names: string[];
+}
+
+/**
+ * Das Ergebnis von „Als Rolle anzeigen".
+ *
+ * Gerechnet hat das der Server. Der Client zeigt es und rechnet nichts
+ * nach -- zwei Auswertungen laufen auseinander, und die des Clients waere
+ * die, auf die sich niemand verlassen darf.
+ */
+export interface RoleView {
+  role_id: Snowflake;
+  permissions: string;
+  channels: { channel_id: Snowflake; permissions: string }[];
+}
+
+/** Felder, die eine neue Rolle mitbringt. Alles ausser `name` ist freiwillig. */
+export interface CreateRole {
+  name: string;
+  color?: number;
+  permissions?: string;
+  position?: number;
+}
+
+/** Was an einer Rolle geaendert werden soll. Nicht genannt heisst unveraendert. */
+export interface PatchRole {
+  name?: string;
+  color?: number;
+  permissions?: string;
+  position?: number;
+}
+
+/** Ein Eintrag der Umsortierung. */
+export interface RolePosition {
+  id: Snowflake;
+  position: number;
+}
+
+/** Was eine gesetzte Ueberschreibung mitbringt. */
+export interface PutOverwrite {
+  kind: "role" | "member";
+  allow?: string;
+  deny?: string;
+}
+
 /** Wie der Client gebaut wird. */
 export interface RestOptions {
   /** Basis der API. Vorgabe `/api/v1`, also gleiche Herkunft. */
@@ -309,9 +406,16 @@ export class Rest {
     return `${this.#basis}/files/${encodeURIComponent(key)}`;
   }
 
-  /** Tritt bei. Solange es keine Einladungen gibt, genuegt die ID. */
-  async joinGuild(id: Snowflake): Promise<void> {
-    await this.#ruf<unknown>("POST", `/guilds/${id}/members/@me`);
+  /**
+   * Tritt bei. Solange es keine Einladungen gibt, genuegt die ID.
+   *
+   * Gibt seit den Rollen das Mitglied zurueck und nicht mehr nichts: in
+   * `Member` stehen jetzt die `role_ids`, und wer gerade beigetreten ist,
+   * braucht sie sofort -- sonst muesste der naechste Aufruf die ganze
+   * Mitgliederliste holen, um die eigene Zeile daraus zu suchen.
+   */
+  async joinGuild(id: Snowflake): Promise<Member> {
+    return this.#ruf("POST", `/guilds/${id}/members/@me`);
   }
 
   async channels(guildId: Snowflake): Promise<Channel[]> {
@@ -358,6 +462,116 @@ export class Rest {
       nonce,
     });
   }
+
+  // --- Rollen, Rechte, Ueberschreibungen ---------------------------------
+
+  /** Alle Rollen eines Servers, aufsteigend nach `position`. */
+  async roles(guildId: Snowflake): Promise<Role[]> {
+    return this.#ruf("GET", `/guilds/${guildId}/roles`);
+  }
+
+  async createRole(guildId: Snowflake, body: CreateRole): Promise<Role> {
+    return this.#ruf("POST", `/guilds/${guildId}/roles`, body);
+  }
+
+  async patchRole(
+    guildId: Snowflake,
+    roleId: Snowflake,
+    patch: PatchRole,
+  ): Promise<Role> {
+    return this.#ruf("PATCH", `/guilds/${guildId}/roles/${roleId}`, patch);
+  }
+
+  /**
+   * Setzt die Positionen mehrerer Rollen in einem Zug.
+   *
+   * Einzeln verschieben waere eine Folge von Zustaenden, in denen zwei
+   * Rollen dieselbe Position haben -- und in genau so einem Zustand
+   * entscheidet die Hierarchie, wer wen anfassen darf.
+   */
+  async reorderRoles(
+    guildId: Snowflake,
+    positionen: RolePosition[],
+  ): Promise<Role[]> {
+    return this.#ruf("PATCH", `/guilds/${guildId}/roles`, positionen);
+  }
+
+  async deleteRole(guildId: Snowflake, roleId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/guilds/${guildId}/roles/${roleId}`);
+  }
+
+  /** „Als Rolle anzeigen": was diese Rolle duerfte, gerechnet vom Server. */
+  async roleView(guildId: Snowflake, roleId: Snowflake): Promise<RoleView> {
+    return this.#ruf("GET", `/guilds/${guildId}/roles/${roleId}/view`);
+  }
+
+  /** Die Mitglieder eines Servers samt ihren Rollen. */
+  async members(guildId: Snowflake): Promise<Member[]> {
+    return this.#ruf("GET", `/guilds/${guildId}/members`);
+  }
+
+  async addMemberRole(
+    guildId: Snowflake,
+    userId: Snowflake,
+    roleId: Snowflake,
+  ): Promise<Member> {
+    return this.#ruf(
+      "PUT",
+      `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
+    );
+  }
+
+  async removeMemberRole(
+    guildId: Snowflake,
+    userId: Snowflake,
+    roleId: Snowflake,
+  ): Promise<Member> {
+    return this.#ruf(
+      "DELETE",
+      `/guilds/${guildId}/members/${userId}/roles/${roleId}`,
+    );
+  }
+
+  /** Die eigenen Rechte auf Serverebene. */
+  async myPermissions(guildId: Snowflake): Promise<MyPermissions> {
+    return this.#ruf("GET", `/guilds/${guildId}/permissions/@me`);
+  }
+
+  async channelOverwrites(channelId: Snowflake): Promise<Overwrite[]> {
+    return this.#ruf("GET", `/channels/${channelId}/permissions`);
+  }
+
+  async putOverwrite(
+    channelId: Snowflake,
+    targetId: Snowflake,
+    body: PutOverwrite,
+  ): Promise<Overwrite> {
+    return this.#ruf(
+      "PUT",
+      `/channels/${channelId}/permissions/${targetId}`,
+      body,
+    );
+  }
+
+  /**
+   * Nimmt eine Ueberschreibung weg.
+   *
+   * `kind` steht in der Abfrage und nicht im Pfad, weil ein `DELETE`
+   * keinen Koerper hat, auf den sich alle Zwischenstationen verlassen --
+   * und ohne `kind` ist das Ziel nicht eindeutig: dieselbe ID kann eine
+   * Rolle und ein Nutzer sein.
+   */
+  async deleteOverwrite(
+    channelId: Snowflake,
+    targetId: Snowflake,
+    kind: "role" | "member",
+  ): Promise<void> {
+    await this.#ruf<void>(
+      "DELETE",
+      `/channels/${channelId}/permissions/${targetId}?kind=${kind}`,
+    );
+  }
+
 
   /** Der uebliche Weg: der Rumpf geht als JSON hinaus. */
   async #ruf<T>(verb: string, weg: string, body?: unknown): Promise<T> {
