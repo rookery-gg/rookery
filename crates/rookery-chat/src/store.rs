@@ -44,12 +44,7 @@ pub trait GuildStore: Send + Sync + 'static {
     /// # Fehler
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
-    async fn update(
-        &self,
-        id: Snowflake,
-        name: &str,
-        description: &str,
-    ) -> Result<Guild, Error>;
+    async fn update(&self, id: Snowflake, name: &str, description: &str) -> Result<Guild, Error>;
 
     /// Loescht eine Gilde.
     ///
@@ -219,12 +214,7 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
         (**self).by_id(id).await
     }
 
-    async fn update(
-        &self,
-        id: Snowflake,
-        name: &str,
-        description: &str,
-    ) -> Result<Guild, Error> {
+    async fn update(&self, id: Snowflake, name: &str, description: &str) -> Result<Guild, Error> {
         (**self).update(id, name, description).await
     }
 
@@ -352,12 +342,7 @@ impl GuildStore for MemoryGuildStore {
             .cloned())
     }
 
-    async fn update(
-        &self,
-        id: Snowflake,
-        name: &str,
-        description: &str,
-    ) -> Result<Guild, Error> {
+    async fn update(&self, id: Snowflake, name: &str, description: &str) -> Result<Guild, Error> {
         let mut guilds = self.guilds.write().map_err(poisoned)?;
         let guild = guilds
             .get_mut(&id.raw())

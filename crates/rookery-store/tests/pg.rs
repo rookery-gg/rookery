@@ -19,7 +19,7 @@ use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
 use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
-use rookery_chat::{Channel, ChannelKind, Chat, Guild, Message, RecordedEvents};
+use rookery_chat::{Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
     PgChannelStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
@@ -547,6 +547,7 @@ async fn gilde_und_mitgliedschaft_ueberleben_die_datenbank() {
         id: g.next_id(),
         name: "Die Kraehen".to_owned(),
         owner_id: besitzer,
+        description: String::new(),
     };
     guilds.insert(gilde.clone()).await.unwrap();
     assert_eq!(guilds.by_id(gilde.id).await.unwrap(), Some(gilde.clone()));
@@ -592,6 +593,7 @@ async fn die_gildenliste_eines_nutzers_ist_nach_id_sortiert() {
             id: g.next_id(),
             name: format!("Gilde {i}"),
             owner_id: nutzer_id,
+            description: String::new(),
         };
         guilds.insert(gilde.clone()).await.unwrap();
         guilds.add_member(gilde.id, nutzer_id).await.unwrap();
@@ -613,6 +615,7 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: besitzer,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -623,6 +626,8 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
         guild_id: gilde_id,
         kind: ChannelKind::Text,
         name: "zuletzt".to_owned(),
+        topic: String::new(),
+        parent_id: None,
         position: 5,
     };
     let frueh = Channel {
@@ -630,6 +635,8 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
         guild_id: gilde_id,
         kind: ChannelKind::Text,
         name: "zuerst".to_owned(),
+        topic: String::new(),
+        parent_id: None,
         position: 0,
     };
     let gleich = Channel {
@@ -637,6 +644,8 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
         guild_id: gilde_id,
         kind: ChannelKind::Text,
         name: "auch zuerst".to_owned(),
+        topic: String::new(),
+        parent_id: None,
         position: 0,
     };
     for c in [&spaet, &frueh, &gleich] {
@@ -678,6 +687,7 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: besitzer,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -688,6 +698,8 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
             guild_id: gilde_id,
             kind,
             name: kind.as_name().to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         };
         db.channels().insert(kanal.clone()).await.unwrap();
@@ -725,6 +737,7 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -735,6 +748,8 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
             guild_id: gilde_id,
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         })
         .await
@@ -788,6 +803,7 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -798,6 +814,8 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
             guild_id: gilde_id,
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         })
         .await
@@ -885,6 +903,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -897,6 +916,8 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
                 guild_id: gilde_id,
                 kind: ChannelKind::Text,
                 name: "allgemein".to_owned(),
+                topic: String::new(),
+                parent_id: None,
                 position: 0,
             })
             .await
@@ -1004,6 +1025,7 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             id: gilde_id,
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
+            description: String::new(),
         })
         .await
         .unwrap();
@@ -1014,6 +1036,8 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             guild_id: gilde_id,
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         })
         .await
@@ -1056,9 +1080,19 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
     let b = db.nutzer_anlegen(&g, "dohle").await;
 
     let chat = db.chat();
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(
+            gilde.id,
+            a,
+            ChannelKind::Text,
+            &ChannelAttrs {
+                name: "allgemein",
+                topic: "",
+                position: 0,
+                parent_id: None,
+            },
+        )
         .await
         .unwrap();
 

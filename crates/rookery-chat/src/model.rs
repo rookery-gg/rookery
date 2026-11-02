@@ -165,6 +165,28 @@ impl Channel {
     }
 }
 
+/// Die Felder eines Kanals, die der Aufrufer setzen darf.
+///
+/// Anlegen und Aendern nehmen sie gebuendelt statt als vier einzelne
+/// Parameter. Das ist nicht nur gegen die Laenge der Signatur: `name` und
+/// `topic` sind beides `&str` und stehen nebeneinander: vertauscht man sie,
+/// uebersetzt es, laeuft, und der Kanal heisst dann wie sein Thema. Mit
+/// benannten Feldern steht der Fehler im Quelltext.
+///
+/// `kind` gehoert nicht dazu — die Art eines Kanals steht beim Anlegen fest
+/// und laesst sich nicht aendern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelAttrs<'a> {
+    /// Angezeigter Name.
+    pub name: &'a str,
+    /// Thema des Kanals.
+    pub topic: &'a str,
+    /// Reihenfolge in der Liste, kleiner zuerst.
+    pub position: i32,
+    /// Die uebergeordnete Kategorie, falls eine gesetzt ist.
+    pub parent_id: Option<Snowflake>,
+}
+
 /// Eine Nachricht in einem Kanal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {

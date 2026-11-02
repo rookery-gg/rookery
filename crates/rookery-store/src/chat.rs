@@ -62,27 +62,23 @@ const SELECT_MEMBER: &str = "SELECT guild_id, user_id,
 #[async_trait]
 impl GuildStore for PgGuildStore {
     async fn insert(&self, guild: Guild) -> Result<(), Error> {
-        sqlx::query(
-            "INSERT INTO guilds (id, name, owner_id, description) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(to_db(guild.id))
-        .bind(&guild.name)
-        .bind(to_db(guild.owner_id))
-        .bind(&guild.description)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| db_error(e, "Gilde existiert schon"))?;
+        sqlx::query("INSERT INTO guilds (id, name, owner_id, description) VALUES ($1, $2, $3, $4)")
+            .bind(to_db(guild.id))
+            .bind(&guild.name)
+            .bind(to_db(guild.owner_id))
+            .bind(&guild.description)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| db_error(e, "Gilde existiert schon"))?;
         Ok(())
     }
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Guild>, Error> {
-        let row = sqlx::query(
-            "SELECT id, name, owner_id, description FROM guilds WHERE id = $1",
-        )
-        .bind(to_db(id))
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        let row = sqlx::query("SELECT id, name, owner_id, description FROM guilds WHERE id = $1")
+            .bind(to_db(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
         row.as_ref().map(guild_from_row).transpose()
     }
 
@@ -148,56 +144,36 @@ impl GuildStore for PgGuildStore {
             .collect()
     }
 
-    async fn update(
-        &self,
-        id: Snowflake,
-        name: &str,
-        description: &str,
-    ) -> Result<Guild, Error> {
-        sqlx::query(
-            "UPDATE guilds SET name = $1, description = $2 WHERE id = $3",
-        )
-        .bind(name)
-        .bind(description)
-        .bind(to_db(id))
-        .execute(&self.pool)
-        .await
-        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-
-        // Nach dem Update zuruecklesen — so haben wir die ganze Gilde.
-        self.by_id(id).await
-    }
-
-    async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
-        // Gilde zuruecklesen, bevor sie loescht wird.
-        let guild = self.by_id(id).await?.ok_or_else(|| Error::not_found("Gilde"))?;
-
-        // Kanaele loeschen (loescht Nachrichten via CASCADE).
-        let channels = sqlx::query("SELECT id FROM channels WHERE guild_id = $1")
-            .bind(to_db(id))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-
-        for row in channels {
-            let ch_id: i64 = row.try_get("id").map_err(|e| {
-                Error::internal(format!("channels-Zeile: {e}"))
-            })?;
-            sqlx::query("DELETE FROM channels WHERE id = $1")
-                .bind(to_db(Snowflake::from_raw(ch_id)))
-                .execute(&self.pool)
-                .await
-                .ok();
-        }
-
-        // Mitgliedschaften loeschen.
-        sqlx::query("DELETE FROM guild_members WHERE guild_id = $1")
+    async fn update(&self, id: Snowflake, name: &str, description: &str) -> Result<Guild, Error> {
+        sqlx::query("UPDATE guilds SET name = $1, description = $2 WHERE id = $3")
+            .bind(name)
+            .bind(description)
             .bind(to_db(id))
             .execute(&self.pool)
             .await
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
-        // Gilde selbst loeschen.
+        // Nach dem Update zuruecklesen — so haben wir die ganze Gilde.
+        // Dass sie danach fehlt, heisst: zwischen UPDATE und SELECT hat
+        // jemand geloescht. Dann ist not_found die richtige Antwort und
+        // nicht ein Fehler ueber einen leeren Datensatz.
+        self.by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Gilde"))
+    }
+
+    async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
+        // Zuerst zuruecklesen: der Aufrufer braucht die Gilde fuer das
+        // GuildDelete-Ereignis, und danach ist sie weg.
+        let guild = self
+            .by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Gilde"))?;
+
+        // Ein DELETE genuegt. Kanaele, Mitgliedschaften und Nachrichten
+        // haengen in 0002_guilds.sql mit ON DELETE CASCADE an der Gilde --
+        // sie hier noch einmal von Hand zu loeschen waere eine zweite
+        // Stelle, die beim naechsten Schemaschritt vergessen wird.
         sqlx::query("DELETE FROM guilds WHERE id = $1")
             .bind(to_db(id))
             .execute(&self.pool)
@@ -255,7 +231,7 @@ const SELECT_CHANNEL: &str =
 #[async_trait]
 impl ChannelStore for PgChannelStore {
     async fn insert(&self, channel: Channel) -> Result<(), Error> {
-        let parent = channel.parent_id.map(|id| to_db(id));
+        let parent = channel.parent_id.map(to_db);
         sqlx::query(
             "INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position)\
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -303,7 +279,7 @@ impl ChannelStore for PgChannelStore {
         position: i32,
         parent_id: Option<Snowflake>,
     ) -> Result<Channel, Error> {
-        let parent = parent_id.map(|id| to_db(id));
+        let parent = parent_id.map(to_db);
         sqlx::query(
             "UPDATE channels SET name = $1, topic = $2, position = $3, parent_id = $4 WHERE id = $5",
         )
@@ -316,14 +292,20 @@ impl ChannelStore for PgChannelStore {
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
-        self.by_id(id).await
+        self.by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
-        let channel = self.by_id(id).await?.ok_or_else(|| Error::not_found("Kanal"))?;
+        let channel = self
+            .by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))?;
 
-        // Nachrichten loeschen (loescht sich ueber CASCADE, aber wir lesen
-        // vorher zurueck, damit wir die Events korrekt ausstoessen koennen).
+        // Die Nachrichten des Kanals gehen ueber ON DELETE CASCADE mit,
+        // siehe 0002_guilds.sql. Zuruecklesen muss der Kanal trotzdem
+        // vorher, weil der Aufrufer ihn fuer das Ereignis braucht.
         sqlx::query("DELETE FROM channels WHERE id = $1")
             .bind(to_db(id))
             .execute(&self.pool)
@@ -503,9 +485,9 @@ impl MessageStore for PgMessageStore {
             .fetch_one(&self.pool)
             .await
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-        let count: i64 = row.try_get("cnt").map_err(|e| {
-            Error::internal(format!("messages-Zeile: {e}"))
-        })?;
+        let count: i64 = row
+            .try_get("cnt")
+            .map_err(|e| Error::internal(format!("messages-Zeile: {e}")))?;
 
         sqlx::query("DELETE FROM messages WHERE channel_id = $1")
             .bind(to_db(channel_id))

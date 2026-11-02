@@ -9,7 +9,7 @@ use rookery_core::Error;
 use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
-use crate::model::{self, Channel, ChannelKind, Guild, GuildMember, Message, Page};
+use crate::model::{self, Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
 use crate::store::{ChannelStore, GuildStore, MessageStore};
 
 /// Eine Vorlage definiert Kanaele, die bei der Gilde-Erstellung angelegt
@@ -124,9 +124,11 @@ impl Chat {
         channel_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<Channel, Error> {
-        let channel = self.channels.by_id(channel_id).await?.ok_or_else(|| {
-            Error::not_found("Kanal")
-        })?;
+        let channel = self
+            .channels
+            .by_id(channel_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))?;
         if self
             .guilds
             .member(channel.guild_id, user_id)
@@ -173,13 +175,10 @@ impl Chat {
         // Ohne Vorlage: ein Textkanal "allgemein", damit die Gilde benutzbar ist.
         let channels = match template {
             Some(tn) => {
-                let tmpl = TEMPLATES
-                    .iter()
-                    .find(|t| t.name == tn)
-                    .ok_or_else(|| {
-                        Error::invalid("template", format!("unbekannte Vorlage '{tn}'"))
-                    })?;
-                &tmpl.channels[..]
+                let tmpl = TEMPLATES.iter().find(|t| t.name == tn).ok_or_else(|| {
+                    Error::invalid("template", format!("unbekannte Vorlage '{tn}'"))
+                })?;
+                tmpl.channels
             }
             None => &[TemplateChannel {
                 name: "allgemein",
@@ -262,7 +261,11 @@ impl Chat {
     ///
     /// [`Error::NotFound`], wenn der Nutzer nicht Besitzer ist;
     /// [`Error::Internal`] bei Speicherfehlern.
-    pub async fn delete_guild(&self, guild_id: Snowflake, owner_id: Snowflake) -> Result<(), Error> {
+    pub async fn delete_guild(
+        &self,
+        guild_id: Snowflake,
+        owner_id: Snowflake,
+    ) -> Result<(), Error> {
         // Pruefen, dass der Nutzer Besitzer ist.
         let Some(guild) = self.guilds.by_id(guild_id).await? else {
             return Err(Error::not_found("Gilde"));
@@ -281,10 +284,7 @@ impl Chat {
 
         tracing::info!(%guild_id, "Gilde geloescht");
         self.events
-            .publish(Envelope::to_guild(
-                guild_id,
-                Event::GuildDelete(deleted),
-            ))
+            .publish(Envelope::to_guild(guild_id, Event::GuildDelete(deleted)))
             .await;
         Ok(())
     }
@@ -358,6 +358,46 @@ impl Chat {
         self.member_of(guild_id, user_id).await
     }
 
+    /// Prueft die Elternkategorie, die ein Kanal bekommen soll.
+    ///
+    /// Zwei Regeln in einer: die Eltern muessen eine Kategorie sein, und
+    /// eine Kategorie hat selbst keine. Geprueft wurde vorher nur der
+    /// zweite Fall -- damit haette ein Textkanal einen anderen Textkanal
+    /// als Eltern bekommen koennen, und die Kanalliste haette eine
+    /// Verschachtelung gezeigt, die es im Modell nicht gibt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn die Kategorie fehlt; [`Error::Invalid`],
+    /// wenn sie keine ist oder der Kanal selbst eine Kategorie ist.
+    async fn pruefe_eltern(
+        &self,
+        kind: ChannelKind,
+        parent_id: Option<Snowflake>,
+    ) -> Result<(), Error> {
+        let Some(pid) = parent_id else {
+            return Ok(());
+        };
+        if kind == ChannelKind::Category {
+            return Err(Error::invalid(
+                "parent_id",
+                "eine Kategorie steht nicht in einer Kategorie".to_owned(),
+            ));
+        }
+        let eltern = self
+            .channels
+            .by_id(pid)
+            .await?
+            .ok_or_else(|| Error::not_found("Kategorie"))?;
+        if eltern.kind != ChannelKind::Category {
+            return Err(Error::invalid(
+                "parent_id",
+                "parent_id muss auf eine Kategorie zeigen".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Legt einen Kanal in einer Gilde an.
     ///
     /// # Fehler
@@ -370,31 +410,28 @@ impl Chat {
         &self,
         guild_id: Snowflake,
         user_id: Snowflake,
-        name: &str,
         kind: ChannelKind,
-        topic: &str,
-        position: i32,
-        parent_id: Option<Snowflake>,
+        attrs: &ChannelAttrs<'_>,
     ) -> Result<Channel, Error> {
         self.member_of(guild_id, user_id).await?;
-        let name = model::normalize_channel_name(name)?;
-        let topic = model::normalize_channel_topic(topic)?;
 
-        // Kategorien koennen nicht in anderen Kategorien stehen.
-        if kind == ChannelKind::Category {
-            if let Some(pid) = parent_id {
-                let parent = self.channels.by_id(pid).await?;
-                let Some(parent) = parent else {
-                    return Err(Error::not_found("Kategorie"));
-                };
-                if parent.kind == ChannelKind::Category {
-                    return Err(Error::invalid(
-                        "parent_id",
-                        "Kategorien koennen keine Kategorie als Eltern haben".to_owned(),
-                    ));
-                }
-            }
+        // Die Art gibt es im Modell und auf dem Draht, die
+        // Sprachuebertragung nicht. Ein anlegbarer Sprachkanal waere ein
+        // Eintrag in der Kanalliste, der beim Anklicken nichts tut -- eine
+        // Zusage ohne Deckung. Die Pruefung steht hier und nicht beim
+        // Einlesen des Namens, weil es eine Fachregel ist und keine Frage
+        // der Schreibweise: sie gilt auch fuer einen Aufrufer, der nicht
+        // ueber REST kommt. Faellt weg, sobald es Sprache gibt.
+        if kind == ChannelKind::Voice {
+            return Err(Error::invalid(
+                "kind",
+                "Sprachkanaele gibt es noch nicht".to_owned(),
+            ));
         }
+
+        let name = model::normalize_channel_name(attrs.name)?;
+        let topic = model::normalize_channel_topic(attrs.topic)?;
+        self.pruefe_eltern(kind, attrs.parent_id).await?;
 
         let channel = Channel {
             id: self.ids.next_id(),
@@ -402,8 +439,8 @@ impl Chat {
             kind,
             name,
             topic,
-            parent_id,
-            position,
+            parent_id: attrs.parent_id,
+            position: attrs.position,
         };
         self.channels.insert(channel.clone()).await?;
         tracing::info!(channel_id = %channel.id, %guild_id, "Kanal angelegt");
@@ -430,41 +467,25 @@ impl Chat {
         channel_id: Snowflake,
         guild_id: Snowflake,
         user_id: Snowflake,
-        name: &str,
-        topic: &str,
-        position: i32,
-        parent_id: Option<Snowflake>,
+        attrs: &ChannelAttrs<'_>,
     ) -> Result<Channel, Error> {
         self.member_of(guild_id, user_id).await?;
 
-        let name = model::normalize_channel_name(name)?;
-        let topic = model::normalize_channel_topic(topic)?;
+        let name = model::normalize_channel_name(attrs.name)?;
+        let topic = model::normalize_channel_topic(attrs.topic)?;
 
-        // Kategorien koennen nicht in anderen Kategorien stehen.
-        if let Some(pid) = parent_id {
-            let parent = self.channels.by_id(pid).await?;
-            let Some(parent) = parent else {
-                return Err(Error::not_found("Kategorie"));
-            };
-            if parent.kind == ChannelKind::Category {
-                // Wenn der Kanal selbst eine Kategorie ist, ist es verboten.
-                // Wenn der Kanal eine Kategorie ist und der neue parent
-                // auch eine Kategorie ist, ist es verboten.
-                let channel = self.channels.by_id(channel_id).await?;
-                if let Some(ch) = channel {
-                    if ch.kind == ChannelKind::Category {
-                        return Err(Error::invalid(
-                            "parent_id",
-                            "Kategorien koennen keine Kategorie als Eltern haben".to_owned(),
-                        ));
-                    }
-                }
-            }
-        }
+        // Die Art des Kanals steht nicht im Aufruf, sie ist unveraenderlich
+        // -- also hier nachlesen, um die Elternpruefung fuehren zu koennen.
+        let bestand = self
+            .channels
+            .by_id(channel_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        self.pruefe_eltern(bestand.kind, attrs.parent_id).await?;
 
         let updated = self
             .channels
-            .update(channel_id, &name, &topic, position, parent_id)
+            .update(channel_id, &name, &topic, attrs.position, attrs.parent_id)
             .await?;
 
         tracing::info!(%channel_id, "Kanal aktualisiert");

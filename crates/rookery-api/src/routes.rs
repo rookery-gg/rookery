@@ -6,18 +6,18 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
-use rookery_chat::model::{ChannelKind, Page};
+use rookery_chat::model::{ChannelAttrs, ChannelKind, Page};
 use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody,
-    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UpdateChannelBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody, LoginBody,
+    LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UpdateChannelBody,
     UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
@@ -37,10 +37,15 @@ where
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
         // Gilden
         .route("/guilds", post(create_guild::<U, S, C>))
-        .route("/guilds/{guild_id}", get(guild::<U, S, C>))
+        // Alle drei Methoden in einem Aufruf: zwei .route() auf denselben
+        // Pfad fuehrt axum zwar zusammen, aber nur solange keine Methode
+        // doppelt vorkommt -- dann ist es ein Panic beim Start und kein
+        // Uebersetzungsfehler.
         .route(
             "/guilds/{guild_id}",
-            patch(update_guild::<U, S, C>).delete(delete_guild::<U, S, C>),
+            get(guild::<U, S, C>)
+                .patch(update_guild::<U, S, C>)
+                .delete(delete_guild::<U, S, C>),
         )
         .route(
             "/guilds/{guild_id}/members/@me",
@@ -189,7 +194,12 @@ where
     let (user, _) = authenticate(&state, &headers).await?;
     let guild = state
         .chat
-        .create_guild(user.id, &body.name, &body.description, body.template.as_deref())
+        .create_guild(
+            user.id,
+            &body.name,
+            &body.description,
+            body.template.as_deref(),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(GuildBody::from(&guild))))
 }
@@ -319,11 +329,13 @@ where
         .create_channel(
             guild_id,
             user.id,
-            &body.name,
             kind,
-            &body.topic,
-            body.position,
-            body.parent_id,
+            &ChannelAttrs {
+                name: &body.name,
+                topic: &body.topic,
+                position: body.position,
+                parent_id: body.parent_id,
+            },
         )
         .await?;
     Ok((StatusCode::CREATED, Json(ChannelBody::from(&channel))))
@@ -363,10 +375,12 @@ where
             channel_id,
             channel.guild_id,
             user.id,
-            &body.name,
-            &body.topic,
-            body.position,
-            body.parent_id,
+            &ChannelAttrs {
+                name: &body.name,
+                topic: &body.topic,
+                position: body.position,
+                parent_id: body.parent_id,
+            },
         )
         .await?;
     Ok(Json(ChannelBody::from(&updated)))
@@ -389,21 +403,6 @@ where
         .delete_channel(channel_id, channel.guild_id, user.id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn delete_channel<U, S, C>(
-    State(state): State<AppState<U, S, C>>,
-    headers: HeaderMap,
-    Path(channel_id): Path<Snowflake>,
-) -> Result<StatusCode, ApiError>
-where
-    U: UserStore,
-    S: SessionStore,
-    C: Clock,
-{
-    let (user, _) = authenticate(&state, &headers).await?;
-    // Gleicher Platzhalter wie oben: channel_by_id fehlt auf Chat.
-    Err(Error::internal("channel_by_id not yet implemented on Chat").into())
 }
 
 // ── Nachrichten ─────────────────────────────────────────────────────────
