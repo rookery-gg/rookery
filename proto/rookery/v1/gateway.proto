@@ -125,9 +125,15 @@ message Dispatch {
     // kann — und damit das Gateway weiss, dass dieser Socket ab jetzt
     // Ereignisse dieser Gilde bekommt.
     Guild guild_create = 8;
-    GuildUpdate guild_update = 9;
-    GuildDelete guild_delete = 10;
-    Channel channel_create = 11;
+    Channel channel_create = 9;
+    // Die neuen Ereignisse haengen hinten an, obwohl sie thematisch zu
+    // guild_create und channel_create gehoeren. Eine Feldnummer
+    // identifiziert in Protobuf das Feld, der Name tut es nicht:
+    // channel_create von 9 auf 11 zu schieben hat genau das gemacht, was
+    // `buf breaking` dann gemeldet hat -- Feld 9 trug danach einen anderen
+    // Typ. Lesbar bleibt die Gruppierung ueber die Namen.
+    GuildUpdate guild_update = 10;
+    GuildDelete guild_delete = 11;
     ChannelUpdate channel_update = 12;
     ChannelDelete channel_delete = 13;
   }

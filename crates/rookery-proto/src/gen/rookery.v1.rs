@@ -539,11 +539,17 @@ pub mod dispatch {
         #[prost(message, tag="8")]
         GuildCreate(super::Guild),
         #[prost(message, tag="9")]
-        GuildUpdate(super::GuildUpdate),
-        #[prost(message, tag="10")]
-        GuildDelete(super::GuildDelete),
-        #[prost(message, tag="11")]
         ChannelCreate(super::Channel),
+        /// Die neuen Ereignisse haengen hinten an, obwohl sie thematisch zu
+        /// guild_create und channel_create gehoeren. Eine Feldnummer
+        /// identifiziert in Protobuf das Feld, der Name tut es nicht:
+        /// channel_create von 9 auf 11 zu schieben hat genau das gemacht, was
+        /// `buf breaking` dann gemeldet hat -- Feld 9 trug danach einen anderen
+        /// Typ. Lesbar bleibt die Gruppierung ueber die Namen.
+        #[prost(message, tag="10")]
+        GuildUpdate(super::GuildUpdate),
+        #[prost(message, tag="11")]
+        GuildDelete(super::GuildDelete),
         #[prost(message, tag="12")]
         ChannelUpdate(super::ChannelUpdate),
         #[prost(message, tag="13")]
