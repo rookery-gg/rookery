@@ -23,7 +23,7 @@ use rookery_chat::store::{
 };
 use rookery_chat::{
     Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, Overwrite, OverwriteKind,
-    Permissions, RecordedEvents, Role,
+    Permissions, RecordedEvents, Role, Stores,
 };
 use rookery_files::model::{FileKey, FileKind, StoredFile};
 use rookery_files::store::FileStore as _;
@@ -138,11 +138,13 @@ impl Db {
     /// Ein Chat-Dienst auf diesem Schema.
     fn chat(&self) -> Chat {
         Chat::new(
-            Arc::new(self.store.guilds()),
-            Arc::new(self.store.channels()),
-            Arc::new(self.store.messages()),
-            Arc::new(self.store.roles()),
-            Arc::new(self.store.overwrites()),
+            Stores {
+                guilds: Arc::new(self.store.guilds()),
+                channels: Arc::new(self.store.channels()),
+                messages: Arc::new(self.store.messages()),
+                roles: Arc::new(self.store.roles()),
+                overwrites: Arc::new(self.store.overwrites()),
+            },
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
             // Derselbe Dateispeicher wie der Rest des Schemas: Logo und

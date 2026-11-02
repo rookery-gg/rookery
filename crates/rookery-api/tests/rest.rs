@@ -14,7 +14,7 @@ use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{
     MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
 };
-use rookery_chat::{Chat, RecordedEvents};
+use rookery_chat::{Chat, RecordedEvents, Stores};
 use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -46,11 +46,13 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
     // dann in einen Speicher schreiben und aus einem anderen lesen.
     let files = Arc::new(Files::new(Arc::new(MemoryFileStore::new())));
     let chat = Arc::new(Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
-        Arc::new(MemoryRoleStore::new()),
-        Arc::new(MemoryOverwriteStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
         Arc::clone(&files),

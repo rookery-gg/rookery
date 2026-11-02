@@ -15,7 +15,7 @@ use rookery_chat::store::{
 };
 use rookery_chat::{
     guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
-    OverwriteKind, Permissions, RecordedEvents, Role,
+    OverwriteKind, Permissions, RecordedEvents, Role, Stores,
 };
 use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -33,11 +33,13 @@ fn chat_mit_dateien() -> ((Chat, Arc<RecordedEvents>), Arc<MemoryFileStore>) {
     let events = Arc::new(RecordedEvents::new());
     let dateispeicher = Arc::new(MemoryFileStore::new());
     let chat = Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
-        Arc::new(MemoryRoleStore::new()),
-        Arc::new(MemoryOverwriteStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),

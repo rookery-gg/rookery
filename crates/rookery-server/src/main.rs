@@ -32,10 +32,9 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, Use
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
-    ChannelStore, GuildStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
-    MemoryOverwriteStore, MemoryRoleStore, MessageStore, OverwriteStore, RoleStore,
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
 };
-use rookery_chat::Chat;
+use rookery_chat::{Chat, Stores};
 use rookery_core::{telemetry, Config};
 use rookery_files::store::{FileStore, MemoryFileStore};
 use rookery_files::Files;
@@ -86,7 +85,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             store.users(),
             store.sessions(),
-            ChatSpeicher {
+            Stores {
                 guilds: Arc::new(store.guilds()),
                 channels: Arc::new(store.channels()),
                 messages: Arc::new(store.messages()),
@@ -114,7 +113,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             Arc::new(MemoryUserStore::new()),
             Arc::new(MemorySessionStore::new()),
-            ChatSpeicher {
+            Stores {
                 guilds: Arc::new(MemoryGuildStore::new()),
                 channels: Arc::new(MemoryChannelStore::new()),
                 messages: Arc::new(MemoryMessageStore::new()),
@@ -127,26 +126,12 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Die fuenf Speicher des Chat-Dienstes, in einem Buendel.
-///
-/// Zusammen und nicht als fuenf Parameter: sie sind **ein** Speicher — alle
-/// fuenf kommen aus demselben PostgreSQL oder demselben Arbeitsspeicher, und
-/// eine Mischung waere ein Zustand ohne gemeinsame Transaktion. Dass Clippy
-/// die Argumentzahl bemaengelt, ist dabei nur der Anlass.
-struct ChatSpeicher {
-    guilds: Arc<dyn GuildStore>,
-    channels: Arc<dyn ChannelStore>,
-    messages: Arc<dyn MessageStore>,
-    roles: Arc<dyn RoleStore>,
-    overwrites: Arc<dyn OverwriteStore>,
-}
-
 /// Baut die Router um einen Speicher und bedient sie, bis ein Signal kommt.
 async fn serve<U, S>(
     cfg: Config,
     users: U,
     sessions: S,
-    speicher: ChatSpeicher,
+    speicher: Stores,
     // Der Dateispeicher bleibt daneben: er gehoert dem Datei-Dienst und
     // nicht dem Chat, und ein Buendel, das beides traegt, waere eine
     // Zusammengehoerigkeit, die es nicht gibt.
@@ -156,16 +141,10 @@ where
     U: UserStore,
     S: SessionStore,
 {
-    // Die fuenf Speicher gehen an **einen** Aufrufer, den Chat-Dienst. Was
-    // das Gateway davon braucht, bekommt es nicht hier, sondern als lesende
-    // Haelfte vom Dienst selbst — siehe unten.
-    let ChatSpeicher {
-        guilds,
-        channels,
-        messages,
-        roles,
-        overwrites,
-    } = speicher;
+    // Die fuenf Speicher gehen an **einen** Aufrufer, den Chat-Dienst, und
+    // darum als Buendel durch bis zu ihm. Was das Gateway davon braucht,
+    // bekommt es nicht hier, sondern als lesende Haelfte vom Dienst selbst
+    // — siehe unten.
 
     // Der Resume-Puffer entscheidet sich hier, wie der Speicher, und aus
     // demselben Grund: alles dahinter kennt nur das Trait.
@@ -235,11 +214,7 @@ where
     let dateien = Arc::new(Files::new(files));
 
     let chat = Arc::new(Chat::new(
-        guilds,
-        channels,
-        messages,
-        roles,
-        overwrites,
+        speicher,
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),

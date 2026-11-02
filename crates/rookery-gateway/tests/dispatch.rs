@@ -30,7 +30,7 @@ use rookery_bus::{EventBus, LocalBus, Publisher};
 use rookery_chat::store::{
     MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
 };
-use rookery_chat::{Chat, Permissions};
+use rookery_chat::{Chat, Permissions, Stores};
 use rookery_gateway::resume::{Replay, ResumeBuffer as _};
 use rookery_gateway::{GatewayState, MemoryResumeBuffer};
 use rookery_id::Snowflake;
@@ -96,11 +96,13 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
         rookery_files::MemoryFileStore::new(),
     )));
     let chat = Arc::new(Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
-        Arc::new(MemoryRoleStore::new()),
-        Arc::new(MemoryOverwriteStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),

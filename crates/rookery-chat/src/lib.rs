@@ -69,5 +69,5 @@ pub use model::{
     Page, Role, RolePatch,
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
-pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};
+pub use service::{guild_templates, Chat, GuildTemplate, Stores, TemplateCategory};
 pub use visibility::Visibility;

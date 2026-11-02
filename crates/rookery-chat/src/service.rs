@@ -185,6 +185,28 @@ pub const fn guild_templates() -> &'static [GuildTemplate] {
 /// anfassen, ohne gleichzeitig `@everyone` anfassen zu duerfen.
 const ROLE_POSITION_MIN: i32 = 1;
 
+/// Die fuenf Speicher des Chat-Dienstes, in einem Buendel.
+///
+/// Zusammen und nicht als fuenf Parameter, und das ist keine Kosmetik gegen
+/// die Laenge der Signatur: sie sind **ein** Speicher. Alle fuenf kommen aus
+/// derselben Datenbank oder demselben Arbeitsspeicher, und eine Mischung
+/// waere ein Zustand ohne gemeinsame Transaktion -- eine Gilde im einen
+/// Speicher, ihre Rollen im anderen. Benannte Felder machen daraus
+/// ausserdem einen Aufruf, in dem sich zwei `Arc<dyn …>` nicht mehr
+/// vertauschen lassen.
+pub struct Stores {
+    /// Gilden und Mitgliedschaften.
+    pub guilds: Arc<dyn GuildStore>,
+    /// Kanaele.
+    pub channels: Arc<dyn ChannelStore>,
+    /// Nachrichten.
+    pub messages: Arc<dyn MessageStore>,
+    /// Rollen und Rollenzuweisungen.
+    pub roles: Arc<dyn RoleStore>,
+    /// Kanal-Ueberschreibungen.
+    pub overwrites: Arc<dyn OverwriteStore>,
+}
+
 /// Der Dienst hinter den Gilden-, Kanal-, Nachrichten- und Rollenpfaden.
 ///
 /// Was hier **nicht** steht, weil es eigene Schritte sind: Einladungen und
@@ -223,15 +245,18 @@ impl Chat {
     /// ersten Zwischenspeicher im Dienst nicht mehr.
     #[must_use]
     pub fn new(
-        guilds: Arc<dyn GuildStore>,
-        channels: Arc<dyn ChannelStore>,
-        messages: Arc<dyn MessageStore>,
-        roles: Arc<dyn RoleStore>,
-        overwrites: Arc<dyn OverwriteStore>,
+        speicher: Stores,
         ids: Arc<Generator>,
         events: Arc<dyn EventSink>,
         files: Arc<Files>,
     ) -> Self {
+        let Stores {
+            guilds,
+            channels,
+            messages,
+            roles,
+            overwrites,
+        } = speicher;
         // Nicht mehr `const`: die lesende Haelfte wird hier gebaut und nicht
         // hereingegeben. Sie aus denselben Speichern aufzubauen ist der
         // ganze Punkt — zwei `Visibility` mit verschiedenen Speichern waeren
