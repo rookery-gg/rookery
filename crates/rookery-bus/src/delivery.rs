@@ -2,6 +2,7 @@
 
 use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
 use rookery_chat::{Audience, Event};
+use rookery_files::FileKey;
 use rookery_proto::v1;
 
 use crate::subject;
@@ -81,6 +82,8 @@ fn guild(g: &Guild) -> v1::Guild {
         name: g.name.clone(),
         owner_id: g.owner_id.raw(),
         description: g.description.clone(),
+        icon: bild(g.icon.as_ref()),
+        banner: bild(g.banner.as_ref()),
     }
 }
 
@@ -90,12 +93,29 @@ fn guild(g: &Guild) -> v1::Guild {
 /// traegt, die sich aendern koennen: `owner_id` gehoert nicht dazu, solange
 /// es keine Eigentumsuebergabe gibt. Eine volle `Guild` zu schicken waere
 /// die Zusage, dass jedes Feld darin aktuell ist.
+///
+/// Logo und Banner gehoeren dagegen hierher: sie aendern sich, und es gibt
+/// darum kein eigenes Ereignis fuer sie — die Begruendung steht an den
+/// Feldern in `gateway.proto`.
 fn guild_update(g: &Guild) -> v1::GuildUpdate {
     v1::GuildUpdate {
         id: g.id.raw(),
         name: g.name.clone(),
         description: g.description.clone(),
+        icon: bild(g.icon.as_ref()),
+        banner: bild(g.banner.as_ref()),
     }
+}
+
+/// Ein Dateischluessel in Drahtform: der Leerstring heisst „keiner".
+///
+/// Vergleichbar mit [`eltern`], wo 0 „keine Kategorie" heisst — aber mit
+/// dem Leerstring und nicht mit einer Null, weil ein Schluessel kein
+/// Zahlenwert ist. Er ist 64 Hexzeichen lang, und der Leerstring ist keine
+/// gueltige Form davon; `optional` auf dem Draht waere darum ein
+/// zusaetzliches Feld fuer eine Unterscheidung, die die Form schon traegt.
+fn bild(key: Option<&FileKey>) -> String {
+    key.map(FileKey::as_str).unwrap_or_default().to_owned()
 }
 
 /// Eine geloeschte Gilde in der Drahtform — nur die ID.
@@ -181,6 +201,8 @@ mod tests {
             name: "Die Kraehen".to_owned(),
             owner_id: id(1),
             description: String::new(),
+            icon: None,
+            banner: None,
         }));
         let geliefert = delivery(&subject::meta(id(3)), d.clone()).unwrap();
         assert_eq!(geliefert.audience, Audience::Guild(id(3)));

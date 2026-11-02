@@ -4,24 +4,25 @@
 //! an der Gilde. Ein Kanal kennt seine Gilde, und ein zweites Mal `guild_id`
 //! im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
 
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{ChannelAttrs, ChannelKind, Page};
 use rookery_core::{ApiError, Error};
-use rookery_files::FileKey;
+use rookery_files::{FileKey, FilePurpose};
 use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
 use crate::dto::{
     ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody, GuildBody,
-    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
-    SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
+    GuildTemplateBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody,
+    RegisterBody, SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -69,6 +70,50 @@ where
             "/guilds/{guild_id}/members/@me",
             post(join_guild::<U, S, C>).delete(leave_guild::<U, S, C>),
         )
+        // Die Vorlagen, mit denen ein Server angelegt werden kann. Nur
+        // angemeldet und ohne weitere Pruefung: die Liste steht im Programm
+        // und haengt an keinem Server.
+        .route("/guild-templates", get(guild_templates::<U, S, C>))
+        // Serverlogo und Serverbanner.
+        //
+        // Der Rumpf ist **die Bildbytes roh**, kein `multipart/form-data`.
+        // Verworfen, obwohl multipart die uebliche Form eines Uploads ist:
+        // fuer genau eine Datei ohne Begleitfelder braeuchte es einen
+        // weiteren Parser und eine weitere Abhaengigkeit (`multer`, ueber
+        // das axum-Merkmal `multipart`), und im Browser ist
+        // `fetch(url, { method: "PUT", body: datei })` genau so kurz.
+        // Faellig wird multipart, sobald eine Anfrage mehrere Dateien
+        // **und** Felder tragen muss — also bei den Nachrichtenanhaengen.
+        //
+        // Die Groessengrenze steht **je Route** und nicht an der
+        // /api/v1-Ebene. An der Ebene haette sie auch /auth/register und
+        // jeden anderen JSON-Pfad von axums 2 MiB auf 8 MiB gehoben, und
+        // ein 8-MiB-JSON-Koerper in den Arbeitsspeicher zu lesen ist genau
+        // das, was eine Grenze verhindern soll. Hier greift sie mit der
+        // Grenze des jeweiligen Zwecks, bevor eine Zeile gelesen wird;
+        // `Files::store` prueft sie danach noch einmal gegen die wirkliche
+        // Laenge, weil ein Aufrufer ohne Router daran nicht vorbeikommen
+        // darf.
+        //
+        // Bewusste Luecke dabei: dieser 413 kommt von axum und nicht von
+        // `ApiError`, ist also **kein** `problem+json` — anders als der
+        // 413, den `Files::store` erzeugt, wenn der Koerper die Grenze
+        // seines Zwecks erst nach dem Lesen ueberschreitet. Beide zu
+        // vereinheitlichen braucht einen eigenen Extraktor, der die
+        // Ablehnung von `Bytes` abfaengt; das ist eine eigene Entscheidung
+        // und gehoert dorthin, wo noch mehr Routen Dateien annehmen.
+        .route(
+            "/guilds/{guild_id}/icon",
+            put(set_guild_icon::<U, S, C>)
+                .delete(clear_guild_icon::<U, S, C>)
+                .route_layer(DefaultBodyLimit::max(FilePurpose::Icon.max_bytes())),
+        )
+        .route(
+            "/guilds/{guild_id}/banner",
+            put(set_guild_banner::<U, S, C>)
+                .delete(clear_guild_banner::<U, S, C>)
+                .route_layer(DefaultBodyLimit::max(FilePurpose::Banner.max_bytes())),
+        )
         // Kanaele
         .route(
             "/guilds/{guild_id}/channels",
@@ -89,22 +134,6 @@ where
 
     // Dateien ausliefern. Ohne Anmeldung; die Begruendung steht am Handler.
     let v1 = v1.route("/files/{key}", get(file::<U, S, C>));
-
-    // Die Groesse des Anfragekoerpers, einmal fuer die ganze /api/v1-Ebene.
-    //
-    // axum begrenzt von sich aus auf 2 MiB. Das ist kleiner als ein Banner
-    // (8 MiB) und wuerde den Upload mit 413 abweisen, ohne dass eine Zeile
-    // unseres Codes daran beteiligt waere — und die Fehlersuche beginnt
-    // dann im falschen Crate. Umgekehrt ist ein Upload-Endpunkt ganz ohne
-    // Grenze eine offene Tuer: der Koerper landet im Arbeitsspeicher,
-    // bevor irgendeine Pruefung laeuft.
-    //
-    // Die Hochlade-Routen selbst gibt es noch nicht. Die Grenze steht
-    // trotzdem hier, weil sie sonst mit der ersten Route vergessen wird,
-    // und sie steht an der Ebene und nicht an der Route, damit die zweite
-    // Hochlade-Route sie nicht erneut braucht. Die genaue Grenze je Zweck
-    // prueft danach `Files::store`.
-    let v1 = v1.layer(DefaultBodyLimit::max(rookery_files::MAX_UPLOAD_BYTES));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -344,6 +373,116 @@ where
     let (user, _) = authenticate(&state, &headers).await?;
     let member = state.chat.join_guild(guild_id, user.id).await?;
     Ok((StatusCode::OK, Json(MemberBody::from(&member))))
+}
+
+/// Die Vorlagen, mit denen ein Server angelegt werden kann.
+///
+/// Angemeldet, aber ohne weitere Pruefung: die Liste steht im Programm und
+/// gehoert zu keinem Server. Damit kann ein Client die Auswahl anbieten,
+/// ohne die Namen zu doppeln — `POST /api/v1/guilds` liest dieselbe Liste.
+async fn guild_templates<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<GuildTemplateBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    authenticate(&state, &headers).await?;
+    Ok(Json(
+        rookery_chat::guild_templates()
+            .iter()
+            .map(GuildTemplateBody::from)
+            .collect(),
+    ))
+}
+
+// ── Serverlogo und Serverbanner ─────────────────────────────────────────
+
+/// Setzt das Serverlogo.
+///
+/// Der Rumpf sind die Bildbytes roh. Der `Content-Type` der Anfrage wird
+/// **ignoriert** — die Art kommt aus `rookery_files::sniff`, also aus den
+/// ersten Bytes: den Kopf setzt der Hochladende, und wer eine HTML-Datei
+/// als `image/png` ankuendigt, hat damit kein PNG gemacht.
+///
+/// Antwortet mit `200` und dem ganzen Server, nicht mit `204`: der Aufrufer
+/// braucht den neuen Schluessel, um das Bild anzuzeigen, und muesste sonst
+/// sofort wieder fragen.
+async fn set_guild_icon<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    bytes: Bytes,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .set_guild_icon(guild_id, user.id, bytes.to_vec())
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Entfernt das Serverlogo.
+///
+/// Entfernt nur den Verweis; die Bytes bleiben liegen. Der Grund steht im
+/// Modulkommentar von `rookery_files::store`.
+async fn clear_guild_icon<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state.chat.clear_guild_icon(guild_id, user.id).await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Setzt das Serverbanner. Wie [`set_guild_icon`], nur mit der groesseren
+/// Grenze.
+async fn set_guild_banner<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    bytes: Bytes,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .set_guild_banner(guild_id, user.id, bytes.to_vec())
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Entfernt das Serverbanner. Wie [`clear_guild_icon`].
+async fn clear_guild_banner<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state.chat.clear_guild_banner(guild_id, user.id).await?;
+    Ok(Json(GuildBody::from(&guild)))
 }
 
 // ── Kanaele ─────────────────────────────────────────────────────────────

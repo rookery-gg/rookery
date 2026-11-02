@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use rookery_core::Error;
+use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
@@ -175,6 +176,7 @@ pub struct Chat {
     messages: Arc<dyn MessageStore>,
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
+    files: Arc<Files>,
 }
 
 impl Chat {
@@ -183,6 +185,10 @@ impl Chat {
     /// `ids` ist derselbe Generator wie der des Anmeldedienstes, siehe
     /// `rookery_auth::Auth::ids_shared`. Zwei Generatoren mit derselben
     /// Knoten-ID in einem Prozess erzeugen doppelte Snowflakes.
+    ///
+    /// `files` ist derselbe Dateidienst, der auch in `AppState` steht. Ein
+    /// zweiter um denselben Speicher waere heute gleichwertig und beim
+    /// ersten Zwischenspeicher im Dienst nicht mehr.
     #[must_use]
     pub const fn new(
         guilds: Arc<dyn GuildStore>,
@@ -190,6 +196,7 @@ impl Chat {
         messages: Arc<dyn MessageStore>,
         ids: Arc<Generator>,
         events: Arc<dyn EventSink>,
+        files: Arc<Files>,
     ) -> Self {
         Self {
             guilds,
@@ -197,6 +204,7 @@ impl Chat {
             messages,
             ids,
             events,
+            files,
         }
     }
 
@@ -256,6 +264,11 @@ impl Chat {
             name,
             owner_id,
             description,
+            // Ohne Logo und ohne Banner. Beides wird nach dem Anlegen
+            // gesetzt — ein Bild reist nicht im JSON-Koerper, der den Server
+            // anlegt, sondern als Rumpf seiner eigenen Anfrage.
+            icon: None,
+            banner: None,
         };
         self.guilds.insert(guild.clone()).await?;
 
@@ -411,6 +424,146 @@ impl Chat {
             ))
             .await;
         Ok(updated)
+    }
+
+    /// Setzt das Serverlogo aus den hochgeladenen Bytes.
+    ///
+    /// **Nur der Besitzer.** Hier muss spaeter das Recht „Server verwalten"
+    /// greifen; bis es Rollen gibt, ist die Besitzerpruefung die *ganze*
+    /// Pruefung. Ein eigenes Platzhalter-Recht an dieser Stelle waere ein
+    /// halbes Rechtesystem, und das ist schlechter als keines — zumal
+    /// [`Chat::update_guild`] daneben genau dasselbe prueft.
+    ///
+    /// Die Reihenfolge ist der Kern dieser Methode: **zuerst** wird
+    /// geprueft, wer fragt, **danach** wird die Datei angenommen. Umgekehrt
+    /// koennte ein Fremder die Tabelle `files` mit Bildern fuellen, obwohl
+    /// er diesen Server nie aendern darf — und weil heute nichts
+    /// aufgeraeumt wird, blieben sie liegen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Besitzer ist (und nicht [`Error::Forbidden`]);
+    /// [`Error::PayloadTooLarge`] bei einem zu grossen Bild;
+    /// [`Error::InvalidArgument`], wenn die Bytes kein erlaubtes Bildformat
+    /// sind; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn set_guild_icon(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        bytes: Vec<u8>,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let datei = self.files.store(FilePurpose::Icon, bytes).await?;
+        let updated = self.guilds.set_icon(guild_id, Some(&datei.key)).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverlogo gesetzt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Entfernt das Serverlogo.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung.
+    ///
+    /// Entfernt wird nur der **Verweis**, nicht die Bytes. Warum, steht im
+    /// Modulkommentar von `rookery_files::store`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Besitzer ist; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn clear_guild_icon(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let updated = self.guilds.set_icon(guild_id, None).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverlogo entfernt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Setzt das Serverbanner aus den hochgeladenen Bytes.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung. Und dieselbe
+    /// Reihenfolge: erst pruefen, dann annehmen.
+    ///
+    /// Ein Banner darf groesser sein als ein Logo; die Grenze steht an
+    /// [`FilePurpose`].
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::set_guild_icon`].
+    pub async fn set_guild_banner(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        bytes: Vec<u8>,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let datei = self.files.store(FilePurpose::Banner, bytes).await?;
+        let updated = self.guilds.set_banner(guild_id, Some(&datei.key)).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverbanner gesetzt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Entfernt das Serverbanner.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung. Entfernt wird
+    /// nur der Verweis, nicht die Bytes.
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::clear_guild_icon`].
+    pub async fn clear_guild_banner(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let updated = self.guilds.set_banner(guild_id, None).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverbanner entfernt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Prueft, dass der Aufrufer Besitzer ist, und gibt die Gilde zurueck.
+    ///
+    /// Ein Nichtbesitzer bekommt [`Error::NotFound`] und nicht
+    /// [`Error::Forbidden`], auch wenn er Mitglied ist: `403` auf einen
+    /// Server, den es gibt, verraet, dass es ihn gibt.
+    async fn besitzer_von(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Guild, Error> {
+        let Some(guild) = self.guilds.by_id(guild_id).await? else {
+            return Err(Error::not_found("Server"));
+        };
+        if guild.owner_id != user_id {
+            return Err(Error::not_found("Server"));
+        }
+        Ok(guild)
+    }
+
+    /// Verteilt die geaenderte Gilde an ihre Mitglieder.
+    ///
+    /// `GuildUpdate` und kein eigenes Ereignis fuer Logo und Banner: die
+    /// Begruendung steht an den neuen Feldern in `gateway.proto` — das
+    /// Ereignis traegt die ganze Gilde, und ein zweiter Weg fuer dieselbe
+    /// Tatsache muesste von jedem Client behandelt werden.
+    async fn branding_verteilen(&self, guild_id: Snowflake, guild: &Guild, was: &'static str) {
+        tracing::info!(%guild_id, "{was}");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::GuildUpdate(guild.clone()),
+            ))
+            .await;
     }
 
     /// Loescht eine Gilde samt aller Kanaele, Nachrichten und Mitglieder.

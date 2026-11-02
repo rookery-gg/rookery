@@ -194,15 +194,20 @@ where
     //
     // Ein Generator, zwei Dienste: zwei Generatoren mit derselben Knoten-ID
     // erzeugen in derselben Millisekunde dieselben IDs.
+    // Ein Dateidienst, zwei Benutzer: der Chat-Dienst legt Serverlogo und
+    // -banner darueber ab, die REST-API liefert sie darueber aus. Ein
+    // zweiter um denselben Speicher waere heute gleichwertig und beim ersten
+    // Zwischenspeicher im Dienst nicht mehr.
+    let dateien = Arc::new(Files::new(files));
+
     let chat = Arc::new(Chat::new(
         Arc::clone(&guilds),
         channels,
         messages,
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
+        Arc::clone(&dateien),
     ));
-
-    let dateien = Arc::new(Files::new(files));
 
     let api = rookery_api::router(rookery_api::AppState::new(
         Arc::clone(&auth),

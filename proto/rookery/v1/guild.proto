@@ -23,6 +23,16 @@ message Guild {
   fixed64 owner_id = 3;
   // Beschreibung der Gilde, frei formatiert.
   string description = 4;
+  // Das Serverlogo: der Dateischluessel, also der SHA-256 des Inhalts.
+  // Leerstring heisst "keins".
+  //
+  // Der Schluessel und keine fertige Adresse. Eine Basisadresse in jede
+  // Nachricht zu backen bindet sie an eine Bereitstellung — hinter einem
+  // anderen Namen oder einem CDN waere sie falsch. Der Client setzt
+  // `/api/v1/files/{key}` selbst zusammen.
+  string icon = 5;
+  // Das Serverbanner, derselbe Aufbau wie `icon`.
+  string banner = 6;
 }
 
 // Die Mitgliedschaft eines Nutzers in einer Gilde.

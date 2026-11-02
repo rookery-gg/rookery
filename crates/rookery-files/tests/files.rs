@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use rookery_files::{
     sniff, FileKey, FileKind, FilePurpose, FileStore, Files, MemoryFileStore, StoredFile,
-    MAX_UPLOAD_BYTES,
 };
 
 /// Ein Dienst mit frischem Speicher.
@@ -142,16 +141,16 @@ async fn die_groesse_wird_vor_der_art_geprueft() {
 }
 
 #[test]
-fn ein_banner_darf_mehr_als_ein_logo_und_beides_passt_in_die_routergrenze() {
+fn ein_banner_darf_mehr_als_ein_logo() {
     assert_eq!(FilePurpose::Icon.max_bytes(), 2 * 1024 * 1024);
     assert_eq!(FilePurpose::Banner.max_bytes(), 8 * 1024 * 1024);
 
-    // MAX_UPLOAD_BYTES ist die Grenze am Router und muss darum das Maximum
-    // ueber alle Zwecke sein — waere sie kleiner, waere der grosszuegigste
-    // Zweck nicht erreichbar.
-    assert_eq!(MAX_UPLOAD_BYTES, 8 * 1024 * 1024);
+    // Die Zahlen stehen hier ausgeschrieben, damit ein Tippfehler in
+    // `max_bytes` auffaellt und nicht nur eine Beziehung zwischen zwei
+    // Werten, die beide falsch sein koennen. Und kein Zweck darf 0 sein:
+    // das waere eine Grenze, an der jeder Upload scheitert.
     for zweck in FilePurpose::ALL.iter().copied() {
-        assert!(zweck.max_bytes() <= MAX_UPLOAD_BYTES, "{zweck:?}");
+        assert!(zweck.max_bytes() > 0, "{zweck:?}");
     }
 }
 

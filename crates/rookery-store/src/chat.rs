@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use rookery_chat::model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
 use rookery_chat::store::{ChannelStore, GuildStore, MessageStore};
 use rookery_core::Error;
+use rookery_files::FileKey;
 use rookery_id::Snowflake;
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row as _;
@@ -27,17 +28,64 @@ impl PgGuildStore {
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Setzt eine der beiden Bildspalten und liest die Gilde zurueck.
+    ///
+    /// Der Spaltenname kommt als `&'static str` aus den beiden Aufrufern
+    /// darunter und **nie** aus einer Anfrage — anders waere das eine
+    /// Einladung zur SQL-Injektion, und ein Platzhalter hilft nicht: ein
+    /// Spaltenname ist in SQL keiner. Zwei ausgeschriebene UPDATEs waeren
+    /// hier auch richtig; diese Form hat eine Stelle weniger, an der das
+    /// Zuruecklesen vergessen wird.
+    async fn setze_spalte(
+        &self,
+        spalte: &'static str,
+        id: Snowflake,
+        key: Option<&FileKey>,
+    ) -> Result<Guild, Error> {
+        sqlx::query(&format!("UPDATE guilds SET {spalte} = $1 WHERE id = $2"))
+            .bind(key.map(FileKey::as_str))
+            .bind(to_db(id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        // Wie bei `update`: nach dem Schreiben zuruecklesen. Fehlt die Gilde
+        // danach, hat jemand dazwischen geloescht — dann ist not_found die
+        // richtige Antwort.
+        self.by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Server"))
+    }
 }
 
 /// Liest eine Gilde aus einer Zeile.
 fn guild_from_row(row: &PgRow) -> Result<Guild, Error> {
     let lesefehler = |e: sqlx::Error| Error::internal(format!("guilds-Zeile: {e}"));
+    let icon: Option<String> = row.try_get("icon_key").map_err(lesefehler)?;
+    let banner: Option<String> = row.try_get("banner_key").map_err(lesefehler)?;
     Ok(Guild {
         id: from_db(row.try_get("id").map_err(lesefehler)?),
         name: row.try_get("name").map_err(lesefehler)?,
         owner_id: from_db(row.try_get("owner_id").map_err(lesefehler)?),
         description: row.try_get("description").map_err(lesefehler)?,
+        // Durch FileKey::parse und nicht direkt in den Typ hinein: in der
+        // Spalte steht `text`, und was dort steht, hat nur diese Kiste
+        // geschrieben — aber das ist eine Annahme und keine Pruefung. Ein
+        // unbrauchbarer Wert ist darum Error::Internal: er heisst, dass
+        // jemand von Hand in die Tabelle geschrieben hat.
+        icon: schluessel(icon.as_deref(), "icon_key")?,
+        banner: schluessel(banner.as_deref(), "banner_key")?,
     })
+}
+
+/// Liest einen Dateischluessel aus einem Spaltenwert; NULL heisst "keiner".
+fn schluessel(roh: Option<&str>, spalte: &str) -> Result<Option<FileKey>, Error> {
+    roh.map(|s| {
+        FileKey::parse(s)
+            .map_err(|_| Error::internal(format!("guilds.{spalte} ist kein Dateischluessel: {s}")))
+    })
+    .transpose()
 }
 
 /// Liest eine Mitgliedschaft aus einer Zeile.
@@ -55,6 +103,14 @@ fn member_from_row(row: &PgRow) -> Result<GuildMember, Error> {
 ///
 /// `joined_at` kommt als Millisekunden heraus, damit das Modell keine
 /// Zeitbibliothek braucht — dieselbe Umrechnung wie bei den Sitzungen.
+/// Der gemeinsame Anfang aller Gildenabfragen.
+///
+/// Ausgeschrieben und kein `SELECT *`: so faellt eine neue Spalte, die
+/// `guild_from_row` noch nicht kennt, nicht erst beim Lesen auf — und
+/// umgekehrt bricht eine Spalte, die hier fehlt, sofort jede Abfrage.
+const SELECT_GUILD: &str =
+    "SELECT id, name, owner_id, description, icon_key, banner_key FROM guilds";
+
 const SELECT_MEMBER: &str = "SELECT guild_id, user_id,
             (EXTRACT(EPOCH FROM joined_at) * 1000)::bigint AS joined_ms
      FROM guild_members";
@@ -62,19 +118,29 @@ const SELECT_MEMBER: &str = "SELECT guild_id, user_id,
 #[async_trait]
 impl GuildStore for PgGuildStore {
     async fn insert(&self, guild: Guild) -> Result<(), Error> {
-        sqlx::query("INSERT INTO guilds (id, name, owner_id, description) VALUES ($1, $2, $3, $4)")
-            .bind(to_db(guild.id))
-            .bind(&guild.name)
-            .bind(to_db(guild.owner_id))
-            .bind(&guild.description)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| db_error(e, "Server existiert schon"))?;
+        // Logo und Banner stehen mit im INSERT, obwohl der Dienst eine neue
+        // Gilde immer ohne anlegt. Andernfalls waere `insert` die eine
+        // Stelle, die ein gesetztes Feld des Modells stillschweigend
+        // verliert — und ein Aufrufer, der eine Gilde mit Logo einfuegt
+        // (ein Import, ein Test), bekaeme sie ohne zurueck.
+        sqlx::query(
+            "INSERT INTO guilds (id, name, owner_id, description, icon_key, banner_key)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(to_db(guild.id))
+        .bind(&guild.name)
+        .bind(to_db(guild.owner_id))
+        .bind(&guild.description)
+        .bind(guild.icon.as_ref().map(FileKey::as_str))
+        .bind(guild.banner.as_ref().map(FileKey::as_str))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_error(e, "Server existiert schon"))?;
         Ok(())
     }
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Guild>, Error> {
-        let row = sqlx::query("SELECT id, name, owner_id, description FROM guilds WHERE id = $1")
+        let row = sqlx::query(&format!("{SELECT_GUILD} WHERE id = $1"))
             .bind(to_db(id))
             .fetch_optional(&self.pool)
             .await
@@ -160,6 +226,14 @@ impl GuildStore for PgGuildStore {
         self.by_id(id)
             .await?
             .ok_or_else(|| Error::not_found("Server"))
+    }
+
+    async fn set_icon(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        self.setze_spalte("icon_key", id, key).await
+    }
+
+    async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        self.setze_spalte("banner_key", id, key).await
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {

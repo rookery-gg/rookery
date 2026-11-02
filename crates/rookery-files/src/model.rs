@@ -63,19 +63,31 @@ pub enum FilePurpose {
 }
 
 impl FilePurpose {
-    /// Alle Zwecke, in der Reihenfolge ihrer Grenzen.
+    /// Alle Zwecke, damit ein Test ueber sie laufen kann.
     ///
-    /// Die Liste gibt es nur fuer [`MAX_UPLOAD_BYTES`]. Sie ist die eine
-    /// bewusste Luecke dieser Datei: eine neue **Art** faellt in
-    /// [`FileKind::as_mime`] als Uebersetzungsfehler auf, ein neuer **Zweck**
-    /// faellt hier nicht auf — er wuerde nur aus der Hoechstgrenze
-    /// herausfallen. Darum steht die Liste direkt neben
-    /// [`FilePurpose::max_bytes`] und nicht irgendwo sonst.
+    /// Sie ist die eine bewusste Luecke dieser Datei: eine neue **Art**
+    /// faellt in [`FileKind::as_mime`] als Uebersetzungsfehler auf, ein
+    /// neuer **Zweck** faellt hier nicht auf — wer einen hinzufuegt und die
+    /// Liste vergisst, nimmt ihn nur aus der Pruefung heraus. Darum steht
+    /// sie direkt neben [`FilePurpose::max_bytes`] und nicht irgendwo sonst.
     pub const ALL: &'static [Self] = &[Self::Icon, Self::Banner];
 
     /// Die groesste Datei, die fuer diesen Zweck angenommen wird.
     ///
-    /// Zahlen und kein Konfigurationswert: siehe [`MAX_UPLOAD_BYTES`].
+    /// Zahlen und **kein** Wert in `rookery_core::Config`: eine Grenze ist
+    /// eine Eigenschaft des Formats, ein Schalter waere die Gelegenheit, 0
+    /// oder ein Gigabyte einzutragen — das erste macht jeden Upload
+    /// unmoeglich, das zweite den Prozess angreifbar, und beides faellt
+    /// erst im Betrieb auf. Was Betreiber wirklich begrenzen wollen, ist
+    /// der Platz je Server; dieses Kontingent steht in der Roadmap und
+    /// bringt dann seine eigene Konfiguration mit, samt Zaehlung und
+    /// Fehlermeldung.
+    ///
+    /// Die Grenze gilt zweimal: die Hochlade-Route setzt sie als
+    /// `DefaultBodyLimit`, damit ein zu grosser Koerper gar nicht gelesen
+    /// wird, und [`crate::Files::store`] prueft sie noch einmal gegen die
+    /// wirkliche Laenge — ein Aufrufer ohne Router darf daran nicht
+    /// vorbeikommen.
     #[must_use]
     pub const fn max_bytes(self) -> usize {
         match self {
@@ -90,33 +102,16 @@ impl FilePurpose {
     }
 }
 
-/// Die groesste Nutzlast, die ueberhaupt angenommen wird — das Maximum ueber
-/// alle Zwecke.
-///
-/// Das ist die Grenze, die der Router setzt: er weiss beim Lesen des Koerpers
-/// noch nicht, welchen Zweck die Anfrage hat, und muss trotzdem irgendwo
-/// aufhoeren zu lesen. Die genaue Grenze je Zweck prueft danach
-/// [`crate::Files::store`].
-///
-/// Eine Konstante und **kein** Wert in `rookery_core::Config`: eine Grenze
-/// ist eine Eigenschaft des Formats, ein Schalter waere die Gelegenheit, 0
-/// oder ein Gigabyte einzutragen — das erste macht jeden Upload unmoeglich,
-/// das zweite den Prozess angreifbar, und beides faellt erst im Betrieb auf.
-/// Was Betreiber wirklich begrenzen wollen, ist der Platz je Server; dieses
-/// Kontingent steht in der Roadmap und bringt dann seine eigene
-/// Konfiguration mit, samt Zaehlung und Fehlermeldung.
-pub const MAX_UPLOAD_BYTES: usize = {
-    let mut max = 0;
-    let mut i = 0;
-    while i < FilePurpose::ALL.len() {
-        let grenze = FilePurpose::ALL[i].max_bytes();
-        if grenze > max {
-            max = grenze;
-        }
-        i += 1;
-    }
-    max
-};
+// Hier stand eine Konstante MAX_UPLOAD_BYTES: das Maximum ueber alle
+// Zwecke, als eine Grenze fuer die ganze /api/v1-Ebene. Sie ist weg, und
+// zwar nicht aus Ordnungsliebe. Eine Grenze an der Ebene hat auch
+// /auth/register und jeden anderen JSON-Pfad von axums 2 MiB auf 8 MiB
+// gehoben — eine Erlaubnis fuer Pfade, die keine Datei annehmen. Seit jede
+// Hochlade-Route die Grenze ihres Zwecks selbst setzt, hatte die Konstante
+// keinen Nutzer mehr ausser ihrem eigenen Test, und eine oeffentliche
+// Konstante, die niemand benutzt, ist eine Zusage, die niemand einloest.
+// Wer eine Obergrenze ueber alle Zwecke braucht, bildet sie aus
+// FilePurpose::ALL an der Stelle, die sie braucht.
 
 /// Erkennt die Art einer Datei an ihren ersten Bytes.
 ///

@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use rookery_core::Error;
+use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
 use crate::model::{Channel, Guild, GuildMember, Message, Page};
@@ -45,6 +46,30 @@ pub trait GuildStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn update(&self, id: Snowflake, name: &str, description: &str) -> Result<Guild, Error>;
+
+    /// Setzt oder entfernt das Serverlogo und gibt die Gilde zurueck.
+    ///
+    /// `None` entfernt den Verweis. Die Bytes bleiben liegen; der Grund
+    /// steht im Modulkommentar von `rookery_files::store`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn die Gilde nicht existiert;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_icon(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error>;
+
+    /// Setzt oder entfernt das Serverbanner und gibt die Gilde zurueck.
+    ///
+    /// Eine zweite Methode und nicht ein Parameter an [`GuildStore::update`]:
+    /// Logo und Banner werden einzeln gesetzt und einzeln entfernt, und eine
+    /// Methode mit zwei `Option<Option<FileKey>>` — aussen "anfassen oder
+    /// nicht", innen "setzen oder entfernen" — waere an der Aufrufstelle
+    /// nicht zu lesen.
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`GuildStore::set_icon`].
+    async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error>;
 
     /// Loescht eine Gilde.
     ///
@@ -218,6 +243,14 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
         (**self).update(id, name, description).await
     }
 
+    async fn set_icon(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        (**self).set_icon(id, key).await
+    }
+
+    async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        (**self).set_banner(id, key).await
+    }
+
     async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
         (**self).delete(id).await
     }
@@ -349,6 +382,24 @@ impl GuildStore for MemoryGuildStore {
             .ok_or_else(|| Error::not_found("Server"))?;
         guild.name = name.to_owned();
         guild.description = description.to_owned();
+        Ok(guild.clone())
+    }
+
+    async fn set_icon(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Server"))?;
+        guild.icon = key.cloned();
+        Ok(guild.clone())
+    }
+
+    async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Server"))?;
+        guild.banner = key.cloned();
         Ok(guild.clone())
     }
 

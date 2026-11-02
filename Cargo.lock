@@ -1483,6 +1483,7 @@ dependencies = [
  "prost",
  "rookery-chat",
  "rookery-core",
+ "rookery-files",
  "rookery-id",
  "rookery-proto",
  "tokio",
@@ -1507,6 +1508,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "rookery-core",
+ "rookery-files",
  "rookery-id",
  "tokio",
  "tracing",

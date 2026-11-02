@@ -92,6 +92,20 @@ pub struct GuildBody {
     pub owner_id: Snowflake,
     /// Zeitpunkt der Gruendung, aus der ID gelesen.
     pub created_at_ms: u64,
+    /// Der Schluessel des Serverlogos, nur wenn eines gesetzt ist.
+    ///
+    /// Der **Schluessel** und keine fertige Adresse. Eine Basisadresse in
+    /// jede Antwort zu backen bindet die Antwort an eine Bereitstellung —
+    /// hinter einem anderen Namen, einem Pfadpraefix oder einem CDN waere
+    /// sie falsch, und sie steht dann in jedem Zwischenspeicher. Der Client
+    /// setzt `/api/v1/files/{key}` selbst zusammen; die Regel dafuer steht
+    /// an einer Stelle in `clients/core`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Der Schluessel des Serverbanners, nur wenn eines gesetzt ist. Wie
+    /// [`GuildBody::icon`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
 }
 
 impl From<&rookery_chat::Guild> for GuildBody {
@@ -102,6 +116,56 @@ impl From<&rookery_chat::Guild> for GuildBody {
             description: g.description.clone(),
             owner_id: g.owner_id,
             created_at_ms: g.created_at_ms(),
+            icon: g.icon.as_ref().map(|k| k.as_str().to_owned()),
+            banner: g.banner.as_ref().map(|k| k.as_str().to_owned()),
+        }
+    }
+}
+
+/// Eine Vorlage fuer die Erstbelegung eines Servers, wie sie die API zeigt.
+///
+/// Dieselben Felder wie [`rookery_chat::GuildTemplate`], nur als eigene
+/// Form: dort sind sie `&'static str`, und ein `derive(Serialize)` auf dem
+/// Dienstyp waere eine oeffentliche Zusage ueber einen Typ, der dem Dienst
+/// gehoert.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildTemplateBody {
+    /// Der technische Name. Genau dieser Wert gehoert ins Feld `template`
+    /// von `POST /api/v1/guilds`.
+    pub name: String,
+    /// Der Titel fuer die Auswahl in der Oberflaeche.
+    pub title: String,
+    /// Kanaele, die in keiner Kategorie stehen.
+    pub channels: Vec<String>,
+    /// Die Kategorien, in der Reihenfolge, in der sie entstehen.
+    pub categories: Vec<TemplateCategoryBody>,
+}
+
+/// Eine Kategorie einer Vorlage samt ihrer Kanaele.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateCategoryBody {
+    /// Name der Kategorie.
+    pub name: String,
+    /// Die Kanaele dieser Kategorie, in der Reihenfolge ihrer Entstehung.
+    pub channels: Vec<String>,
+}
+
+impl From<&rookery_chat::GuildTemplate> for GuildTemplateBody {
+    fn from(t: &rookery_chat::GuildTemplate) -> Self {
+        Self {
+            name: t.name.to_owned(),
+            title: t.title.to_owned(),
+            channels: t.channels.iter().map(|c| (*c).to_owned()).collect(),
+            categories: t.categories.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<&rookery_chat::TemplateCategory> for TemplateCategoryBody {
+    fn from(k: &rookery_chat::TemplateCategory) -> Self {
+        Self {
+            name: k.name.to_owned(),
+            channels: k.channels.iter().map(|c| (*c).to_owned()).collect(),
         }
     }
 }

@@ -8,8 +8,9 @@
 //! Was hier **nicht** steht:
 //!
 //! - **Die Hochlade-Routen.** Diese Kiste nimmt `Vec<u8>` und einen Zweck;
-//!   wer daraus eine `multipart/form-data`-Anfrage macht und wer sie darf,
-//!   entscheidet die REST-API.
+//!   in welcher Form sie ueber die Leitung kommen und wer sie hochladen
+//!   darf, entscheidet die REST-API — fuer Logo und Banner eines Servers
+//!   heute als roher Anfragekoerper, mit der Begruendung an den Routen.
 //! - **Verweise.** Dass ein Server dieses Logo hat, steht in seiner Zeile
 //!   und nicht hier. Diese Kiste kennt nur Bytes unter einem Hash — darum
 //!   kennt sie auch keine Snowflakes und keine Mitgliedschaft.
@@ -31,6 +32,6 @@ pub mod store;
 
 mod service;
 
-pub use model::{sniff, FileKey, FileKind, FilePurpose, StoredFile, MAX_UPLOAD_BYTES};
+pub use model::{sniff, FileKey, FileKind, FilePurpose, StoredFile};
 pub use service::Files;
 pub use store::{FileStore, MemoryFileStore};
