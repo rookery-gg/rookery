@@ -710,6 +710,48 @@ async fn ein_neuer_kanal_bleibt_verborgen_wenn_niemand_ihn_sehen_darf() {
 }
 
 #[tokio::test]
+async fn ein_neuer_kanal_erreicht_auch_eine_warme_sitzung() {
+    // Der Fall, den die gepruefte Sichtbarkeit beinahe verschluckt haette:
+    // die Menge der sichtbaren Kanaele liegt in der Sitzung und wird beim
+    // ersten Inhalt geladen. Ein Kanal, der **danach** entsteht, steht in
+    // dieser Menge nicht -- gepruefft wie eine Nachricht waere sein
+    // `CHANNEL_CREATE` damit bei jedem Socket weggefallen, der in diesem
+    // Server schon etwas gesehen hat. Kein Leck, aber eine Kanalliste, die
+    // erst beim Neuladen stimmt.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, offen) = gilde_mit_kanal(&w, &a).await;
+    w.post(
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        Some(&b),
+        json!({}),
+    )
+    .await;
+
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    // Erst Inhalt: danach ist die Menge geladen und warm.
+    schreiben(&w, &a, &offen, "hallo").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "hallo");
+
+    // Und nun ein Kanal, den diese Menge nicht kennen kann.
+    let neu = kanal(&w, &a, &gilde_id, "neues-thema").await;
+    let (_, e) = dispatch(&mut sb).await;
+    let v1::dispatch::Event::ChannelCreate(c) = e else {
+        panic!("kein CHANNEL_CREATE in der warmen Sitzung: {e:?}");
+    };
+    assert_eq!(c.id.to_string(), neu);
+
+    // Und er ist jetzt auch benutzbar: die Menge wurde mit der Pruefung neu
+    // gerechnet und nicht nur fuer dieses eine Ereignis.
+    schreiben(&w, &a, &neu, "erste Zeile").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "erste Zeile");
+}
+
+#[tokio::test]
 async fn eine_freigabe_laesst_die_naechste_nachricht_durch() {
     // Der Beweis fuer die Invalidierung in der einen Richtung: die Menge der
     // sichtbaren Kanaele liegt in der Sitzung, und ohne das
