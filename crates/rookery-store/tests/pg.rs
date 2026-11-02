@@ -1135,12 +1135,13 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
         assert_eq!(seite[0].guild_id, gilde.id);
     }
 
-    // Und die Kanalliste steht fuer beide.
+    // Und die Kanalliste steht fuer beide. Zwei Eintraege, nicht einer:
+    // der erste kam beim Anlegen der Gilde mit, damit niemand in einer
+    // leeren Gilde landet, der zweite ist der hier angelegte.
     for leser in [a, b] {
-        assert_eq!(
-            chat.channels(gilde.id, leser).await.unwrap(),
-            vec![kanal.clone()]
-        );
+        let liste = chat.channels(gilde.id, leser).await.unwrap();
+        assert_eq!(liste.len(), 2, "{leser}");
+        assert_eq!(liste[1], kanal, "{leser}");
     }
 
     db.aufraeumen().await;
