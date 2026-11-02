@@ -5,9 +5,12 @@
 
 use std::sync::Arc;
 
+use rookery_chat::model::normalize_channel_name;
 use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Audience, ChannelAttrs, ChannelKind, Chat, Event, RecordedEvents};
+use rookery_chat::{
+    guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Event, RecordedEvents,
+};
 use rookery_id::{Generator, Snowflake};
 
 /// Ein Dienst mit frischem Speicher, dazu die Mitschrift seiner Ereignisse.
@@ -512,4 +515,250 @@ async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {
     assert!(events.next().is_some());
     assert!(events.next().is_some());
     assert!(events.is_empty());
+}
+
+/// Legt einen Server mit `vorlage` an und gibt dessen Kanalliste so
+/// zurueck, wie ein Client sie bekommt: flach und nach `position`
+/// sortiert.
+async fn kanaele(vorlage: Option<&str>) -> Vec<Channel> {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", vorlage)
+        .await
+        .unwrap();
+    chat.channels(gilde.id, a).await.unwrap()
+}
+
+/// Beschreibt eine Kanalliste als Pfade: eine Kategorie endet auf `/`, ein
+/// Kanal darunter steht hinter dem Namen seiner Kategorie. Damit steht die
+/// erwartete Struktur im Test und nicht eine Reihe von IDs.
+fn struktur(liste: &[Channel]) -> Vec<String> {
+    liste
+        .iter()
+        .map(|c| match (c.kind, c.parent_id) {
+            (ChannelKind::Category, _) => format!("{}/", c.name),
+            (_, Some(eltern)) => {
+                let kategorie = liste
+                    .iter()
+                    .find(|k| k.id == eltern)
+                    .expect("die Elternkategorie steht in derselben Liste");
+                format!("{}/{}", kategorie.name, c.name)
+            }
+            (_, None) => c.name.clone(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn die_vier_vorlagen_legen_ihre_kategorien_und_kanaele_an() {
+    assert_eq!(
+        struktur(&kanaele(Some("gaming")).await),
+        vec![
+            "allgemein",
+            "spiele/",
+            "spiele/spielsuche",
+            "spiele/tipps",
+            "spiele/neuigkeiten",
+            "organisation/",
+            "organisation/termine",
+            "organisation/turniere",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("schule")).await),
+        vec![
+            "allgemein",
+            "unterricht/",
+            "unterricht/mathe",
+            "unterricht/deutsch",
+            "unterricht/sprachen",
+            "unterricht/naturwissenschaften",
+            "lernen/",
+            "lernen/hausaufgaben",
+            "lernen/klausuren",
+            "lernen/lerngruppen",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("freunde")).await),
+        vec![
+            "allgemein",
+            "alltag/",
+            "alltag/plaudern",
+            "alltag/musik",
+            "alltag/essen",
+            "planung/",
+            "planung/termine",
+            "planung/unternehmungen",
+            "planung/urlaub",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("clubs")).await),
+        vec![
+            "allgemein",
+            "mitglieder/",
+            "mitglieder/vorstellungen",
+            "mitglieder/ideen",
+            "termine/",
+            "termine/treffen",
+            "termine/veranstaltungen",
+            "organisation/",
+            "organisation/aufgaben",
+            "organisation/protokolle",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn vorlagenkanaele_haengen_unter_ihrer_kategorie() {
+    for vorlage in guild_templates() {
+        let liste = kanaele(Some(vorlage.name)).await;
+
+        for kategorie in vorlage.categories {
+            let eltern = liste
+                .iter()
+                .find(|c| c.kind == ChannelKind::Category && c.name == kategorie.name)
+                .unwrap_or_else(|| {
+                    panic!("{}: die Kategorie {} fehlt", vorlage.name, kategorie.name)
+                });
+            let darunter: Vec<&str> = liste
+                .iter()
+                .filter(|c| c.parent_id == Some(eltern.id))
+                .map(|c| c.name.as_str())
+                .collect();
+            assert_eq!(darunter.as_slice(), kategorie.channels, "{}", vorlage.name);
+        }
+
+        // Die Gegenrichtung: was eine `parent_id` hat, haengt an einem
+        // Kanal der Art `Category`. Ein Textkanal unter einem Textkanal
+        // waere eine Verschachtelung, die es im Modell nicht gibt --
+        // `create_channel` lehnt sie ab, und eine Vorlage, die den Speicher
+        // direkt belegt, darf sie erst recht nicht erzeugen.
+        for kanal in &liste {
+            if let Some(eltern) = kanal.parent_id {
+                let kategorie = liste.iter().find(|c| c.id == eltern).unwrap_or_else(|| {
+                    panic!("{}: Eltern von {} fehlen", vorlage.name, kanal.name)
+                });
+                assert_eq!(
+                    kategorie.kind,
+                    ChannelKind::Category,
+                    "{}: {} haengt an {}",
+                    vorlage.name,
+                    kanal.name,
+                    kategorie.name,
+                );
+            }
+        }
+
+        // `position` zaehlt in Anzeigereihenfolge hoch, ueber Kategorien und
+        // ihre Kanaele hinweg: so liest auch ein Client die Liste richtig,
+        // der noch nicht nach `parent_id` gruppiert.
+        for (idx, kanal) in liste.iter().enumerate() {
+            assert_eq!(
+                kanal.position,
+                i32::try_from(idx).unwrap(),
+                "{}: {}",
+                vorlage.name,
+                kanal.name,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn keine_vorlage_legt_einen_sprachkanal_an() {
+    // `create_channel` lehnt `Voice` ab, solange es keine
+    // Sprachuebertragung gibt. Eine Vorlage, die den Speicher direkt
+    // belegt, geht an dieser Pruefung vorbei -- gerade die Gaming-Vorlage,
+    // in der man zuerst einen Sprachkanal erwartet, darf darum keinen
+    // mitbringen.
+    for vorlage in guild_templates() {
+        for kanal in kanaele(Some(vorlage.name)).await {
+            assert_ne!(
+                kanal.kind,
+                ChannelKind::Voice,
+                "{}: {}",
+                vorlage.name,
+                kanal.name,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn die_vorlage_leer_legt_keinen_kanal_an() {
+    // Ohne Vorlage entsteht `allgemein`. `leer` ist damit der einzige Weg
+    // zu einem Server ohne jeden Kanal -- und wer die Struktur selbst baut,
+    // will genau den.
+    assert!(kanaele(Some("leer")).await.is_empty());
+}
+
+#[tokio::test]
+async fn ohne_vorlage_entsteht_allgemein() {
+    let liste = kanaele(None).await;
+    assert_eq!(struktur(&liste), vec!["allgemein"]);
+    assert_eq!(liste[0].kind, ChannelKind::Text);
+    assert_eq!(liste[0].parent_id, None, "in keiner Kategorie");
+    assert_eq!(liste[0].position, 0);
+}
+
+#[tokio::test]
+async fn eine_unbekannte_vorlage_nennt_das_feld_template() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+
+    // `gemeinschaft` und `projekt` waren Vorlagen und sind keine mehr; wer
+    // sie wieder einbaut, soll an diesem Test vorbeimuessen.
+    for name in ["gilde", "gemeinschaft", "projekt", ""] {
+        let err = chat
+            .create_guild(a, "Die Kraehen", "", Some(name))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{name:?}");
+        assert_eq!(
+            err.to_problem().field.as_deref(),
+            Some("template"),
+            "{name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn die_vorlagenliste_ist_die_auswahl_des_clients() {
+    let namen: Vec<&str> = guild_templates().iter().map(|t| t.name).collect();
+    assert_eq!(namen, vec!["gaming", "schule", "freunde", "clubs", "leer"]);
+
+    for vorlage in guild_templates() {
+        assert!(!vorlage.title.is_empty(), "{}", vorlage.name);
+        for kategorie in vorlage.categories {
+            assert!(
+                !kategorie.channels.is_empty(),
+                "{}: die Kategorie {} ist leer",
+                vorlage.name,
+                kategorie.name,
+            );
+        }
+
+        // Jeder Name einer Vorlage muss die Kanalnamenspruefung bestehen:
+        // `create_guild` belegt den Speicher direkt, ein zu langer oder
+        // leerer Name faellt also erst dem Nutzer auf.
+        let alle = vorlage
+            .channels
+            .iter()
+            .chain(vorlage.categories.iter().map(|k| &k.name))
+            .chain(vorlage.categories.iter().flat_map(|k| k.channels.iter()));
+        for name in alle {
+            assert_eq!(
+                normalize_channel_name(name).unwrap(),
+                *name,
+                "{}",
+                vorlage.name
+            );
+        }
+    }
 }

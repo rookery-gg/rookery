@@ -34,4 +34,4 @@ mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
-pub use service::Chat;
+pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};
