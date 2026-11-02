@@ -233,6 +233,60 @@ where
         self.sessions.delete(session_id).await
     }
 
+    /// Aendert das Passwort.
+    ///
+    /// Praeft das alte Passwort, schreibt den Hash des neuen und beendet
+    /// alle **anderen** Sitzungen dieses Nutzers. Die angegebene
+    /// `aktuelle_session` bleibt aktiv — der Wechsel ist ja gerade das
+    /// Mittel gegen einen fremden Zugriff.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Unauthenticated`] bei falschem alten Passwort,
+    /// [`Error::InvalidArgument`] bei unbrauchbarem neuen Passwort.
+    pub async fn change_password(
+        &self,
+        user_id: Snowflake,
+        session_id: Snowflake,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<u64, Error> {
+        // Altes Passwort pruefen.
+        let user = self
+            .users
+            .by_id(user_id)
+            .await?
+            .ok_or_else(|| Error::Unauthenticated("Sitzung ungueltig".to_owned()))?;
+
+        if !self.passwords.verify(old_password, &user.password_hash) {
+            tracing::info!(user_id = %user_id, "Passwortwechsel mit falschem Altpasswort");
+            return Err(Error::Unauthenticated(
+                "Nutzername, E-Mail-Adresse oder Passwort falsch".to_owned(),
+            ));
+        }
+
+        // Neues Passwort validieren und hashen.
+        Passwords::check(new_password)?;
+        let new_hash = self.passwords.hash(new_password)?;
+
+        // Hash im Speicher schreiben.
+        let mut user = user;
+        user.password_hash = new_hash;
+        self.users.insert(user).await?;
+
+        // Alle anderen Sitzungen beenden, die aktuelle laesst.
+        let andere = self.andere_beenden(user_id, session_id).await?;
+
+        // Die aktuelle Sitzung beruehren (letzter Blickpunkt neu setzen).
+        let now = self.clock.now_ms();
+        self.sessions
+            .touch(session_id, now, now.saturating_add(ms(self.session_ttl)))
+            .await?;
+
+        tracing::info!(user_id = %user_id, sitzungen = andere, "Passwort geaendert, andere Sitzungen beendet");
+        Ok(andere)
+    }
+
     /// Meldet alle Sitzungen eines Nutzers ab und gibt deren Zahl zurueck.
     ///
     /// Das ist der Pfad hinter "von allen Geraeten abmelden" und gehoert an
@@ -245,6 +299,118 @@ where
         let n = self.sessions.delete_for_user(user_id).await?;
         tracing::info!(user_id = %user_id, sitzungen = n, "alle Sitzungen beendet");
         Ok(n)
+    }
+
+    /// Die Auskunft zu einem Nutzer.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es ihn nicht gibt; [`Error::Internal`] bei
+    /// Speicherfehlern.
+    pub async fn user(&self, user_id: Snowflake) -> Result<User, Error> {
+        self.users
+            .by_id(user_id)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("Nutzer {user_id}")))
+    }
+
+    /// Setzt den Anzeigenamen und gibt den Nutzer danach zurueck.
+    ///
+    /// Der Nutzer wird vorher gelesen, weil ein leerer Anzeigename auf den
+    /// Nutzernamen zurueckfaellt — die Regel steht in
+    /// [`model::normalize_display_name`] und soll nicht ein zweites Mal im
+    /// Aufrufer stehen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Nutzer nicht gibt;
+    /// [`Error::InvalidArgument`] bei einem unbrauchbaren Namen;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn set_display_name(&self, user_id: Snowflake, raw: &str) -> Result<User, Error> {
+        let mut user = self.user(user_id).await?;
+        let name = model::normalize_display_name(raw, &user.username)?;
+        self.users.update_display_name(user_id, &name).await?;
+        // Statt zurueckzulesen das Feld hier setzen: ein zweiter SELECT
+        // koennte eine Aenderung von jemand anderem mitbringen, und dann
+        // antwortete diese Anfrage mit einem Namen, den sie nicht gesetzt
+        // hat.
+        user.display_name = name;
+        tracing::info!(user_id = %user_id, "Anzeigename geaendert");
+        Ok(user)
+    }
+
+    /// Die offenen Sitzungen eines Nutzers, aelteste zuerst.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn sessions_of(&self, user_id: Snowflake) -> Result<Vec<Session>, Error> {
+        self.sessions.list_active(user_id).await
+    }
+
+    /// Beendet eine einzelne Sitzung des Nutzers.
+    ///
+    /// Eine fremde Sitzung ergibt [`Error::NotFound`] und nicht
+    /// `Forbidden`: ein 403 auf eine Sitzung, die es gibt, verraet, dass
+    /// es sie gibt. Dieselbe Begruendung wie bei Gilden, nur haerter --
+    /// eine Sitzungs-ID ist ein Anmeldezustand.
+    ///
+    /// Die eigene Sitzung darf beendet werden; das Token ist danach
+    /// ungueltig, und genau das ist der Sinn von "dieses Geraet abmelden".
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn die Sitzung fehlt oder einem anderen
+    /// gehoert; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn end_session(
+        &self,
+        user_id: Snowflake,
+        session_id: Snowflake,
+    ) -> Result<(), Error> {
+        let sitzung = self
+            .sessions
+            .by_id(session_id)
+            .await?
+            .filter(|s| s.user_id == user_id)
+            .ok_or_else(|| Error::not_found(format!("Sitzung {session_id}")))?;
+        self.sessions.delete(sitzung.id).await?;
+        tracing::info!(user_id = %user_id, session_id = %session_id, "Sitzung beendet");
+        Ok(())
+    }
+
+    /// Beendet alle Sitzungen des Nutzers ausser der genannten.
+    ///
+    /// Das ist "alle anderen Geraete abmelden". `logout_all` beendet auch
+    /// die eigene.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn end_other_sessions(
+        &self,
+        user_id: Snowflake,
+        keep: Snowflake,
+    ) -> Result<u64, Error> {
+        let n = self.andere_beenden(user_id, keep).await?;
+        tracing::info!(user_id = %user_id, sitzungen = n, "andere Sitzungen beendet");
+        Ok(n)
+    }
+
+    /// Beendet alle Sitzungen des Nutzers ausser `keep` und zaehlt sie.
+    ///
+    /// Hinter dem Passwortwechsel und hinter "andere Geraete abmelden"
+    /// steht dieselbe Schleife; zweimal geschrieben waere sie zweimal zu
+    /// pflegen.
+    async fn andere_beenden(&self, user_id: Snowflake, keep: Snowflake) -> Result<u64, Error> {
+        let sitzungen = self.sessions.list_active(user_id).await?;
+        let mut andere = 0u64;
+        for s in sitzungen {
+            if s.id != keep {
+                self.sessions.delete(s.id).await?;
+                andere += 1;
+            }
+        }
+        Ok(andere)
     }
 
     /// Der Snowflake-Generator dieses Dienstes.

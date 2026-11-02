@@ -47,8 +47,16 @@ pub enum Event {
     /// Verbindung beitritt, saehe in dieser Gilde nichts bis zum naechsten
     /// Verbinden.
     GuildCreate(Guild),
+    /// Die Gilde wurde aktualisiert: Name oder Beschreibung.
+    GuildUpdate(Guild),
+    /// Die Gilde wurde geloescht.
+    GuildDelete(Guild),
     /// Ein Kanal ist entstanden.
     ChannelCreate(Channel),
+    /// Der Kanal wurde aktualisiert: Name, Thema, Position oder Kategorie.
+    ChannelUpdate(Channel),
+    /// Der Kanal wurde geloescht.
+    ChannelDelete(Channel),
     /// Eine Nachricht ist geschrieben worden.
     MessageCreate(Message),
 }

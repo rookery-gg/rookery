@@ -76,6 +76,7 @@ fn gilde(id: Snowflake) -> Event {
         id,
         name: "Die Kraehen".to_owned(),
         owner_id: kennung(),
+        description: String::new(),
     })
 }
 
@@ -85,6 +86,8 @@ fn kanal(guild_id: Snowflake, id: Snowflake) -> Event {
         guild_id,
         kind: ChannelKind::Text,
         name: "allgemein".to_owned(),
+        topic: String::new(),
+        parent_id: None,
         position: 3,
     })
 }

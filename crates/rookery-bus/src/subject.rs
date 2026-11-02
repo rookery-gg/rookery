@@ -25,7 +25,19 @@ pub fn subject(envelope: &Envelope) -> String {
         // beitritt, hoert die Gilde ja noch nicht.
         (Audience::User(id), _) => user(id),
         (Audience::Guild(id), Event::MessageCreate(m)) => channel(id, m.channel_id),
-        (Audience::Guild(id), Event::GuildCreate(_) | Event::ChannelCreate(_)) => meta(id),
+        // Alles, was an der Struktur der Gilde dreht, geht auf ihr
+        // Meta-Subject: Beschreibung, Kanalliste, Kategorien. Auch das
+        // Loeschen eines Kanals -- wer ihn offen hat, erfaehrt es hier und
+        // nicht auf dem Kanal-Subject, das es danach nicht mehr gibt.
+        (
+            Audience::Guild(id),
+            Event::GuildCreate(_)
+            | Event::GuildUpdate(_)
+            | Event::GuildDelete(_)
+            | Event::ChannelCreate(_)
+            | Event::ChannelUpdate(_)
+            | Event::ChannelDelete(_),
+        ) => meta(id),
     }
 }
 
@@ -114,6 +126,8 @@ mod tests {
             guild_id: id(3),
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
             position: 0,
         };
         assert_eq!(
@@ -130,6 +144,7 @@ mod tests {
             id: id(3),
             name: "Die Kraehen".to_owned(),
             owner_id: id(1),
+            description: String::new(),
         };
         assert_eq!(
             subject(&Envelope::to_user(id(7), Event::GuildCreate(g))),

@@ -143,6 +143,7 @@ mod tests {
             id: id(3),
             name: "Die Kraehen".to_owned(),
             owner_id: id(1),
+            description: String::new(),
         }
     }
 

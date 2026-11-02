@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Audience, ChannelKind, Chat, Event, RecordedEvents};
+use rookery_chat::{Audience, ChannelAttrs, ChannelKind, Chat, Event, RecordedEvents};
 use rookery_id::{Generator, Snowflake};
 
 /// Ein Dienst mit frischem Speicher, dazu die Mitschrift seiner Ereignisse.
@@ -23,6 +23,18 @@ fn chat() -> (Chat, Arc<RecordedEvents>) {
     (chat, events)
 }
 
+/// Die Kanalfelder, die fast jeder Test braucht: Name und Position, kein
+/// Thema und keine Kategorie. Wer eines davon prueft, schreibt sich die
+/// `ChannelAttrs` aus -- dann steht im Test, worum es geht.
+fn attrs(name: &str, position: i32) -> ChannelAttrs<'_> {
+    ChannelAttrs {
+        name,
+        topic: "",
+        position,
+        parent_id: None,
+    }
+}
+
 /// Eine Nutzer-ID. Nutzer selbst kennt dieses Crate nicht — es prueft
 /// Mitgliedschaft, nicht Identitaet.
 fn nutzer(n: u16) -> Snowflake {
@@ -34,7 +46,10 @@ async fn gilde_anlegen_macht_den_besitzer_zum_mitglied() {
     let (chat, _) = chat();
     let a = nutzer(1);
 
-    let gilde = chat.create_guild(a, "  Die Kraehen  ").await.unwrap();
+    let gilde = chat
+        .create_guild(a, "  Die Kraehen  ", "", None)
+        .await
+        .unwrap();
     assert_eq!(gilde.name, "Die Kraehen", "Rand wird abgeschnitten");
     assert_eq!(gilde.owner_id, a);
     assert_eq!(gilde.created_at_ms(), gilde.id.timestamp_ms());
@@ -51,14 +66,17 @@ async fn unbrauchbare_namen_nennen_das_feld() {
     let a = nutzer(1);
 
     for name in ["", " ", "a", &"x".repeat(GUILD_NAME_MAX + 1)] {
-        let err = chat.create_guild(a, name).await.unwrap_err();
+        let err = chat.create_guild(a, name, "", None).await.unwrap_err();
         assert_eq!(err.status().as_u16(), 400, "{name:?}");
         assert_eq!(err.to_problem().field.as_deref(), Some("name"), "{name:?}");
     }
 
     // Ein Richtungswechsel laesst einen Namen als etwas anderes erscheinen,
     // als er ist.
-    let err = chat.create_guild(a, "Kraehen\u{202e}").await.unwrap_err();
+    let err = chat
+        .create_guild(a, "Kraehen\u{202e}", "", None)
+        .await
+        .unwrap_err();
     assert_eq!(err.status().as_u16(), 400);
 }
 
@@ -67,7 +85,7 @@ async fn beitreten_ist_idempotent_und_braucht_eine_gilde() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let b = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
 
     let erst = chat.join_guild(gilde.id, b).await.unwrap();
     let nochmal = chat.join_guild(gilde.id, b).await.unwrap();
@@ -90,16 +108,16 @@ async fn ohne_mitgliedschaft_sieht_man_die_gilde_nicht_einmal() {
     let (chat, _) = chat();
     let a = nutzer(1);
     let fremd = nutzer(2);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
     for status in [
         chat.guild(gilde.id, fremd).await.unwrap_err().status(),
         chat.channels(gilde.id, fremd).await.unwrap_err().status(),
-        chat.create_channel(gilde.id, fremd, "x", ChannelKind::Text, 0)
+        chat.create_channel(gilde.id, fremd, ChannelKind::Text, &attrs("x", 0))
             .await
             .unwrap_err()
             .status(),
@@ -120,52 +138,104 @@ async fn ohne_mitgliedschaft_sieht_man_die_gilde_nicht_einmal() {
 async fn kanaele_kommen_nach_position_und_dann_nach_id() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
 
     let spaet = chat
-        .create_channel(gilde.id, a, "zuletzt", ChannelKind::Text, 5)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("zuletzt", 5))
         .await
         .unwrap();
     let frueh = chat
-        .create_channel(gilde.id, a, "zuerst", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("zuerst", 0))
         .await
         .unwrap();
     let gleich = chat
-        .create_channel(gilde.id, a, "auch zuerst", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("auch zuerst", 0))
         .await
         .unwrap();
 
+    // Der erste Kanal der Liste ist der, den das Anlegen der Gilde
+    // mitgeliefert hat: Position 0 und die aelteste ID.
     let liste = chat.channels(gilde.id, a).await.unwrap();
     assert_eq!(
-        liste.iter().map(|c| c.id).collect::<Vec<_>>(),
+        liste.iter().skip(1).map(|c| c.id).collect::<Vec<_>>(),
         vec![frueh.id, gleich.id, spaet.id],
         "bei gleicher Position entscheidet die ID und damit die Zeit",
     );
 }
 
 #[tokio::test]
-async fn nur_textkanaele_lassen_sich_anlegen() {
+async fn sprachkanaele_gibt_es_noch_nicht_kategorien_schon() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
 
-    for kind in [ChannelKind::Voice, ChannelKind::Category] {
-        let err = chat
-            .create_channel(gilde.id, a, "irgendwas", kind, 0)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status().as_u16(), 400, "{kind:?}");
-        assert_eq!(err.to_problem().field.as_deref(), Some("kind"));
-    }
+    // Die Art ist im Modell vorhanden, die Sprachuebertragung nicht. Bis
+    // es sie gibt, ist ein Sprachkanal nicht anlegbar.
+    let err = chat
+        .create_channel(gilde.id, a, ChannelKind::Voice, &attrs("reden", 0))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400);
+    assert_eq!(err.to_problem().field.as_deref(), Some("kind"));
+
+    // Kategorien dagegen ordnen nur die Liste und brauchen nichts, was
+    // noch fehlt.
+    let kategorie = chat
+        .create_channel(gilde.id, a, ChannelKind::Category, &attrs("Allgemeines", 0))
+        .await
+        .unwrap();
+    assert_eq!(kategorie.kind, ChannelKind::Category);
+
+    // Eine Kategorie in einer Kategorie nicht: das waere eine
+    // Verschachtelung, die die Kanalliste nicht darstellen kann.
+    let err = chat
+        .create_channel(
+            gilde.id,
+            a,
+            ChannelKind::Category,
+            &ChannelAttrs {
+                name: "tiefer",
+                topic: "",
+                position: 0,
+                parent_id: Some(kategorie.id),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400);
+    assert_eq!(err.to_problem().field.as_deref(), Some("parent_id"));
+
+    // Und ein Textkanal unter einem Textkanal auch nicht: Eltern muessen
+    // eine Kategorie sein.
+    let text = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("plaudern", 0))
+        .await
+        .unwrap();
+    let err = chat
+        .create_channel(
+            gilde.id,
+            a,
+            ChannelKind::Text,
+            &ChannelAttrs {
+                name: "darunter",
+                topic: "",
+                position: 0,
+                parent_id: Some(text.id),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400);
+    assert_eq!(err.to_problem().field.as_deref(), Some("parent_id"));
 }
 
 #[tokio::test]
 async fn nachricht_schreiben_und_wiederfinden() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -189,9 +259,9 @@ async fn dieselbe_kennung_ergibt_keine_zweite_nachricht() {
     // klassische Fehler jedes Chats.
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -223,9 +293,9 @@ async fn dieselbe_kennung_ergibt_keine_zweite_nachricht() {
 async fn unbrauchbarer_text_wird_abgelehnt() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -270,9 +340,9 @@ async fn unbrauchbarer_text_wird_abgelehnt() {
 async fn blaettern_vorwaerts_und_rueckwaerts() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -334,9 +404,9 @@ async fn blaettern_vorwaerts_und_rueckwaerts() {
 async fn unbrauchbare_seitenangaben() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
 
@@ -376,9 +446,9 @@ async fn unbrauchbare_seitenangaben() {
 async fn null_als_grenze_heisst_der_standard() {
     let (chat, _) = chat();
     let a = nutzer(1);
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     for i in 0..(PAGE_LIMIT_DEFAULT + 5) {
@@ -397,9 +467,9 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
     let a = nutzer(1);
     let b = nutzer(2);
 
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
     let kanal = chat
-        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     chat.join_guild(gilde.id, b).await.unwrap();
@@ -434,8 +504,8 @@ async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {
     let (chat, events) = chat();
     let a = nutzer(1);
 
-    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
-    chat.create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
     assert_eq!(events.len(), 2);

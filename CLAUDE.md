@@ -18,6 +18,22 @@ Kodierung hängt. Bezeichner im Code sind gemischt und das ist Absicht: die
 Namen (`folgen`, `pumpe`, `umlauf`, `speicher`). Wer eine neue öffentliche
 Schnittstelle baut, bleibt bei den Protokollbegriffen.
 
+## „Server" und `guild`
+
+Was der Nutzer liest, heißt **Server**: Oberflächentexte, Fehlermeldungen,
+Dokumentation. Im Schema, auf dem Draht und in den Bezeichnern heißt dasselbe
+weiter `guild`.
+
+Das ist kein Rest einer halben Umbenennung. Es gibt eine Kiste
+`rookery-server` für den Serverprozess; ein `ServerStore::create_server`
+*darin* wäre dauerhaft mit ihm verwechselbar. Discord trennt aus demselben
+Grund — in der Oberfläche „Server", in der API `guild` —, und die Regel
+unten, dass eine öffentliche Schnittstelle die Begriffe des Protokolls
+trägt, deckt genau diesen Fall.
+
+Kein neuer Code heißt `Gilde`. Kommentare, die es noch sagen, werden
+mitgezogen, wenn die Datei sowieso angefasst wird.
+
 ## Kommentare
 
 Ein Kommentar sagt, **warum** etwas so ist, nicht was dasteht. Besonders

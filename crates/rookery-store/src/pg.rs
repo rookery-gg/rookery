@@ -183,6 +183,16 @@ impl UserStore for PgUserStore {
         self.eine(sqlx::query(&format!("{SELECT_USER} email = $1::citext")).bind(email))
             .await
     }
+
+    async fn update_display_name(&self, id: Snowflake, display_name: &str) -> Result<(), Error> {
+        sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
+            .bind(to_db(id))
+            .bind(display_name)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(())
+    }
 }
 
 /// Der gemeinsame Anfang aller Nutzerabfragen.
@@ -330,5 +340,53 @@ impl SessionStore for PgSessionStore {
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
         Ok(res.rows_affected())
+    }
+
+    async fn list_active(&self, user_id: Snowflake) -> Result<Vec<Session>, Error> {
+        let rows = sqlx::query(
+            "SELECT id,
+                    (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS created_ms,
+                    secret_hash,
+                    user_agent,
+                    (EXTRACT(EPOCH FROM last_used_at) * 1000)::bigint AS last_used_ms,
+                    (EXTRACT(EPOCH FROM expires_at) * 1000)::bigint AS expires_ms
+             FROM sessions
+             WHERE user_id = $1 AND revoked_at IS NULL
+             ORDER BY created_at ASC",
+        )
+        .bind(to_db(user_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: i64 = row
+                .try_get("id")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let roh: Vec<u8> = row
+                .try_get("secret_hash")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let user_agent: Option<String> = row
+                .try_get("user_agent")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let last_used: i64 = row
+                .try_get("last_used_ms")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let expires: i64 = row
+                .try_get("expires_ms")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+
+            let hash = SecretHash::from_bytes(&roh)?;
+            sessions.push(Session {
+                id: from_db(id),
+                user_id,
+                secret_hash: hash,
+                last_seen_ms: last_used.try_into().unwrap_or(0),
+                expires_at_ms: expires.try_into().unwrap_or(0),
+                client: user_agent.unwrap_or_default(),
+            });
+        }
+        Ok(sessions)
     }
 }

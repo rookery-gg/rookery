@@ -70,14 +70,14 @@ function Gildenleiste() {
       <button
         className="gilde neu"
         onClick={() => setNeu(!neu)}
-        title="Gilde anlegen"
+        title="Server anlegen"
         aria-expanded={neu}
       >
         +
       </button>
       {neu ? (
         <NameFeld
-          platzhalter="Name der Gilde"
+          platzhalter="Name des Servers"
           onFertig={async (name) => {
             await sitzung.gildeAnlegen(name);
             setNeu(false);
@@ -155,7 +155,7 @@ function Kanalspalte() {
 
   return (
     <aside className="spalte">
-      <header>{gilde?.name ?? "Keine Gilde"}</header>
+      <header>{gilde?.name ?? "Kein Server"}</header>
       <ul>
         {liste.map((k) => (
           <li key={k.id}>

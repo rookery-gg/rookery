@@ -43,10 +43,17 @@ pub fn delivery(subject: &str, dispatch: v1::Dispatch) -> Option<Delivery> {
 /// davor.
 #[must_use]
 pub fn dispatch(event: &Event) -> v1::Dispatch {
+    // Ohne Wildcard-Zweig, auch wenn er kuerzer waere: ein neues Ereignis im
+    // Domaenenmodell soll hier einen Uebersetzungsfehler ergeben und nicht
+    // still unverschickt bleiben.
     let payload = match event {
         Event::MessageCreate(m) => v1::dispatch::Event::MessageCreate(message(m)),
         Event::GuildCreate(g) => v1::dispatch::Event::GuildCreate(guild(g)),
+        Event::GuildUpdate(g) => v1::dispatch::Event::GuildUpdate(guild_update(g)),
+        Event::GuildDelete(g) => v1::dispatch::Event::GuildDelete(guild_delete(g)),
         Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
+        Event::ChannelUpdate(c) => v1::dispatch::Event::ChannelUpdate(channel_update(c)),
+        Event::ChannelDelete(c) => v1::dispatch::Event::ChannelDelete(channel_delete(c)),
     };
     v1::Dispatch {
         event: Some(payload),
@@ -73,7 +80,27 @@ fn guild(g: &Guild) -> v1::Guild {
         id: g.id.raw(),
         name: g.name.clone(),
         owner_id: g.owner_id.raw(),
+        description: g.description.clone(),
     }
+}
+
+/// Eine geaenderte Gilde in der Drahtform.
+///
+/// Eigene Nachricht und nicht `Guild`, weil eine Aenderung nur die Felder
+/// traegt, die sich aendern koennen: `owner_id` gehoert nicht dazu, solange
+/// es keine Eigentumsuebergabe gibt. Eine volle `Guild` zu schicken waere
+/// die Zusage, dass jedes Feld darin aktuell ist.
+fn guild_update(g: &Guild) -> v1::GuildUpdate {
+    v1::GuildUpdate {
+        id: g.id.raw(),
+        name: g.name.clone(),
+        description: g.description.clone(),
+    }
+}
+
+/// Eine geloeschte Gilde in der Drahtform — nur die ID.
+fn guild_delete(g: &Guild) -> v1::GuildDelete {
+    v1::GuildDelete { id: g.id.raw() }
 }
 
 /// Ein Kanal in der Drahtform.
@@ -83,8 +110,44 @@ fn channel(c: &Channel) -> v1::Channel {
         guild_id: c.guild_id.raw(),
         kind: channel_kind(c.kind) as i32,
         name: c.name.clone(),
+        topic: c.topic.clone(),
+        parent_id: eltern(c),
         position: c.position,
     }
+}
+
+/// Ein geaenderter Kanal in der Drahtform.
+fn channel_update(c: &Channel) -> v1::ChannelUpdate {
+    v1::ChannelUpdate {
+        id: c.id.raw(),
+        guild_id: c.guild_id.raw(),
+        kind: channel_kind(c.kind) as i32,
+        name: c.name.clone(),
+        topic: c.topic.clone(),
+        parent_id: eltern(c),
+        position: c.position,
+    }
+}
+
+/// Ein geloeschter Kanal in der Drahtform.
+///
+/// Die Gilde steht mit dabei, obwohl das Subject sie schon nennt: ein
+/// Client, der das Ereignis aus dem Resume-Puffer liest, hat das Subject
+/// nicht mehr zur Hand.
+fn channel_delete(c: &Channel) -> v1::ChannelDelete {
+    v1::ChannelDelete {
+        id: c.id.raw(),
+        guild_id: c.guild_id.raw(),
+    }
+}
+
+/// Die Kategorie in Drahtform: 0 bedeutet keine.
+///
+/// Auf dem Draht steht `fixed64` und nicht `optional`, weil eine ID nie 0
+/// sein kann — der Snowflake traegt immer einen Zeitanteil. Die Null ist
+/// damit eindeutig und kostet kein zusaetzliches Feld.
+fn eltern(c: &Channel) -> u64 {
+    c.parent_id.map_or(0, |id| id.raw())
 }
 
 /// Die Kanalart in der Drahtform.
@@ -117,6 +180,7 @@ mod tests {
             id: id(3),
             name: "Die Kraehen".to_owned(),
             owner_id: id(1),
+            description: String::new(),
         }));
         let geliefert = delivery(&subject::meta(id(3)), d.clone()).unwrap();
         assert_eq!(geliefert.audience, Audience::Guild(id(3)));

@@ -33,5 +33,5 @@ pub mod store;
 mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
-pub use model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
+pub use model::{Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
 pub use service::Chat;
