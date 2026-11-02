@@ -44,8 +44,10 @@ pub struct Guild {
     pub id: Snowflake,
     /// Angezeigter Name, nicht eindeutig.
     pub name: String,
-    /// Wer die Gilde angelegt hat. Darf alles — bis es Rollen gibt, ist das
-    /// die einzige Unterscheidung, die es ueberhaupt gibt.
+    /// Wer die Gilde angelegt hat. Darf alles, und zwar an der Auswertung
+    /// vorbei: `effective` gibt dem Eigentuemer alle Rechte, bevor eine
+    /// Rolle oder eine Ueberschreibung gelesen wird. Sonst koennte er sich
+    /// mit einer Ueberschreibung aus seiner eigenen Gilde aussperren.
     pub owner_id: Snowflake,
     /// Beschreibung der Gilde, frei formatiert.
     pub description: String,

@@ -117,15 +117,25 @@ nacherzählt. Deutsch. Keine Emoji.
 
 ## Was es noch nicht gibt
 
-Rollen und Rechte, Einladungen, Moderation, Bearbeiten und Löschen von
+Einladungen, Moderation (Kick, Ban, Timeout), Bearbeiten und Löschen von
 Nachrichten, Reaktionen, Anhänge an Nachrichten, Direktnachrichten, Suche,
-Ungelesen-Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und
-Video. Solange es keine Rollen gibt, ist Mitgliedschaft die einzige
-Prüfung: wer in einer Gilde ist, darf dort alles — und wo etwas nur dem
-Inhaber offensteht (Name, Beschreibung, Logo, Banner), ist das die ganze
-Prüfung und kein Rechtesystem. Wer eines dieser Themen anfasst, prüft
-zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist
-begründet.
+Ungelesen-Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
+Wer eines dieser Themen anfasst, prüft zuerst
+`rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist begründet.
+
+Rollen und Rechte **gibt es**. Gerechnet wird an genau einer Stelle:
+`effective` in `crates/rookery-chat/src/permissions.rs`, Reihenfolge
+Eigentümer → `@everyone` → Rollen → Kanal-Überschreibung je Rolle →
+Kanal-Überschreibung je Nutzer, mit erlaubt/verboten/nicht gesetzt als
+drei Zuständen. Wer eine neue Handlung baut, baut die Prüfung mit und
+schreibt sie in `verlangt`, nicht daneben; wer eine zweite Auswertung
+anlegt — im Client, im Gateway, irgendwo —, baut die Lücke ein, die
+dieses Rechtesystem gerade geschlossen hat. Geprüft werden heute
+`manage_channels`, `manage_roles`, `view_channel` und `send_messages`;
+die übrigen Rechte sind definiert, aber es gibt noch keine Handlung, die
+sie bewacht. Einen Rechte-Cache gibt es nicht, die Sprachrechte haben
+keine Übertragung. `rookery-docs/docs/10-featureliste.md` Abschnitt 3
+sagt es im Einzelnen.
 
 ## Datei-Uploads
 
