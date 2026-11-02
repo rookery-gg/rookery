@@ -147,7 +147,14 @@ jobs:
           git diff --exit-code -- crates/rookery-proto/src/gen clients/proto/src/gen
       - name: Breaking changes
         if: github.event_name == 'pull_request'
-        run: buf breaking --against "https://github.com/${{ github.repository }}.git#branch=main"
+        # Gegen das Git daneben und nicht gegen eine HTTPS-URL: das
+        # Repository ist privat, und buf bringt beim Klonen keine
+        # Anmeldung mit -- der Schritt scheiterte an "could not read
+        # Username for 'https://github.com'". Einen Token in die URL zu
+        # schreiben waere die andere Moeglichkeit, aber er stuende damit
+        # im Protokoll jedes Laufs. Das Auschecken oben holt mit
+        # fetch-depth 0 ohnehin alles, origin/main ist also da.
+        run: buf breaking --against ".git#ref=origin/main"
 
   web:
     name: Web-Client
