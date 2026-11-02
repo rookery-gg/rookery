@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxIkgKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQikAEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRINCgV0b3BpYxgFIAEoCRIRCglwYXJlbnRfaWQYBiABKAYSEAoIcG9zaXRpb24YByABKAUqVwoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxIkgKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQikAEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYqVwoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -118,9 +118,21 @@ export type Channel = Message<"rookery.v1.Channel"> & {
   name: string;
 
   /**
+   * Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
+   * entscheidet die ID und damit der Erstellzeitpunkt.
+   *
+   * Die Nummer 5 bleibt, wo sie war: eine Feldnummer identifiziert in
+   * Protobuf das Feld, der Name tut es nicht. Neue Felder bekommen neue
+   * Nummern, auch wenn die Reihenfolge im Text dann nicht mehr steigt.
+   *
+   * @generated from field: int32 position = 5;
+   */
+  position: number;
+
+  /**
    * Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
    *
-   * @generated from field: string topic = 5;
+   * @generated from field: string topic = 6;
    */
   topic: string;
 
@@ -128,17 +140,9 @@ export type Channel = Message<"rookery.v1.Channel"> & {
    * Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
    * Kategorie wird serverseitig abgelehnt.
    *
-   * @generated from field: fixed64 parent_id = 6;
+   * @generated from field: fixed64 parent_id = 7;
    */
   parentId: bigint;
-
-  /**
-   * Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
-   * entscheidet die ID und damit der Erstellzeitpunkt.
-   *
-   * @generated from field: int32 position = 7;
-   */
-  position: number;
 };
 
 /**

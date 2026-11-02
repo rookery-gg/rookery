@@ -135,17 +135,21 @@ pub struct Channel {
     pub kind: i32,
     #[prost(string, tag="4")]
     pub name: ::prost::alloc::string::String,
+    /// Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
+    /// entscheidet die ID und damit der Erstellzeitpunkt.
+    ///
+    /// Die Nummer 5 bleibt, wo sie war: eine Feldnummer identifiziert in
+    /// Protobuf das Feld, der Name tut es nicht. Neue Felder bekommen neue
+    /// Nummern, auch wenn die Reihenfolge im Text dann nicht mehr steigt.
+    #[prost(int32, tag="5")]
+    pub position: i32,
     /// Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
-    #[prost(string, tag="5")]
+    #[prost(string, tag="6")]
     pub topic: ::prost::alloc::string::String,
     /// Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
     /// Kategorie wird serverseitig abgelehnt.
-    #[prost(fixed64, tag="6")]
+    #[prost(fixed64, tag="7")]
     pub parent_id: u64,
-    /// Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
-    /// entscheidet die ID und damit der Erstellzeitpunkt.
-    #[prost(int32, tag="7")]
-    pub position: i32,
 }
 /// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
 /// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
