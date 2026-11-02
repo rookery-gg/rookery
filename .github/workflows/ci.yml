@@ -50,6 +50,43 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features
 
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    env:
+      # Hier bewusst ohne -D warnings. Gefragt ist, ob der Workspace auf der
+      # erklaerten Mindestfassung uebersetzt, nicht ob eine aeltere Fassung
+      # dieselben Lints kennt wie stable. Sonst scheitert der Job an
+      # Warnungen, die auf stable gar nicht entstehen.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Erklaerte MSRV aus dem Manifest lesen
+        id: msrv
+        # Die Zahl wird gelesen, nicht wiederholt. Stuende sie auch hier,
+        # waere das die zweite Stelle, die driften kann -- und diese Drift
+        # ist genau das, was der Job finden soll.
+        run: |
+          version=$(sed -nE 's/^rust-version[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p' Cargo.toml | head -1)
+          if [ -z "$version" ]; then
+            echo "Kein rust-version in Cargo.toml gefunden" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Erklaerte Mindestfassung: $version"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-${{ steps.msrv.outputs.version }}
+      - name: Uebersetzt auf der erklaerten Mindestfassung
+        # --locked, damit der Lauf den eingecheckten Cargo.lock prueft und
+        # nicht einen Baum, den cargo sich gerade frisch aufloest. Verlangt
+        # eine Abhaengigkeit mehr als wir erklaeren, bricht cargo hier ab und
+        # nennt das Paket -- das ist der ganze Zweck.
+        run: cargo check --workspace --all-targets --all-features --locked
+
   proto:
     name: Protobuf
     runs-on: ubuntu-latest
