@@ -1,0 +1,110 @@
+# Arbeiten an Rookery
+
+Diese Datei ist der Kurzbefund für alle, die hier Code schreiben — Menschen
+wie Agenten. Was *warum* so ist, steht im `README.md` und ausführlich in
+[rookery-docs](https://github.com/rookery-gg/rookery-docs); hier steht nur,
+woran man sich hält.
+
+## Sprache
+
+Alles auf Deutsch: Kommentare, Dokumentation, Commit-Nachrichten,
+Fehlermeldungen des Servers, Oberflächentexte.
+
+In Markdown stehen echte Umlaute. In Quelltext-Kommentaren wird
+transliteriert — `ue`, `oe`, `ae`, `ss` — damit ein Diff nicht an der
+Kodierung hängt. Bezeichner im Code sind gemischt und das ist Absicht: die
+öffentliche Schnittstelle eines Moduls trägt die Begriffe des Protokolls
+(`EventBus`, `publish`, `follow`, `Rest`, `Gateway`), das Innere deutsche
+Namen (`folgen`, `pumpe`, `umlauf`, `speicher`). Wer eine neue öffentliche
+Schnittstelle baut, bleibt bei den Protokollbegriffen.
+
+## Kommentare
+
+Ein Kommentar sagt, **warum** etwas so ist, nicht was dasteht. Besonders
+wertvoll sind die, die eine Alternative nennen und begründen, warum sie
+verworfen wurde — und die, die eine bewusste Lücke benennen, damit niemand
+sie für ein Versehen hält. Beides gibt es im Bestand reichlich; schreib im
+selben Ton weiter.
+
+## Die Regel, die über allem steht
+
+**Lieber eine sichtbare Lücke als ein Versprechen ohne Deckung.** Ein halbes
+Rechtesystem ist schlechter als keines. Ein erfundener Anzeigename ist
+schlechter als eine gekürzte ID. Ein Feld im Schema, das heute leer bliebe,
+ist eine Zusage, die niemand einlöst. Wenn etwas nicht fertig wird: nicht
+andeuten, sondern weglassen und im Kommentar sagen, woran es hängt.
+
+## Aufbau
+
+```
+proto/rookery/v1/   Quelle der Wahrheit für die Draht-API
+crates/             Server (Rust, Edition 2021, MSRV in Cargo.toml)
+clients/proto/      aus proto/ erzeugte TS-Typen (eingecheckt)
+clients/core/       geteilter Client-Kern, kennt kein React und kein window
+clients/web/        React 19 + Vite
+deploy/             lokaler Entwicklungsstack (docker compose)
+```
+
+Beide erzeugten Ausgaben von `buf generate` sind eingecheckt —
+`crates/rookery-proto/src/gen` und `clients/proto/src/gen` —, damit ein Bau
+ohne `buf` und ohne Netz auskommt. Nach jeder Schemaänderung `buf generate`
+laufen lassen und das Ergebnis mitcommitten; die CI prüft es.
+
+## Was gilt
+
+- **IDs sind Snowflakes.** 42 Bit ms seit 2026-01-01, 10 Bit Knoten, 12 Bit
+  Sequenz. In JSON **immer Dezimalstring**, nie Zahl — ab 2^53 rundet
+  JavaScript still. Auf dem Draht `fixed64`, im TS-Zustand Zeichenkette;
+  umgerechnet wird in `clients/core/src/ids.ts` und nirgends sonst.
+- **Geschrieben wird über REST, nie über das Gateway.** Das Gateway ist
+  reiner Downstream. Das hält den Schreibpfad an einer Stelle.
+- **Fehler nach RFC 9457** (`problem+json`) mit einem numerischen `code`,
+  an dem sich ein Client entscheiden darf. `title` und `detail` sind für
+  Menschen und dürfen sich ändern.
+- **Wer nicht Mitglied ist, bekommt 404, nicht 403.** Ein 403 auf eine
+  Gilde, die es gibt, verrät, dass es sie gibt.
+- **Kein Zustand im Prozess**, der auch zwischen Knoten gelten muss:
+  PostgreSQL für das Verbindliche, Redis für den Resume-Puffer, NATS für
+  die Ereignisverteilung.
+
+## Prüfen
+
+```bash
+cargo fmt --all
+RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --all-features
+cargo test --workspace --all-features
+buf lint && buf format --diff --exit-code && buf generate
+pnpm install && pnpm -r typecheck && pnpm build
+```
+
+Tests gegen echte Dienste laufen nur, wenn die Verbindung dasteht, und die
+CI erzwingt sie über `ROOKERY_REQUIRE_*` — ein fehlendes Backend soll nicht
+in einem grünen Lauf verschwinden:
+
+```
+ROOKERY_TEST_DATABASE_URL / ROOKERY_REQUIRE_DB
+ROOKERY_TEST_REDIS_URL    / ROOKERY_REQUIRE_REDIS
+ROOKERY_TEST_NATS_URL     / ROOKERY_REQUIRE_NATS
+```
+
+Ein Test, der ohne Backend grün wird, prüft nichts. Neue Speicher-Tests
+gehören neben die vorhandenen in `crates/rookery-store/tests/pg.rs`,
+`crates/rookery-cache/tests/redis.rs`, `crates/rookery-bus/tests/nats.rs` —
+dort steht auch das Muster für Namensräume je Testlauf.
+
+## Commits
+
+Ein Commit, ein Gedanke. Betreff im Imperativ mit Bereich
+(`feat(bus): …`, `fix(gateway): …`, `docs(clients): …`), danach eine
+Leerzeile und Fließtext, der die Entscheidung begründet — nicht die Diff
+nacherzählt. Deutsch. Keine Emoji.
+
+## Was es noch nicht gibt
+
+Rollen und Rechte, Einladungen, Moderation, Bearbeiten und Löschen von
+Nachrichten, Reaktionen, Anhänge, Direktnachrichten, Suche, Ungelesen-
+Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
+Solange es keine Rollen gibt, ist Mitgliedschaft die einzige Prüfung: wer
+in einer Gilde ist, darf dort alles. Wer eines dieser Themen anfasst,
+prüft zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist
+begründet.
