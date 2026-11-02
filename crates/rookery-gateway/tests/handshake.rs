@@ -54,7 +54,6 @@ async fn welt() -> Welt {
         .unwrap(),
     );
 
-    let guilds = Arc::new(MemoryGuildStore::new());
     let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
     // Der Dateidienst gehoert nicht zu diesem Test, aber zum Chat-Dienst
     // und zum Zustand der REST-API; ein Speicher im Arbeitsspeicher
@@ -63,7 +62,7 @@ async fn welt() -> Welt {
         rookery_files::MemoryFileStore::new(),
     )));
     let chat = Arc::new(Chat::new(
-        Arc::clone(&guilds) as _,
+        Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         Arc::new(MemoryRoleStore::new()),
@@ -73,10 +72,13 @@ async fn welt() -> Welt {
         Arc::clone(&dateien),
     ));
 
+    // Dieselbe lesende Haelfte, die der Dienst benutzt: der feine Filter des
+    // Gateways rechnet damit nach derselben Rechnung wie `Chat::channels`.
+    let visibility = chat.visibility();
     let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
-        guilds,
+        visibility,
         bus,
         Arc::new(rookery_gateway::MemoryResumeBuffer::new(
             Duration::from_secs(120),

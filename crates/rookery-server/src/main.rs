@@ -156,8 +156,9 @@ where
     U: UserStore,
     S: SessionStore,
 {
-    // Der Gildenspeicher geht an zwei Stellen — in den Chat-Dienst und in
-    // das Gateway, das mit ihm seinen Ereignisfilter fuellt.
+    // Die fuenf Speicher gehen an **einen** Aufrufer, den Chat-Dienst. Was
+    // das Gateway davon braucht, bekommt es nicht hier, sondern als lesende
+    // Haelfte vom Dienst selbst — siehe unten.
     let ChatSpeicher {
         guilds,
         channels,
@@ -234,7 +235,7 @@ where
     let dateien = Arc::new(Files::new(files));
 
     let chat = Arc::new(Chat::new(
-        Arc::clone(&guilds),
+        guilds,
         channels,
         messages,
         roles,
@@ -249,9 +250,14 @@ where
         Arc::clone(&chat),
         dateien,
     ));
+    // Dieselbe lesende Haelfte, die der Dienst benutzt, und nicht der Dienst
+    // selbst: das Gateway ist reiner Downstream und bekommt nichts, womit
+    // man schreiben kann. Dass es *dieselbe* ist, ist der Punkt — sonst
+    // filterte der WebSocket nach einer anderen Rechnung als die REST-API.
+    let visibility = chat.visibility();
     let gateway = rookery_gateway::router(rookery_gateway::GatewayState::new(
         auth,
-        guilds,
+        visibility,
         bus,
         resume,
         cfg.heartbeat_interval,

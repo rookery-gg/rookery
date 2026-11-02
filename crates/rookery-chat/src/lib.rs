@@ -18,6 +18,12 @@
 //! entscheidet das Recht. Ein fehlendes Recht ist `403`, ein fehlendes
 //! `VIEW_CHANNEL` ist `404`; das steht an genau einer Stelle im Dienst.
 //!
+//! [`visibility`] steht daneben, weil die Frage „welche Kanaele darf dieser
+//! Nutzer sehen?" **zwei** Aufrufer hat: die REST-API, die eine Kanalliste
+//! filtert, und das Gateway, das eine Zustellung verwirft. [`Visibility`] ist
+//! die eine Antwort fuer beide — nur lesend, damit ein reiner Downstream
+//! nichts in die Hand bekommt, womit man schreiben kann.
+//!
 //! Was hier noch **nicht** steht und wovon es abhaengt:
 //!
 //! - **Kein Rechte-Cache.** `02-datenmodell.md` §2.4 sieht Redis mit 300 s
@@ -53,6 +59,7 @@ pub mod events;
 pub mod model;
 pub mod permissions;
 pub mod store;
+pub mod visibility;
 
 mod service;
 
@@ -63,3 +70,4 @@ pub use model::{
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};
+pub use visibility::Visibility;

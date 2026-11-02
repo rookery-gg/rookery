@@ -44,7 +44,12 @@ pub mod close_code {
     /// hier nichts tun: er hat die Uebernahme selbst veranlasst, und wenn
     /// nicht, ist sein Token woanders im Einsatz.
     pub const SESSION_SUPERSEDED: u16 = 4012;
-    /// Dieser Knoten kann die Subjects dieser Sitzung nicht abonnieren.
+    /// Dieser Knoten kann die Ereignisse dieser Sitzung nicht zustellen.
+    ///
+    /// Zwei Anlaesse, ein Fall: die Subjects liessen sich nicht abonnieren,
+    /// oder die sichtbaren Kanaele eines Servers liessen sich nicht lesen.
+    /// Im ersten Fall zeigte die Verbindung zu wenig, im zweiten muesste sie
+    /// zwischen zu viel und zu wenig raten.
     ///
     /// Eigene Nummer, weil der Fall eigen ist: die Verbindung steht, der
     /// Client hat nichts falsch gemacht, und trotzdem wuerde sie nichts

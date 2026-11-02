@@ -24,6 +24,7 @@ use crate::model::{
 };
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::store::{ChannelStore, GuildStore, MessageStore, OverwriteStore, RoleStore};
+use crate::visibility::{Visibility, Zugang};
 
 /// Eine Kategorie einer Vorlage samt der Kanaele, die darin entstehen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +200,15 @@ pub struct Chat {
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
     files: Arc<Files>,
+    /// Die lesende Haelfte: Mitgliedschaft, Zugang und Sichtbarkeit.
+    ///
+    /// Der Dienst haelt sie und rechnet nicht selbst. Das ist der Grund, aus
+    /// dem es [`Visibility`] ueberhaupt gibt: das Gateway muss dieselbe Frage
+    /// beantworten — welche Kanaele darf dieser Nutzer sehen? —, und eine
+    /// zweite Rechnung dafuer waere eine, die irgendwann anders rechnet. Dass
+    /// sie hinter einem `Arc` steckt, ist genau deshalb kein Zufall: dasselbe
+    /// Stueck liegt im `GatewayState`.
+    sicht: Arc<Visibility>,
 }
 
 impl Chat {
@@ -212,7 +222,7 @@ impl Chat {
     /// zweiter um denselben Speicher waere heute gleichwertig und beim
     /// ersten Zwischenspeicher im Dienst nicht mehr.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         guilds: Arc<dyn GuildStore>,
         channels: Arc<dyn ChannelStore>,
         messages: Arc<dyn MessageStore>,
@@ -222,6 +232,16 @@ impl Chat {
         events: Arc<dyn EventSink>,
         files: Arc<Files>,
     ) -> Self {
+        // Nicht mehr `const`: die lesende Haelfte wird hier gebaut und nicht
+        // hereingegeben. Sie aus denselben Speichern aufzubauen ist der
+        // ganze Punkt — zwei `Visibility` mit verschiedenen Speichern waeren
+        // zwei Wahrheiten, und ein Aufrufer koennte sie verwechseln.
+        let sicht = Arc::new(Visibility::new(
+            Arc::clone(&guilds),
+            Arc::clone(&channels),
+            Arc::clone(&roles),
+            Arc::clone(&overwrites),
+        ));
         Self {
             guilds,
             channels,
@@ -231,6 +251,7 @@ impl Chat {
             ids,
             events,
             files,
+            sicht,
         }
     }
 
@@ -263,6 +284,17 @@ impl Chat {
             return Err(Error::not_found("Kanal"));
         }
         Ok(channel)
+    }
+
+    /// Die lesende Haelfte, fuer das Gateway.
+    ///
+    /// Dasselbe Stueck, das dieser Dienst benutzt, und nicht eine zweite
+    /// Fassung: nur so filtert der Downstream nach derselben Rechnung, nach
+    /// der die REST-API verbirgt. Dass hier **nicht** der ganze Dienst
+    /// herausgeht, ist die eigentliche Zusage — siehe [`Visibility`].
+    #[must_use]
+    pub fn visibility(&self) -> Arc<Visibility> {
+        Arc::clone(&self.sicht)
     }
 
     /// Legt eine Gilde an; der Aufrufer wird Besitzer und Mitglied.
@@ -929,26 +961,20 @@ impl Chat {
         guild_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<Vec<Channel>, Error> {
+        // Der Zugang hier und die Rechnung dort. Das ist nicht nur
+        // Aufteilung: dieselbe Frage beantwortet das Gateway fuer jede
+        // Lieferung mit Kanalinhalt, und zwei Stellen, die Sichtbarkeit
+        // rechnen, sind zwei, von denen eine irgendwann anders rechnet.
+        //
+        // Geladen wird der Zugang **hier**, weil nur dieser Pfad aus der
+        // fehlenden Mitgliedschaft ein `404` macht — `visible_channels`
+        // liefert dem Fremden die leere Menge, und eine leere Kanalliste
+        // saehe aus wie ein Server ohne Kanaele.
+        //
+        // Was die Rechnung kostet (eine Ueberschreibungsabfrage je Kanal),
+        // steht an [`Visibility`].
         let zugang = self.zugang(guild_id, user_id).await?;
-        let alle = self.channels.for_guild(guild_id).await?;
-
-        // Eine Ueberschreibungsabfrage je Kanal. Das ist N+1 und wird eine
-        // Abfrage, sobald der Speicher sie liefert — so wie `my_guilds` in
-        // `rookery-api`. Hinnehmbar, weil N die Zahl der Kanaele einer Gilde
-        // ist, also zweistellig, und weil die Alternative waere, die Rechte
-        // zu cachen; ein Cache mit falscher Invalidierung ist ein
-        // Rechtesystem, das zufaellig funktioniert.
-        let mut sichtbar = Vec::with_capacity(alle.len());
-        for kanal in alle {
-            let regeln = self.overwrites.for_channel(kanal.id).await?;
-            if zugang
-                .rechte(Some(&regeln))
-                .contains(Permissions::VIEW_CHANNEL)
-            {
-                sichtbar.push(kanal);
-            }
-        }
-        Ok(sichtbar)
+        self.sicht.sichtbare_kanaele(&zugang).await
     }
 
     /// Schreibt eine Nachricht in einen Kanal.
@@ -1622,45 +1648,16 @@ impl Chat {
     /// es sie gibt. Das ist bei privaten Gilden genau die Auskunft, die
     /// niemand geben will.
     async fn member_of(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Guild, Error> {
-        let Some(guild) = self.guilds.by_id(guild_id).await? else {
-            return Err(Error::not_found("Server"));
-        };
-        if self.guilds.member(guild_id, user_id).await?.is_none() {
-            return Err(Error::not_found("Server"));
-        }
-        Ok(guild)
+        self.sicht.member_of(guild_id, user_id).await
     }
 
     /// Laedt alles, was eine Rechtepruefung in dieser Gilde braucht.
     ///
-    /// **Die Mitgliedschaftspruefung steht hier und damit vor jedem Aufruf
-    /// von [`effective`].** Das ist eine Falle, und sie ist dort
-    /// dokumentiert: die Rechnung kann „nicht Mitglied" nicht ausdruecken —
-    /// fuer einen Fremden liefert sie die Rechte von `@everyone` zurueck, und
-    /// das sieht wie eine Erlaubnis aus. Wer nicht Mitglied ist, bekommt
-    /// `404`, bevor gerechnet wird.
+    /// Die Mitgliedschaftspruefung steckt darin und steht damit vor jedem
+    /// Aufruf von [`crate::permissions::effective`] — warum das eine Falle
+    /// ist, steht an [`Visibility::zugang_falls_mitglied`].
     async fn zugang(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Zugang, Error> {
-        let guild = self.member_of(guild_id, user_id).await?;
-        let everyone = match self.roles.by_id(guild_id, guild_id).await? {
-            Some(rolle) => rolle,
-            // Eine Gilde ohne Standardrolle gibt es nur, wenn der zweite
-            // Schreibvorgang von `create_guild` gescheitert ist. Dann gilt
-            // die leere Menge und nicht die Vorgabe: dort darf niemand ausser
-            // dem Inhaber etwas, und das ist der Fehlfall, auf den
-            // `create_guild` ausgelegt ist. Mit `Role::everyone` hier
-            // stuende die Vorgabe wieder da, und der Fehler waere unsichtbar.
-            None => Role {
-                permissions: Permissions::NONE,
-                ..Role::everyone(guild_id)
-            },
-        };
-        let rollen = self.roles.of_member(guild_id, user_id).await?;
-        Ok(Zugang {
-            guild,
-            everyone,
-            rollen,
-            user_id,
-        })
+        self.sicht.zugang(guild_id, user_id).await
     }
 
     /// Laedt Kanal, Gildenzugang und die Ueberschreibungen des Kanals.
@@ -1850,47 +1847,6 @@ impl Chat {
                 Ok(())
             }
         }
-    }
-}
-
-/// Alles, was eine Rechtepruefung in einer Gilde braucht, in einem Zug
-/// geladen.
-///
-/// Eingesammelt und nicht nachgeladen, weil [`effective`] rein ist: kein
-/// Speicherzugriff, kein `async`, kein Fehler. Diese Struktur ist die Naht
-/// zwischen dem Speicher und der Rechnung.
-struct Zugang {
-    guild: Guild,
-    everyone: Role,
-    /// Die Rollen des Handelnden, ohne `@everyone`.
-    rollen: Vec<Role>,
-    user_id: Snowflake,
-}
-
-impl Zugang {
-    /// Die Sicht des Handelnden, auf Gildenebene (`None`) oder in einem
-    /// Kanal.
-    fn sicht<'a>(&'a self, kanal: Option<&'a [Overwrite]>) -> PermissionContext<'a> {
-        PermissionContext {
-            owner_id: self.guild.owner_id,
-            everyone: &self.everyone,
-            viewpoint: Viewpoint::Member {
-                user_id: self.user_id,
-                roles: &self.rollen,
-            },
-            channel: kanal,
-        }
-    }
-
-    /// Die wirksamen Rechte des Handelnden.
-    fn rechte(&self, kanal: Option<&[Overwrite]>) -> Permissions {
-        effective(&self.sicht(kanal))
-    }
-
-    /// Sein Rang. Immer auf Gildenebene: eine Hierarchie ist nichts, was ein
-    /// Kanal drehen kann.
-    fn rang(&self) -> Rank {
-        Rank::of(&self.sicht(None))
     }
 }
 

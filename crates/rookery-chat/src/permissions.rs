@@ -15,8 +15,13 @@
 //!
 //! Was hier **fehlt** und in [`effective`] ausfuehrlich begruendet ist: es
 //! gibt keinen Rechte-Cache, und es gibt keinen Timeout- und keinen
-//! Server-Mute-Schritt. Der Dienst ([`crate::Chat`]) benutzt die Auswertung
-//! noch nicht; dort ist Mitgliedschaft weiterhin die einzige Pruefung.
+//! Server-Mute-Schritt.
+//!
+//! Zwei Aufrufer, eine Rechnung: der Dienst ([`crate::Chat`]) fuer die
+//! REST-Pfade und [`crate::Visibility`] fuer die Frage, welche Kanaele
+//! jemand sehen darf — und die zweite ist die, mit der das Gateway seine
+//! Zustellung filtert. Beide laden ueber dieselbe Naht
+//! (`visibility::Zugang`), damit es bei einer Rechnung bleibt.
 
 use std::fmt;
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};

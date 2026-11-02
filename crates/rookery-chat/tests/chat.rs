@@ -3,6 +3,7 @@
 //! Dasselbe Verhalten laeuft in `rookery-store/tests/pg.rs` gegen ein echtes
 //! PostgreSQL. Hier geht es um die Regeln, dort um die Abfragen.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rookery_chat::model::normalize_channel_name;
@@ -695,6 +696,42 @@ async fn ein_kanal_ohne_view_channel_fehlt_in_der_liste_und_gibt_404() {
     // deny aus seinem eigenen Server aus.
     assert_eq!(chat.channels(gilde.id, a).await.unwrap().len(), 2);
     assert!(chat.messages(geheim.id, a, Page::newest(10)).await.is_ok());
+
+    // Und die lesende Haelfte antwortet auf dieselbe Frage dasselbe. Sie
+    // muss es, denn das Gateway filtert damit seine Zustellung: fiele sie
+    // auseinander, verbaerge die REST-API einen Kanal, dessen Nachrichten
+    // ueber den WebSocket weiter ankaemen. Darum rechnen beide dieselbe
+    // Stelle — dieser Test haelt fest, dass es dabei bleibt.
+    let sicht = chat.visibility();
+    assert_eq!(
+        sicht.visible_channels(gilde.id, b).await.unwrap(),
+        HashSet::from([offen.id]),
+    );
+    assert_eq!(
+        sicht.visible_channels(gilde.id, a).await.unwrap(),
+        HashSet::from([offen.id, geheim.id]),
+        "der Inhaber umgeht die Auswertung auch hier",
+    );
+
+    // Ein Fremder bekommt die **leere** Menge und nicht die Sicht von
+    // `@everyone`. Das ist die Falle an `effective`: die Rechnung kann
+    // „nicht Mitglied" nicht ausdruecken, und fuer einen Fremden liefert sie
+    // die Rechte der Standardrolle — was wie eine Erlaubnis aussieht. Steht
+    // die Mitgliedschaftspruefung nicht davor, liest ein Fremder jeden
+    // offenen Kanal jedes Servers mit.
+    let fremd = nutzer(9);
+    assert!(sicht
+        .visible_channels(gilde.id, fremd)
+        .await
+        .unwrap()
+        .is_empty());
+    // Dieselbe Antwort fuer einen Server, den es nicht gibt: wer die beiden
+    // Faelle unterscheiden koennte, haette ein Orakel ueber private Server.
+    assert!(sicht
+        .visible_channels(nutzer(99), b)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
