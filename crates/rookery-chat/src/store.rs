@@ -9,7 +9,7 @@
 //! waeren es sechs Typparameter an jedem Handler der REST-API, und der
 //! virtuelle Aufruf ist neben einer Datenbankrunde nicht messbar.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use rookery_core::Error;
 use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, GuildMember, Message, Page};
+use crate::model::{Channel, Guild, GuildMember, Message, Overwrite, OverwriteKind, Page, Role};
 
 /// Gilden und ihre Mitglieder.
 #[async_trait]
@@ -129,6 +129,19 @@ pub trait GuildStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error>;
+
+    /// Die Mitglieder einer Gilde, aufsteigend nach `user_id`.
+    ///
+    /// Ohne Seitenweise. Das ist die Mitgliederliste der Oberflaeche, und
+    /// eine Gilde mit einer Groesse, bei der das kippt, hat lange vorher
+    /// andere Probleme — ein `before`/`limit` hier waere ein Mechanismus
+    /// ohne Aufrufer. Mit den Mitgliederlisten in der Seitenleiste kommt er
+    /// dazu.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn members(&self, guild_id: Snowflake) -> Result<Vec<GuildMember>, Error>;
 }
 
 /// Kanaele.
@@ -227,6 +240,191 @@ pub trait MessageStore: Send + Sync + 'static {
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error>;
 }
 
+/// Rollen und ihre Zuweisungen.
+///
+/// Rollen und Zuweisungen stehen in **einem** Trait und nicht in zwei: eine
+/// Zuweisung ohne Rolle gibt es nicht, und beide liegen in derselben
+/// Datenbank hinter demselben Fremdschluessel. Zwei Interfaces waeren zwei
+/// Transaktionsraeume fuer eine Tatsache.
+#[async_trait]
+pub trait RoleStore: Send + Sync + 'static {
+    /// Legt eine Rolle an.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Conflict`], wenn die ID schon vergeben ist;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn insert(&self, role: Role) -> Result<(), Error>;
+
+    /// Sucht eine Rolle in dieser Gilde.
+    ///
+    /// Die Gilde steht mit in der Anfrage, obwohl die ID allein eindeutig
+    /// waere: eine Rollen-ID aus einem fremden Server darf hier nicht
+    /// zufaellig treffen, und der Aufrufer soll das nicht selbst
+    /// nachpruefen muessen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn by_id(&self, guild_id: Snowflake, id: Snowflake) -> Result<Option<Role>, Error>;
+
+    /// Alle Rollen einer Gilde, aufsteigend nach `position`, dann `id`.
+    ///
+    /// `@everyone` ist dabei und sitzt auf 0.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Role>, Error>;
+
+    /// Ersetzt Name, Farbe, Position und Rechte.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Rolle in dieser Gilde nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn update(&self, role: Role) -> Result<(), Error>;
+
+    /// Loescht eine Rolle und gibt zurueck, ob es sie gab.
+    ///
+    /// Die Zuweisungen dieser Rolle gehen mit — das traegt in PostgreSQL der
+    /// Fremdschluessel von `member_roles`. Ihre Kanal-Ueberschreibungen
+    /// gehen **nicht** mit: `channel_overwrites.target_id` kann keinen
+    /// Fremdschluessel haben, weil das Ziel je nach Art in zwei
+    /// verschiedenen Tabellen steht. Die raeumt
+    /// [`OverwriteStore::delete_for_target`] weg, und der Dienst ruft beides.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(&self, guild_id: Snowflake, id: Snowflake) -> Result<bool, Error>;
+
+    /// Setzt Positionen in einem Zug.
+    ///
+    /// In einem Zug, damit kein Zwischenzustand sichtbar wird: eine Folge
+    /// einzelner Verschiebungen laeuft durch Zustaende, in denen zwei Rollen
+    /// dieselbe Position haben — und wer dazwischen liest, sieht eine
+    /// Hierarchie, die niemand so gemeint hat.
+    ///
+    /// Rollen, die es nicht gibt oder die zu einer anderen Gilde gehoeren,
+    /// werden uebergangen. Dass es sie gibt, hat der Dienst schon geprueft —
+    /// er muss dafuer ohnehin jede Position gegen den Rang des Handelnden
+    /// halten.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[(Snowflake, i32)],
+    ) -> Result<(), Error>;
+
+    /// Gibt einem Mitglied eine Rolle. Idempotent.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern — darunter der Fall, dass es
+    /// die Mitgliedschaft oder die Rolle nicht gibt. Beides prueft der
+    /// Dienst vorher; schlaegt es hier zu, ist es ein Wettlauf und keine
+    /// Eingabe, die sich beheben laesst.
+    async fn assign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<(), Error>;
+
+    /// Nimmt einem Mitglied eine Rolle und gibt zurueck, ob sie dran war.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn unassign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<bool, Error>;
+
+    /// Die Rollen eines Mitglieds **ohne** `@everyone`, aufsteigend nach
+    /// `position`, dann `id`.
+    ///
+    /// Ohne `@everyone`, weil die Standardrolle implizit ist: sie hat keine
+    /// Zuweisung, und wer sie hier mitlieferte, haette sie in der einen
+    /// Liste doppelt und in der anderen nicht.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn of_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Vec<Role>, Error>;
+
+    /// Die Zuweisungen aller Mitglieder einer Gilde als `(user_id, role_id)`,
+    /// aufsteigend.
+    ///
+    /// Das ist die Mitgliederliste mit ihren Rollen-Chips in **einer**
+    /// Abfrage. Je Mitglied einmal [`RoleStore::of_member`] waere eine
+    /// Datenbankrunde je Zeile.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn assignments(&self, guild_id: Snowflake) -> Result<Vec<(Snowflake, Snowflake)>, Error>;
+}
+
+/// Kanal-Ueberschreibungen.
+#[async_trait]
+pub trait OverwriteStore: Send + Sync + 'static {
+    /// Legt eine Ueberschreibung an oder ersetzt sie.
+    ///
+    /// Anlegen und Ersetzen in einer Methode, weil der Aufrufer den
+    /// Unterschied nicht kennt und nicht kennen soll: eine Ueberschreibung
+    /// ist der Zustand „in diesem Kanal gilt fuer dieses Ziel das" und nicht
+    /// eine Reihe von Aenderungen daran.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn put(&self, overwrite: Overwrite) -> Result<(), Error>;
+
+    /// Loescht eine Ueberschreibung und gibt zurueck, ob es sie gab.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(
+        &self,
+        channel_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<bool, Error>;
+
+    /// Die Ueberschreibungen eines Kanals.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_channel(&self, channel_id: Snowflake) -> Result<Vec<Overwrite>, Error>;
+
+    /// Loescht alle Ueberschreibungen einer Gilde, die auf dieses Ziel
+    /// zeigen, und gibt zurueck, wie viele es waren.
+    ///
+    /// Zum Aufraeumen, wenn eine Rolle verschwindet oder ein Mitglied die
+    /// Gilde verlaesst. Die Gilde steht mit in der Anfrage, weil
+    /// `channel_overwrites` keine Gildenspalte hat — gefunden werden die
+    /// Zeilen ueber `channels.guild_id`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete_for_target(
+        &self,
+        guild_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<u64, Error>;
+}
+
 // Ein geteilter Speicher ist der Normalfall. Ohne diese Weiterleitungen
 // muesste jeder Aufrufer ihn in einen eigenen Typ wickeln.
 #[async_trait]
@@ -278,6 +476,10 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
     async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
         (**self).for_user(user_id).await
     }
+
+    async fn members(&self, guild_id: Snowflake) -> Result<Vec<GuildMember>, Error> {
+        (**self).members(guild_id).await
+    }
 }
 
 #[async_trait]
@@ -326,6 +528,92 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
         (**self).delete_for_channel(channel_id).await
+    }
+}
+
+#[async_trait]
+impl<T: RoleStore> RoleStore for std::sync::Arc<T> {
+    async fn insert(&self, role: Role) -> Result<(), Error> {
+        (**self).insert(role).await
+    }
+
+    async fn by_id(&self, guild_id: Snowflake, id: Snowflake) -> Result<Option<Role>, Error> {
+        (**self).by_id(guild_id, id).await
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Role>, Error> {
+        (**self).for_guild(guild_id).await
+    }
+
+    async fn update(&self, role: Role) -> Result<(), Error> {
+        (**self).update(role).await
+    }
+
+    async fn delete(&self, guild_id: Snowflake, id: Snowflake) -> Result<bool, Error> {
+        (**self).delete(guild_id, id).await
+    }
+
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[(Snowflake, i32)],
+    ) -> Result<(), Error> {
+        (**self).set_positions(guild_id, positions).await
+    }
+
+    async fn assign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<(), Error> {
+        (**self).assign(guild_id, user_id, role_id).await
+    }
+
+    async fn unassign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<bool, Error> {
+        (**self).unassign(guild_id, user_id, role_id).await
+    }
+
+    async fn of_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Vec<Role>, Error> {
+        (**self).of_member(guild_id, user_id).await
+    }
+
+    async fn assignments(&self, guild_id: Snowflake) -> Result<Vec<(Snowflake, Snowflake)>, Error> {
+        (**self).assignments(guild_id).await
+    }
+}
+
+#[async_trait]
+impl<T: OverwriteStore> OverwriteStore for std::sync::Arc<T> {
+    async fn put(&self, overwrite: Overwrite) -> Result<(), Error> {
+        (**self).put(overwrite).await
+    }
+
+    async fn delete(
+        &self,
+        channel_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<bool, Error> {
+        (**self).delete(channel_id, kind, target_id).await
+    }
+
+    async fn for_channel(&self, channel_id: Snowflake) -> Result<Vec<Overwrite>, Error> {
+        (**self).for_channel(channel_id).await
+    }
+
+    async fn delete_for_target(
+        &self,
+        guild_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<u64, Error> {
+        (**self).delete_for_target(guild_id, kind, target_id).await
     }
 }
 
@@ -458,6 +746,17 @@ impl GuildStore for MemoryGuildStore {
             .collect();
         ids.sort_unstable();
         Ok(ids)
+    }
+
+    async fn members(&self, guild_id: Snowflake) -> Result<Vec<GuildMember>, Error> {
+        let members = self.members.read().map_err(poisoned)?;
+        let mut gefunden: Vec<GuildMember> = members
+            .values()
+            .filter(|m| m.guild_id == guild_id)
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|m| m.user_id);
+        Ok(gefunden)
     }
 }
 
@@ -621,5 +920,227 @@ impl MessageStore for MemoryMessageStore {
             .count() as u64;
         messages.retain(|_, m| m.channel_id != channel_id);
         Ok(count)
+    }
+}
+
+/// Rollen und ihre Zuweisungen im Arbeitsspeicher.
+#[derive(Debug, Default)]
+pub struct MemoryRoleStore {
+    roles: RwLock<HashMap<u64, Role>>,
+    /// `(guild_id, user_id, role_id)`. Eine Menge und keine Abbildung: eine
+    /// Zuweisung hat nichts ausser sich selbst.
+    assignments: RwLock<HashSet<(u64, u64, u64)>>,
+}
+
+impl MemoryRoleStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl RoleStore for MemoryRoleStore {
+    async fn insert(&self, role: Role) -> Result<(), Error> {
+        let mut roles = self.roles.write().map_err(poisoned)?;
+        if roles.contains_key(&role.id.raw()) {
+            return Err(Error::Conflict("Rolle existiert schon".to_owned()));
+        }
+        roles.insert(role.id.raw(), role);
+        Ok(())
+    }
+
+    async fn by_id(&self, guild_id: Snowflake, id: Snowflake) -> Result<Option<Role>, Error> {
+        Ok(self
+            .roles
+            .read()
+            .map_err(poisoned)?
+            .get(&id.raw())
+            .filter(|r| r.guild_id == guild_id)
+            .cloned())
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Role>, Error> {
+        let roles = self.roles.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Role> = roles
+            .values()
+            .filter(|r| r.guild_id == guild_id)
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|r| (r.position, r.id));
+        Ok(gefunden)
+    }
+
+    async fn update(&self, role: Role) -> Result<(), Error> {
+        let mut roles = self.roles.write().map_err(poisoned)?;
+        let Some(vorhanden) = roles
+            .get_mut(&role.id.raw())
+            .filter(|r| r.guild_id == role.guild_id)
+        else {
+            return Err(Error::not_found("Rolle"));
+        };
+        *vorhanden = role;
+        Ok(())
+    }
+
+    async fn delete(&self, guild_id: Snowflake, id: Snowflake) -> Result<bool, Error> {
+        let mut roles = self.roles.write().map_err(poisoned)?;
+        if !roles.get(&id.raw()).is_some_and(|r| r.guild_id == guild_id) {
+            return Ok(false);
+        }
+        roles.remove(&id.raw());
+        // Die Zuweisungen gehen mit. In PostgreSQL traegt das der
+        // Fremdschluessel von member_roles; hier muss es von Hand stehen,
+        // sonst verhaelt sich der Speicher im Test anders als im Betrieb.
+        self.assignments
+            .write()
+            .map_err(poisoned)?
+            .retain(|(_, _, r)| *r != id.raw());
+        Ok(true)
+    }
+
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[(Snowflake, i32)],
+    ) -> Result<(), Error> {
+        let mut roles = self.roles.write().map_err(poisoned)?;
+        for (id, position) in positions {
+            if let Some(rolle) = roles.get_mut(&id.raw()).filter(|r| r.guild_id == guild_id) {
+                rolle.position = *position;
+            }
+        }
+        Ok(())
+    }
+
+    async fn assign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<(), Error> {
+        self.assignments.write().map_err(poisoned)?.insert((
+            guild_id.raw(),
+            user_id.raw(),
+            role_id.raw(),
+        ));
+        Ok(())
+    }
+
+    async fn unassign(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        role_id: Snowflake,
+    ) -> Result<bool, Error> {
+        Ok(self.assignments.write().map_err(poisoned)?.remove(&(
+            guild_id.raw(),
+            user_id.raw(),
+            role_id.raw(),
+        )))
+    }
+
+    async fn of_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Vec<Role>, Error> {
+        let assignments = self.assignments.read().map_err(poisoned)?;
+        let roles = self.roles.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Role> = assignments
+            .iter()
+            .filter(|(g, u, _)| *g == guild_id.raw() && *u == user_id.raw())
+            .filter_map(|(_, _, r)| roles.get(r))
+            // @everyone hat keine Zuweisung; steht hier doch eine, ist sie
+            // ein Rest und keine zusaetzliche Rolle.
+            .filter(|r| !r.is_everyone())
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|r| (r.position, r.id));
+        Ok(gefunden)
+    }
+
+    async fn assignments(&self, guild_id: Snowflake) -> Result<Vec<(Snowflake, Snowflake)>, Error> {
+        let assignments = self.assignments.read().map_err(poisoned)?;
+        let mut gefunden: Vec<(Snowflake, Snowflake)> = assignments
+            .iter()
+            .filter(|(g, _, _)| *g == guild_id.raw())
+            .map(|(_, u, r)| (Snowflake::from_raw(*u), Snowflake::from_raw(*r)))
+            .collect();
+        gefunden.sort_unstable();
+        Ok(gefunden)
+    }
+}
+
+/// Kanal-Ueberschreibungen im Arbeitsspeicher.
+#[derive(Debug, Default)]
+pub struct MemoryOverwriteStore {
+    /// `(channel_id, kind, target_id)` — derselbe Schluessel wie der
+    /// Primaerschluessel der Tabelle.
+    overwrites: RwLock<HashMap<(u64, i16, u64), Overwrite>>,
+}
+
+impl MemoryOverwriteStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl OverwriteStore for MemoryOverwriteStore {
+    async fn put(&self, overwrite: Overwrite) -> Result<(), Error> {
+        let schluessel = (
+            overwrite.channel_id.raw(),
+            overwrite.kind.as_db(),
+            overwrite.target_id.raw(),
+        );
+        self.overwrites
+            .write()
+            .map_err(poisoned)?
+            .insert(schluessel, overwrite);
+        Ok(())
+    }
+
+    async fn delete(
+        &self,
+        channel_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .overwrites
+            .write()
+            .map_err(poisoned)?
+            .remove(&(channel_id.raw(), kind.as_db(), target_id.raw()))
+            .is_some())
+    }
+
+    async fn for_channel(&self, channel_id: Snowflake) -> Result<Vec<Overwrite>, Error> {
+        let overwrites = self.overwrites.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Overwrite> = overwrites
+            .values()
+            .filter(|o| o.channel_id == channel_id)
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|o| (o.kind.as_db(), o.target_id));
+        Ok(gefunden)
+    }
+
+    async fn delete_for_target(
+        &self,
+        _guild_id: Snowflake,
+        kind: OverwriteKind,
+        target_id: Snowflake,
+    ) -> Result<u64, Error> {
+        // `guild_id` bleibt hier ungenutzt: dieser Speicher kennt keine
+        // Kanaele und koennte darum nicht einschraenken. Das ist kein
+        // Unterschied im Ergebnis — ein Ziel ist eine Snowflake und damit
+        // ueber alle Gilden hinweg eindeutig. In PostgreSQL steht die Gilde
+        // trotzdem in der Anfrage, weil dort ohne sie ein Index fehlt und
+        // weil eine Loeschung, die ueber eine Gilde hinausreicht, dort
+        // teurer zu uebersehen waere.
+        let mut overwrites = self.overwrites.write().map_err(poisoned)?;
+        let vorher = overwrites.len();
+        overwrites.retain(|(_, k, t), _| !(*k == kind.as_db() && *t == target_id.raw()));
+        Ok(u64::try_from(vorher - overwrites.len()).unwrap_or(u64::MAX))
     }
 }

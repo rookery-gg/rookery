@@ -1,15 +1,33 @@
-//! Gilden, Kanaele und Nachrichten.
+//! Gilden, Kanaele, Nachrichten und Rollen.
 //!
 //! Zugeschnitten wie `rookery_auth`: ein Dienst ([`Chat`]) ueber
 //! Speicherschnittstellen ([`store`]), dazu ein Modell mit den Pruefungen der
 //! Eingaben ([`model`]). Der Unterschied ist [`events`] — der Schreibpfad
 //! muss den offenen WebSockets sagen, dass etwas passiert ist.
 //!
+//! [`permissions`] steht daneben und nicht in [`model`]: ein Recht ist keine
+//! gespeicherte Form, sondern eine Rechnung, und die soll genau eine Stelle
+//! haben.
+//!
 //! Was hier noch **nicht** steht und wovon es abhaengt:
 //!
-//! - **Rollen, Overwrites, Rechteberechnung.** Bis dahin ist Mitgliedschaft
-//!   die einzige Pruefung: wer in einer Gilde ist, darf dort alles. Der
-//!   Rechte-Cache gehoert nach Redis, die Invalidierung ueber NATS.
+//! - **Die Rechteberechnung.** Rollen, Ueberschreibungen und das Bitfeld
+//!   ([`Permissions`]) stehen samt Speicher; was fehlt, ist die Auswertung in
+//!   [`permissions`] und damit jede Pruefung in [`Chat`]. Bis die da ist, ist
+//!   Mitgliedschaft weiterhin die einzige Pruefung: wer in einer Gilde ist,
+//!   darf dort alles.
+//! - **Kein Rechte-Cache.** `02-datenmodell.md` §2.4 sieht Redis mit 300 s
+//!   TTL und gezielte Invalidierung ueber NATS vor. Beides ist nicht gebaut:
+//!   jede Pruefung wird den Speicher lesen. Ein Cache mit falscher
+//!   Invalidierung ist ein Rechtesystem, das zufaellig funktioniert, und die
+//!   Zahl der Abfragen ist bei dieser Groesse kein Problem.
+//! - **Kein Timeout und kein Server-Mute.** Schritt 6 der Rechnung in §2.4
+//!   entzieht einem stummgeschalteten Mitglied Schreib- und Sprechrechte.
+//!   Weder das eine noch das andere gibt es, also fehlt der Schritt — ein
+//!   Feld, das heute nie gesetzt waere, ist eine Zusage ohne Deckung.
+//! - **Keine Sprachuebertragung.** Die sechs Sprachrechte in [`Permissions`]
+//!   sind definiert, damit ihre Bitnummern stehen; geprueft werden sie von
+//!   niemandem.
 //! - **Einladungen und Sperren.** Beitreten geht heute mit der Gilden-ID.
 //! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen, Pins,
 //!   Erwaehnungen, Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt
@@ -28,10 +46,15 @@
 
 pub mod events;
 pub mod model;
+pub mod permissions;
 pub mod store;
 
 mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
-pub use model::{Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
+pub use model::{
+    Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind,
+    Page, Role, RolePatch,
+};
+pub use permissions::Permissions;
 pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};

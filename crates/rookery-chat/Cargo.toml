@@ -16,8 +16,15 @@ rookery-core = { workspace = true }
 # rookery-chat nicht.
 rookery-files = { workspace = true }
 rookery-id = { workspace = true }
+# Fuer Permissions: das Bitfeld geht als Dezimalstring durch JSON, und die
+# Umrechnung gehoert an den Typ und nicht in jedes DTO, das ihn benutzt.
+# Nicht hinter ein Merkmal gelegt wie bei rookery-id: dort war serde optional,
+# weil das Crate auch ohne jede Serialisierung nuetzlich ist — hier haette ein
+# rookery-chat ohne serde keinen Aufrufer.
+serde = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
