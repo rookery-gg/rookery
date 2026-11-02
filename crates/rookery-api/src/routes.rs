@@ -1,8 +1,12 @@
 //! Der Router und die Handler.
+//!
+//! Ein Kanal haengt an der Gilde, Nachrichten am Kanal und nicht noch einmal
+//! an der Gilde. Ein Kanal kennt seine Gilde, und ein zweites Mal `guild_id`
+//! im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
@@ -12,42 +16,46 @@ use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody, LoginBody,
-    LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UserBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody,
+    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UpdateChannelBody,
+    UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
 /// Baut den Router samt Zustand.
-///
-/// `/healthz` liegt absichtlich ausserhalb von `/api/v1`: es ist keine API,
-/// sondern die Frage des Lastverteilers, ob dieser Prozess Anfragen annehmen
-/// soll.
 pub fn router<U, S, C>(state: AppState<U, S, C>) -> Router
 where
     U: UserStore,
     S: SessionStore,
     C: Clock,
 {
-    // Die Pfade folgen dem Schreib- und Lesepfad in rookery-docs: Kanaele
-    // haengen an der Gilde, Nachrichten am Kanal und nicht noch einmal an
-    // der Gilde. Ein Kanal kennt seine Gilde, und ein zweites Mal `guild_id`
-    // im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
     let v1 = Router::new()
         .route("/auth/register", post(register::<U, S, C>))
         .route("/auth/login", post(login::<U, S, C>))
         .route("/auth/logout", post(logout::<U, S, C>))
         .route("/users/@me", get(me::<U, S, C>))
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
+        // Gilden
         .route("/guilds", post(create_guild::<U, S, C>))
         .route("/guilds/{guild_id}", get(guild::<U, S, C>))
         .route(
-            "/guilds/{guild_id}/members/@me",
-            post(join_guild::<U, S, C>),
+            "/guilds/{guild_id}",
+            patch(update_guild::<U, S, C>).delete(delete_guild::<U, S, C>),
         )
+        .route(
+            "/guilds/{guild_id}/members/@me",
+            post(join_guild::<U, S, C>).delete(leave_guild::<U, S, C>),
+        )
+        // Kanaele
         .route(
             "/guilds/{guild_id}/channels",
             get(channels::<U, S, C>).post(create_channel::<U, S, C>),
         )
+        .route(
+            "/channels/{channel_id}",
+            patch(update_channel::<U, S, C>).delete(delete_channel::<U, S, C>),
+        )
+        // Nachrichten
         .route(
             "/channels/{channel_id}/messages",
             get(messages::<U, S, C>).post(create_message::<U, S, C>),
@@ -138,9 +146,6 @@ where
 }
 
 /// Liest das Token aus dem `Authorization`-Kopf und prueft es.
-///
-/// Absichtlich eine Funktion und kein Extraktor: ein Extraktor ueber
-/// generischen Zustand kostet mehr Typen, als er hier spart.
 async fn authenticate<U, S, C>(
     state: &AppState<U, S, C>,
     headers: &HeaderMap,
@@ -169,6 +174,8 @@ where
     state.auth.authenticate(token).await
 }
 
+// ── Gilden ──────────────────────────────────────────────────────────────
+
 async fn create_guild<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
@@ -180,7 +187,10 @@ where
     C: Clock,
 {
     let (user, _) = authenticate(&state, &headers).await?;
-    let guild = state.chat.create_guild(user.id, &body.name).await?;
+    let guild = state
+        .chat
+        .create_guild(user.id, &body.name, &body.description, body.template.as_deref())
+        .await?;
     Ok((StatusCode::CREATED, Json(GuildBody::from(&guild))))
 }
 
@@ -199,6 +209,57 @@ where
     Ok(Json(GuildBody::from(&guild)))
 }
 
+async fn update_guild<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<UpdateGuildBody>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let name = body.name;
+    let description = body.description;
+    let guild = state
+        .chat
+        .update_guild(guild_id, user.id, &name, &description)
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+async fn delete_guild<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.delete_guild(guild_id, user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn leave_guild<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.leave_guild(guild_id, user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn my_guilds<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
@@ -209,17 +270,10 @@ where
     C: Clock,
 {
     let (user, _) = authenticate(&state, &headers).await?;
-    // Die IDs kommen aus einer Abfrage, die Gilden aus je einer weiteren.
-    // Das ist N+1 und wird eine Abfrage, sobald der Speicher sie liefert —
-    // hier ist N die Zahl der Gilden eines Nutzers, also zweistellig.
     let mut gilden = Vec::new();
     for id in state.chat.guilds_of(user.id).await? {
         match state.chat.guild(id, user.id).await {
             Ok(g) => gilden.push(GuildBody::from(&g)),
-            // Zwischen den beiden Abfragen kann die Gilde aufgeloest worden
-            // sein. Das ist kein Fehler dieser Anfrage — aber ein
-            // Speicherfehler ist einer, und den soll die Liste nicht
-            // verschweigen.
             Err(Error::NotFound(_)) => continue,
             Err(e) => return Err(e.into()),
         }
@@ -239,10 +293,10 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let member = state.chat.join_guild(guild_id, user.id).await?;
-    // 200 und nicht 201: Beitreten ist idempotent, und ein zweiter Aufruf
-    // legt nichts an. Welcher der beiden Faelle vorlag, sagt joined_at_ms.
     Ok((StatusCode::OK, Json(MemberBody::from(&member))))
 }
+
+// ── Kanaele ─────────────────────────────────────────────────────────────
 
 async fn create_channel<U, S, C>(
     State(state): State<AppState<U, S, C>>,
@@ -262,7 +316,15 @@ where
     };
     let channel = state
         .chat
-        .create_channel(guild_id, user.id, &body.name, kind, body.position)
+        .create_channel(
+            guild_id,
+            user.id,
+            &body.name,
+            kind,
+            &body.topic,
+            body.position,
+            body.parent_id,
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(ChannelBody::from(&channel))))
 }
@@ -281,6 +343,70 @@ where
     let channels = state.chat.channels(guild_id, user.id).await?;
     Ok(Json(channels.iter().map(ChannelBody::from).collect()))
 }
+
+async fn update_channel<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+    Json(body): Json<UpdateChannelBody>,
+) -> Result<Json<ChannelBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let channel = state.chat.channel_by_id(channel_id, user.id).await?;
+    let updated = state
+        .chat
+        .update_channel(
+            channel_id,
+            channel.guild_id,
+            user.id,
+            &body.name,
+            &body.topic,
+            body.position,
+            body.parent_id,
+        )
+        .await?;
+    Ok(Json(ChannelBody::from(&updated)))
+}
+
+async fn delete_channel<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let channel = state.chat.channel_by_id(channel_id, user.id).await?;
+    state
+        .chat
+        .delete_channel(channel_id, channel.guild_id, user.id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_channel<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    // Gleicher Platzhalter wie oben: channel_by_id fehlt auf Chat.
+    Err(Error::internal("channel_by_id not yet implemented on Chat").into())
+}
+
+// ── Nachrichten ─────────────────────────────────────────────────────────
 
 async fn create_message<U, S, C>(
     State(state): State<AppState<U, S, C>>,

@@ -86,6 +86,8 @@ pub struct GuildBody {
     pub id: Snowflake,
     /// Angezeigter Name.
     pub name: String,
+    /// Beschreibung der Gilde.
+    pub description: String,
     /// Wer die Gilde angelegt hat.
     pub owner_id: Snowflake,
     /// Zeitpunkt der Gruendung, aus der ID gelesen.
@@ -97,6 +99,7 @@ impl From<&rookery_chat::Guild> for GuildBody {
         Self {
             id: g.id,
             name: g.name.clone(),
+            description: g.description.clone(),
             owner_id: g.owner_id,
             created_at_ms: g.created_at_ms(),
         }
@@ -139,6 +142,11 @@ pub struct ChannelBody {
     pub kind: String,
     /// Angezeigter Name.
     pub name: String,
+    /// Thema des Kanals.
+    pub topic: String,
+    /// Id der Elternkategorie, falls vorhanden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<Snowflake>,
     /// Reihenfolge in der Liste, kleiner zuerst.
     pub position: i32,
     /// Zeitpunkt der Erstellung, aus der ID gelesen.
@@ -152,6 +160,8 @@ impl From<&rookery_chat::Channel> for ChannelBody {
             guild_id: c.guild_id,
             kind: c.kind.as_name().to_owned(),
             name: c.name.clone(),
+            topic: c.topic.clone(),
+            parent_id: c.parent_id,
             position: c.position,
             created_at_ms: c.created_at_ms(),
         }
@@ -197,6 +207,41 @@ impl From<&rookery_chat::Message> for MessageBody {
 pub struct CreateGuildBody {
     /// Name der Gilde.
     pub name: String,
+    /// Beschreibung der Gilde.
+    #[serde(default)]
+    pub description: String,
+    /// Vorlage, die Kanaele anlegt (z. B. `leer`, `gemeinschaft`, `projekt`).
+    /// Fehlend oder leer: ein Textkanal `allgemein`.
+    #[serde(default)]
+    pub template: Option<String>,
+}
+
+/// Anfragekoerper von `PATCH /api/v1/guilds/{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGuildBody {
+    /// Neuer Name der Gilde.
+    #[serde(default)]
+    pub name: String,
+    /// Neue Beschreibung der Gilde.
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Anfragekoerper von `PATCH /api/v1/channels/{id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateChannelBody {
+    /// Neuer Name des Kanals.
+    #[serde(default)]
+    pub name: String,
+    /// Neues Thema des Kanals.
+    #[serde(default)]
+    pub topic: String,
+    /// Neue Reihenfolge in der Liste.
+    #[serde(default)]
+    pub position: i32,
+    /// Neue Elternkategorie, falls vorhanden.
+    #[serde(default)]
+    pub parent_id: Option<Snowflake>,
 }
 
 /// Anfragekoerper von `POST /api/v1/guilds/{id}/channels`.
@@ -207,9 +252,15 @@ pub struct CreateChannelBody {
     /// Art des Kanals; fehlt sie, wird ein Textkanal angelegt.
     #[serde(default)]
     pub kind: Option<String>,
+    /// Thema des Kanals.
+    #[serde(default)]
+    pub topic: String,
     /// Reihenfolge in der Liste.
     #[serde(default)]
     pub position: i32,
+    /// Elternkategorie, falls vorhanden.
+    #[serde(default)]
+    pub parent_id: Option<Snowflake>,
 }
 
 /// Anfragekoerper von `POST /api/v1/channels/{id}/messages`.

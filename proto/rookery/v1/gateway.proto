@@ -125,7 +125,11 @@ message Dispatch {
     // kann — und damit das Gateway weiss, dass dieser Socket ab jetzt
     // Ereignisse dieser Gilde bekommt.
     Guild guild_create = 8;
-    Channel channel_create = 9;
+    GuildUpdate guild_update = 9;
+    GuildDelete guild_delete = 10;
+    Channel channel_create = 11;
+    ChannelUpdate channel_update = 12;
+    ChannelDelete channel_delete = 13;
   }
 }
 
@@ -175,4 +179,37 @@ message ReactionUpdate {
   string emoji = 4;
   // true = hinzugefuegt, false = entfernt.
   bool added = 5;
+}
+
+// Die Gilde wurde aktualisiert: Name oder Beschreibung.
+//
+// Traegt die ganze Gilde, nicht nur die geaenderten Felder.
+message GuildUpdate {
+  fixed64 id = 1;
+  string name = 2;
+  string description = 3;
+}
+
+// Die Gilde wurde geloescht.
+message GuildDelete {
+  fixed64 id = 1;
+}
+
+// Der Kanal wurde aktualisiert: Name, Thema, Position oder Kategorie.
+//
+// Traegt den ganzen Kanal.
+message ChannelUpdate {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
+  ChannelKind kind = 3;
+  string name = 4;
+  string topic = 5;
+  fixed64 parent_id = 6;
+  int32 position = 7;
+}
+
+// Der Kanal wurde geloescht.
+message ChannelDelete {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
 }

@@ -99,6 +99,9 @@ pub struct Guild {
     pub name: ::prost::alloc::string::String,
     #[prost(fixed64, tag="3")]
     pub owner_id: u64,
+    /// Beschreibung der Gilde, frei formatiert.
+    #[prost(string, tag="4")]
+    pub description: ::prost::alloc::string::String,
 }
 /// Die Mitgliedschaft eines Nutzers in einer Gilde.
 ///
@@ -132,9 +135,16 @@ pub struct Channel {
     pub kind: i32,
     #[prost(string, tag="4")]
     pub name: ::prost::alloc::string::String,
+    /// Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
+    #[prost(string, tag="5")]
+    pub topic: ::prost::alloc::string::String,
+    /// Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
+    /// Kategorie wird serverseitig abgelehnt.
+    #[prost(fixed64, tag="6")]
+    pub parent_id: u64,
     /// Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
     /// entscheidet die ID und damit der Erstellzeitpunkt.
-    #[prost(int32, tag="5")]
+    #[prost(int32, tag="7")]
     pub position: i32,
 }
 /// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
@@ -496,7 +506,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -525,7 +535,15 @@ pub mod dispatch {
         #[prost(message, tag="8")]
         GuildCreate(super::Guild),
         #[prost(message, tag="9")]
+        GuildUpdate(super::GuildUpdate),
+        #[prost(message, tag="10")]
+        GuildDelete(super::GuildDelete),
+        #[prost(message, tag="11")]
         ChannelCreate(super::Channel),
+        #[prost(message, tag="12")]
+        ChannelUpdate(super::ChannelUpdate),
+        #[prost(message, tag="13")]
+        ChannelDelete(super::ChannelDelete),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -595,6 +613,56 @@ pub struct ReactionUpdate {
     /// true = hinzugefuegt, false = entfernt.
     #[prost(bool, tag="5")]
     pub added: bool,
+}
+/// Die Gilde wurde aktualisiert: Name oder Beschreibung.
+///
+/// Traegt die ganze Gilde, nicht nur die geaenderten Felder.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct GuildUpdate {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(string, tag="2")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag="3")]
+    pub description: ::prost::alloc::string::String,
+}
+/// Die Gilde wurde geloescht.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct GuildDelete {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+}
+/// Der Kanal wurde aktualisiert: Name, Thema, Position oder Kategorie.
+///
+/// Traegt den ganzen Kanal.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ChannelUpdate {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(fixed64, tag="2")]
+    pub guild_id: u64,
+    #[prost(enumeration="ChannelKind", tag="3")]
+    pub kind: i32,
+    #[prost(string, tag="4")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag="5")]
+    pub topic: ::prost::alloc::string::String,
+    #[prost(fixed64, tag="6")]
+    pub parent_id: u64,
+    #[prost(int32, tag="7")]
+    pub position: i32,
+}
+/// Der Kanal wurde geloescht.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct ChannelDelete {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(fixed64, tag="2")]
+    pub guild_id: u64,
 }
 /// Opcodes des WebSocket-Gateways. Die Werte sind die Drahtkodierung und
 /// aendern sich nie; 0 ist DISPATCH, deshalb gibt es keinen UNSPECIFIED-Wert

@@ -21,6 +21,8 @@ message Guild {
   fixed64 id = 1;
   string name = 2;
   fixed64 owner_id = 3;
+  // Beschreibung der Gilde, frei formatiert.
+  string description = 4;
 }
 
 // Die Mitgliedschaft eines Nutzers in einer Gilde.
@@ -45,7 +47,12 @@ message Channel {
   fixed64 guild_id = 2;
   ChannelKind kind = 3;
   string name = 4;
+  // Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
+  string topic = 5;
+  // Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
+  // Kategorie wird serverseitig abgelehnt.
+  fixed64 parent_id = 6;
   // Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
   // entscheidet die ID und damit der Erstellzeitpunkt.
-  int32 position = 5;
+  int32 position = 7;
 }

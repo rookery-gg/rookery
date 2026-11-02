@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxIjMKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQibgoHQ2hhbm5lbBIKCgJpZBgBIAEoBhIQCghndWlsZF9pZBgCIAEoBhIlCgRraW5kGAMgASgOMhcucm9va2VyeS52MS5DaGFubmVsS2luZBIMCgRuYW1lGAQgASgJEhAKCHBvc2l0aW9uGAUgASgFKlcKC0NoYW5uZWxLaW5kEhUKEUNIQU5ORUxfS0lORF9URVhUEAASFgoSQ0hBTk5FTF9LSU5EX1ZPSUNFEAISGQoVQ0hBTk5FTF9LSU5EX0NBVEVHT1JZEARCZQoOY29tLnJvb2tlcnkudjFCCkd1aWxkUHJvdG9QAaICA1JYWKoCClJvb2tlcnkuVjHKAgpSb29rZXJ5XFYx4gIWUm9va2VyeVxWMVxHUEJNZXRhZGF0YeoCC1Jvb2tlcnk6OlYxYgZwcm90bzM");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxIkgKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQikAEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRINCgV0b3BpYxgFIAEoCRIRCglwYXJlbnRfaWQYBiABKAYSEAoIcG9zaXRpb24YByABKAUqVwoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -36,6 +36,13 @@ export type Guild = Message<"rookery.v1.Guild"> & {
    * @generated from field: fixed64 owner_id = 3;
    */
   ownerId: bigint;
+
+  /**
+   * Beschreibung der Gilde, frei formatiert.
+   *
+   * @generated from field: string description = 4;
+   */
+  description: string;
 };
 
 /**
@@ -111,10 +118,25 @@ export type Channel = Message<"rookery.v1.Channel"> & {
   name: string;
 
   /**
+   * Thema des Kanals, frei formatiert — nur fuer Textkanaele sichtbar.
+   *
+   * @generated from field: string topic = 5;
+   */
+  topic: string;
+
+  /**
+   * Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
+   * Kategorie wird serverseitig abgelehnt.
+   *
+   * @generated from field: fixed64 parent_id = 6;
+   */
+  parentId: bigint;
+
+  /**
    * Reihenfolge in der Kanalliste, kleiner zuerst. Bei Gleichstand
    * entscheidet die ID und damit der Erstellzeitpunkt.
    *
-   * @generated from field: int32 position = 5;
+   * @generated from field: int32 position = 7;
    */
   position: number;
 };

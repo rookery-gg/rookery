@@ -37,6 +37,31 @@ pub trait GuildStore: Send + Sync + 'static {
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn by_id(&self, id: Snowflake) -> Result<Option<Guild>, Error>;
 
+    /// Aktualisiert Name und Beschreibung einer Gilde.
+    ///
+    /// Die Gilde muss existieren.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        description: &str,
+    ) -> Result<Guild, Error>;
+
+    /// Loescht eine Gilde.
+    ///
+    /// Loescht auch alle Mitglieder. Kanaele und Nachrichten werden
+    /// loeschen, bevor die Gilde selbst geloescht wird.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn die Gilde nicht existiert;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(&self, id: Snowflake) -> Result<Guild, Error>;
+
     /// Nimmt einen Nutzer auf und gibt die Mitgliedschaft zurueck.
     ///
     /// Idempotent: wer schon Mitglied ist, bekommt die vorhandene
@@ -68,6 +93,13 @@ pub trait GuildStore: Send + Sync + 'static {
         user_id: Snowflake,
     ) -> Result<Option<GuildMember>, Error>;
 
+    /// Entfernt die Mitgliedschaft eines Nutzers.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn remove_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<(), Error>;
+
     /// Die Gilden eines Nutzers, aufsteigend nach ID.
     ///
     /// Das ist die Liste fuer `READY` und darum der eine Lesepfad, der bei
@@ -96,6 +128,34 @@ pub trait ChannelStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn by_id(&self, id: Snowflake) -> Result<Option<Channel>, Error>;
+
+    /// Aktualisiert einen Kanal.
+    ///
+    /// Die Gilde muss existieren. Der Kanal muss Mitglied der Gilde sein.
+    /// Eine Kategorie darf nicht in einer anderen Kategorie stehen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn Kanal oder Gilde fehlen;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        topic: &str,
+        position: i32,
+        parent_id: Option<Snowflake>,
+    ) -> Result<Channel, Error>;
+
+    /// Loescht einen Kanal.
+    ///
+    /// Loescht auch die Nachrichten in diesem Kanal.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn der Kanal nicht existiert;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(&self, id: Snowflake) -> Result<Channel, Error>;
 
     /// Die Kanaele einer Gilde, nach `position` und dann nach ID.
     ///
@@ -142,6 +202,9 @@ pub trait MessageStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn page(&self, channel_id: Snowflake, page: Page) -> Result<Vec<Message>, Error>;
+
+    /// Loescht alle Nachrichten eines Kanals.
+    async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error>;
 }
 
 // Ein geteilter Speicher ist der Normalfall. Ohne diese Weiterleitungen
@@ -154,6 +217,19 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Guild>, Error> {
         (**self).by_id(id).await
+    }
+
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        description: &str,
+    ) -> Result<Guild, Error> {
+        (**self).update(id, name, description).await
+    }
+
+    async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
+        (**self).delete(id).await
     }
 
     async fn add_member(
@@ -172,6 +248,10 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
         (**self).member(guild_id, user_id).await
     }
 
+    async fn remove_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        (**self).remove_member(guild_id, user_id).await
+    }
+
     async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
         (**self).for_user(user_id).await
     }
@@ -185,6 +265,21 @@ impl<T: ChannelStore> ChannelStore for std::sync::Arc<T> {
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Channel>, Error> {
         (**self).by_id(id).await
+    }
+
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        topic: &str,
+        position: i32,
+        parent_id: Option<Snowflake>,
+    ) -> Result<Channel, Error> {
+        (**self).update(id, name, topic, position, parent_id).await
+    }
+
+    async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
+        (**self).delete(id).await
     }
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
@@ -204,6 +299,10 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn page(&self, channel_id: Snowflake, page: Page) -> Result<Vec<Message>, Error> {
         (**self).page(channel_id, page).await
+    }
+
+    async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
+        (**self).delete_for_channel(channel_id).await
     }
 }
 
@@ -253,6 +352,32 @@ impl GuildStore for MemoryGuildStore {
             .cloned())
     }
 
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        description: &str,
+    ) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Gilde"))?;
+        guild.name = name.to_owned();
+        guild.description = description.to_owned();
+        Ok(guild.clone())
+    }
+
+    async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .remove(&id.raw())
+            .ok_or_else(|| Error::not_found("Gilde"))?;
+        // Mitglieder loeschen
+        let mut members = self.members.write().map_err(poisoned)?;
+        members.retain(|(gid, _), _| gid != &id.raw());
+        Ok(guild)
+    }
+
     async fn add_member(
         &self,
         guild_id: Snowflake,
@@ -280,6 +405,12 @@ impl GuildStore for MemoryGuildStore {
             .map_err(poisoned)?
             .get(&(guild_id.raw(), user_id.raw()))
             .cloned())
+    }
+
+    async fn remove_member(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        let mut members = self.members.write().map_err(poisoned)?;
+        members.remove(&(guild_id.raw(), user_id.raw()));
+        Ok(())
     }
 
     async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
@@ -326,6 +457,32 @@ impl ChannelStore for MemoryChannelStore {
             .map_err(poisoned)?
             .get(&id.raw())
             .cloned())
+    }
+
+    async fn update(
+        &self,
+        id: Snowflake,
+        name: &str,
+        topic: &str,
+        position: i32,
+        parent_id: Option<Snowflake>,
+    ) -> Result<Channel, Error> {
+        let mut channels = self.channels.write().map_err(poisoned)?;
+        let channel = channels
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        channel.name = name.to_owned();
+        channel.topic = topic.to_owned();
+        channel.position = position;
+        channel.parent_id = parent_id;
+        Ok(channel.clone())
+    }
+
+    async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
+        let mut channels = self.channels.write().map_err(poisoned)?;
+        channels
+            .remove(&id.raw())
+            .ok_or_else(|| Error::not_found("Kanal"))
     }
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
@@ -418,5 +575,15 @@ impl MessageStore for MemoryMessageStore {
             gefunden.truncate(limit);
         }
         Ok(gefunden)
+    }
+
+    async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
+        let mut messages = self.messages.write().map_err(poisoned)?;
+        let count = messages
+            .values()
+            .filter(|m| m.channel_id == channel_id)
+            .count() as u64;
+        messages.retain(|_, m| m.channel_id != channel_id);
+        Ok(count)
     }
 }

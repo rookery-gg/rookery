@@ -1,5 +1,7 @@
 //! Gilden anlegen und betreten, Kanaele anlegen und auflisten, Nachrichten
 //! schreiben und lesen.
+//!
+//! Vorlagen fuer die Erstbelegung einer Gilde mit Kanaelen.
 
 use std::sync::Arc;
 
@@ -9,6 +11,65 @@ use rookery_id::{Generator, Snowflake};
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{self, Channel, ChannelKind, Guild, GuildMember, Message, Page};
 use crate::store::{ChannelStore, GuildStore, MessageStore};
+
+/// Eine Vorlage definiert Kanaele, die bei der Gilde-Erstellung angelegt
+/// werden sollen. Die Felder enthalten nur den Namen — der Speicher setzt
+/// die anderen Werte (Art, Position).
+struct TemplateChannel {
+    name: &'static str,
+    kind: ChannelKind,
+}
+
+/// Eine Vorlage mit Namen und den Kanaelen, die sie anlegt.
+struct Template {
+    name: &'static str,
+    channels: &'static [TemplateChannel],
+}
+
+/// Die vordefinierten Vorlagen.
+///
+/// Eine Tabelle wuerde leer bleiben: niemand kann eigene Vorlagen anlegen,
+/// und der Server kennt die Auswahl fest.
+const TEMPLATES: &[Template] = &[
+    // Keine Vorlage: nur die Beschreibung wird uebernommen.
+    Template {
+        name: "leer",
+        channels: &[],
+    },
+    // Gemeinschaft: ein Kanal und ein Bereich fuer Off-Topic.
+    Template {
+        name: "gemeinschaft",
+        channels: &[
+            TemplateChannel {
+                name: "allgemein",
+                kind: ChannelKind::Text,
+            },
+            TemplateChannel {
+                name: "offtopic",
+                kind: ChannelKind::Text,
+            },
+        ],
+    },
+    // Projekt: ein Bereich fuer das Projekt, mit Kanalen fuer Planung,
+    // Arbeit und Ablage.
+    Template {
+        name: "projekt",
+        channels: &[
+            TemplateChannel {
+                name: "planung",
+                kind: ChannelKind::Text,
+            },
+            TemplateChannel {
+                name: "arbeit",
+                kind: ChannelKind::Text,
+            },
+            TemplateChannel {
+                name: "ablage",
+                kind: ChannelKind::Text,
+            },
+        ],
+    },
+];
 
 /// Der Dienst hinter den Gilden-, Kanal- und Nachrichtenpfaden.
 ///
@@ -54,29 +115,97 @@ impl Chat {
         Arc::clone(&self.guilds)
     }
 
+    /// Ein Kanal, sofern der Aufrufer Zugriff hat.
+    ///
+    /// Zugriff heisst Mitgliedschaft in der Gilde. Ein Nichtmitglied
+    /// bekommt [`Error::NotFound`].
+    pub async fn channel_by_id(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Channel, Error> {
+        let channel = self.channels.by_id(channel_id).await?.ok_or_else(|| {
+            Error::not_found("Kanal")
+        })?;
+        if self
+            .guilds
+            .member(channel.guild_id, user_id)
+            .await?
+            .is_none()
+        {
+            return Err(Error::not_found("Kanal"));
+        }
+        Ok(channel)
+    }
+
     /// Legt eine Gilde an; der Aufrufer wird Besitzer und Mitglied.
+    ///
+    /// Falls eine Vorlage angegeben wird, legt sie die ersten Kanaele an.
+    /// Ohne Vorlage entsteht eine Gilde mit einem Textkanal `allgemein` —
+    /// eine Gilde ohne Kanal ist nicht benutzbar.
     ///
     /// # Fehler
     ///
-    /// [`Error::InvalidArgument`] bei unbrauchbarem Namen,
+    /// [`Error::InvalidArgument`] bei unbrauchbarem Namen oder Vorlagenname,
     /// [`Error::Internal`] bei Speicherfehlern.
-    pub async fn create_guild(&self, owner_id: Snowflake, name: &str) -> Result<Guild, Error> {
+    pub async fn create_guild(
+        &self,
+        owner_id: Snowflake,
+        name: &str,
+        description: &str,
+        template: Option<&str>,
+    ) -> Result<Guild, Error> {
         let name = model::normalize_guild_name(name)?;
+        let description = model::normalize_guild_description(description)?;
+
         let guild = Guild {
             id: self.ids.next_id(),
             name,
             owner_id,
+            description,
         };
         self.guilds.insert(guild.clone()).await?;
 
-        // Zwei Schreibvorgaenge ohne Transaktion. Scheitert der zweite,
-        // steht die Gilde da und ihr Besitzer ist kein Mitglied — er kann
-        // dann beitreten wie jeder andere, und darum ist Beitreten
-        // idempotent. Eine Transaktion ueber zwei Speicher-Traits waere ein
-        // Interface fuer Transaktionen, und das ist ein eigener Schritt.
+        // Besitzer wird Mitglied.
         self.guilds.add_member(guild.id, owner_id).await?;
 
-        tracing::info!(guild_id = %guild.id, owner_id = %owner_id, "Gilde angelegt");
+        // Vorlage anwenden: Kanaele anlegen.
+        // Ohne Vorlage: ein Textkanal "allgemein", damit die Gilde benutzbar ist.
+        let channels = match template {
+            Some(tn) => {
+                let tmpl = TEMPLATES
+                    .iter()
+                    .find(|t| t.name == tn)
+                    .ok_or_else(|| {
+                        Error::invalid("template", format!("unbekannte Vorlage '{tn}'"))
+                    })?;
+                &tmpl.channels[..]
+            }
+            None => &[TemplateChannel {
+                name: "allgemein",
+                kind: ChannelKind::Text,
+            }],
+        };
+
+        for (idx, tc) in channels.iter().enumerate() {
+            let channel = Channel {
+                id: self.ids.next_id(),
+                guild_id: guild.id,
+                kind: tc.kind,
+                name: tc.name.to_owned(),
+                topic: String::new(),
+                parent_id: None,
+                position: idx as i32,
+            };
+            self.channels.insert(channel).await?;
+        }
+
+        tracing::info!(
+            guild_id = %guild.id,
+            owner_id = %owner_id,
+            vorlage = ?template,
+            "Gilde angelegt"
+        );
         self.events
             .publish(Envelope::to_user(
                 owner_id,
@@ -84,6 +213,100 @@ impl Chat {
             ))
             .await;
         Ok(guild)
+    }
+
+    /// Aktualisiert Name und Beschreibung einer Gilde.
+    ///
+    /// Nur der Besitzer darf aendern.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn der Nutzer nicht Besitzer ist (und nicht
+    /// [`Error::Forbidden`]): `403` auf eine Gilde, die es gibt, verraehte,
+    /// dass es sie gibt.
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn update_guild(
+        &self,
+        guild_id: Snowflake,
+        owner_id: Snowflake,
+        name: &str,
+        description: &str,
+    ) -> Result<Guild, Error> {
+        // Pruefen, dass der Nutzer Besitzer ist.
+        let Some(guild) = self.guilds.by_id(guild_id).await? else {
+            return Err(Error::not_found("Gilde"));
+        };
+        if guild.owner_id != owner_id {
+            return Err(Error::not_found("Gilde"));
+        }
+
+        let name = model::normalize_guild_name(name)?;
+        let description = model::normalize_guild_description(description)?;
+        let updated = self.guilds.update(guild_id, &name, &description).await?;
+
+        tracing::info!(%guild_id, "Gilde aktualisiert");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::GuildUpdate(updated.clone()),
+            ))
+            .await;
+        Ok(updated)
+    }
+
+    /// Loescht eine Gilde samt aller Kanaele, Nachrichten und Mitglieder.
+    ///
+    /// Nur der Besitzer darf loeschen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn der Nutzer nicht Besitzer ist;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn delete_guild(&self, guild_id: Snowflake, owner_id: Snowflake) -> Result<(), Error> {
+        // Pruefen, dass der Nutzer Besitzer ist.
+        let Some(guild) = self.guilds.by_id(guild_id).await? else {
+            return Err(Error::not_found("Gilde"));
+        };
+        if guild.owner_id != owner_id {
+            return Err(Error::not_found("Gilde"));
+        }
+
+        // Kanaele loeschen (loescht auch Nachrichten ueber CASCADE).
+        let channels = self.channels.for_guild(guild_id).await?;
+        for ch in channels {
+            self.channels.delete(ch.id).await.ok();
+        }
+
+        let deleted = self.guilds.delete(guild_id).await?;
+
+        tracing::info!(%guild_id, "Gilde geloescht");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::GuildDelete(deleted),
+            ))
+            .await;
+        Ok(())
+    }
+
+    /// Nutzer verlaesst die Gilde.
+    ///
+    /// Der Besitzer kann nicht verlassen, solange er Besitzer ist.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn der Nutzer kein Mitglied ist;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn leave_guild(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        let Some(guild) = self.guilds.by_id(guild_id).await? else {
+            return Err(Error::not_found("Gilde"));
+        };
+        if guild.owner_id == user_id {
+            return Err(Error::not_found("Gilde"));
+        }
+        self.guilds.remove_member(guild_id, user_id).await?;
+        tracing::info!(%guild_id, %user_id, "Gilde verlassen");
+        Ok(())
     }
 
     /// Nimmt einen Nutzer in eine Gilde auf.
@@ -141,25 +364,36 @@ impl Chat {
     ///
     /// [`Error::NotFound`], wenn es die Gilde nicht gibt oder der Aufrufer
     /// nicht Mitglied ist; [`Error::InvalidArgument`] bei unbrauchbarem
-    /// Namen oder einer Art, die es noch nicht gibt.
+    /// Namen, einer Art, die es noch nicht gibt, oder einer Kategorie in
+    /// einer Kategorie.
     pub async fn create_channel(
         &self,
         guild_id: Snowflake,
         user_id: Snowflake,
         name: &str,
         kind: ChannelKind,
+        topic: &str,
         position: i32,
+        parent_id: Option<Snowflake>,
     ) -> Result<Channel, Error> {
         self.member_of(guild_id, user_id).await?;
         let name = model::normalize_channel_name(name)?;
-        if kind != ChannelKind::Text {
-            // Sprachkanaele brauchen LiveKit und das Rechtesystem fuer die
-            // Grants; Kategorien brauchen `parent_id`, und das ist Teil der
-            // Kanalordnung, nicht dieses Schrittes.
-            return Err(Error::invalid(
-                "kind",
-                format!("{} ist noch nicht gebaut, nur text", kind.as_name()),
-            ));
+        let topic = model::normalize_channel_topic(topic)?;
+
+        // Kategorien koennen nicht in anderen Kategorien stehen.
+        if kind == ChannelKind::Category {
+            if let Some(pid) = parent_id {
+                let parent = self.channels.by_id(pid).await?;
+                let Some(parent) = parent else {
+                    return Err(Error::not_found("Kategorie"));
+                };
+                if parent.kind == ChannelKind::Category {
+                    return Err(Error::invalid(
+                        "parent_id",
+                        "Kategorien koennen keine Kategorie als Eltern haben".to_owned(),
+                    ));
+                }
+            }
         }
 
         let channel = Channel {
@@ -167,6 +401,8 @@ impl Chat {
             guild_id,
             kind,
             name,
+            topic,
+            parent_id,
             position,
         };
         self.channels.insert(channel.clone()).await?;
@@ -178,6 +414,104 @@ impl Chat {
             ))
             .await;
         Ok(channel)
+    }
+
+    /// Aktualisiert einen Kanal.
+    ///
+    /// Nur ein Mitglied der Gilde darf aendern. Eine Kategorie darf nicht in
+    /// einer anderen Kategorie stehen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn Kanal oder Gilde fehlen;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn update_channel(
+        &self,
+        channel_id: Snowflake,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        name: &str,
+        topic: &str,
+        position: i32,
+        parent_id: Option<Snowflake>,
+    ) -> Result<Channel, Error> {
+        self.member_of(guild_id, user_id).await?;
+
+        let name = model::normalize_channel_name(name)?;
+        let topic = model::normalize_channel_topic(topic)?;
+
+        // Kategorien koennen nicht in anderen Kategorien stehen.
+        if let Some(pid) = parent_id {
+            let parent = self.channels.by_id(pid).await?;
+            let Some(parent) = parent else {
+                return Err(Error::not_found("Kategorie"));
+            };
+            if parent.kind == ChannelKind::Category {
+                // Wenn der Kanal selbst eine Kategorie ist, ist es verboten.
+                // Wenn der Kanal eine Kategorie ist und der neue parent
+                // auch eine Kategorie ist, ist es verboten.
+                let channel = self.channels.by_id(channel_id).await?;
+                if let Some(ch) = channel {
+                    if ch.kind == ChannelKind::Category {
+                        return Err(Error::invalid(
+                            "parent_id",
+                            "Kategorien koennen keine Kategorie als Eltern haben".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let updated = self
+            .channels
+            .update(channel_id, &name, &topic, position, parent_id)
+            .await?;
+
+        tracing::info!(%channel_id, "Kanal aktualisiert");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::ChannelUpdate(updated.clone()),
+            ))
+            .await;
+        Ok(updated)
+    }
+
+    /// Loescht einen Kanal.
+    ///
+    /// Nur ein Mitglied der Gilde darf loeschen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn Kanal oder Gilde fehlen;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn delete_channel(
+        &self,
+        channel_id: Snowflake,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        self.member_of(guild_id, user_id).await?;
+
+        // Kanal loeschen (loescht Nachrichten ueber CASCADE).
+        self.channels.delete(channel_id).await?;
+
+        tracing::info!(%channel_id, "Kanal geloescht");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::ChannelDelete(Channel {
+                    id: channel_id,
+                    guild_id,
+                    kind: ChannelKind::Text,
+                    name: String::new(),
+                    topic: String::new(),
+                    parent_id: None,
+                    position: 0,
+                }),
+            ))
+            .await;
+        Ok(())
     }
 
     /// Die Kanaele einer Gilde.
