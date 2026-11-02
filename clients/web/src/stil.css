@@ -13,6 +13,13 @@
   --warnung: #b4232c;
   --gut: #1f7a3d;
 
+  /* Der Schleier liegt ueber einem hochgeladenen Bild, damit Schrift
+     darauf lesbar bleibt. Er steht nur hier und nicht noch einmal im
+     dunklen Block: ein Foto folgt dem Systemthema nicht, also ist der
+     Verlauf in beiden Themen derselbe. */
+  --schleier: rgba(0, 0, 0, 0.6);
+  --schleier-text: #ffffff;
+
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 15px;
@@ -157,11 +164,13 @@ button:focus-visible {
   grid-template-columns: 4rem 15rem minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100dvh;
+  /* Bezug fuer die Flaeche zum Anlegen, die neben der Serverleiste
+     schwebt. Nicht die Leiste selbst: die scrollt und schneidet ab. */
+  position: relative;
 }
 
 .gilden {
   grid-row: 1;
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -177,6 +186,19 @@ button:focus-visible {
   padding: 0;
   font-weight: 600;
   flex: 0 0 auto;
+  /* Damit ein Logo in der Rundung des Knopfes endet und nicht darueber
+     hinaus. Steht am Knopf und nicht am Bild: der Knopf kennt seinen
+     Radius, das Bild muesste ihn wiederholen. */
+  overflow: hidden;
+}
+
+.gilde img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* Ein Logo muss nicht quadratisch sein. Beschnitten ist besser als
+     verzerrt -- ein gestauchtes Logo sieht nach einem Fehler aus. */
+  object-fit: cover;
 }
 
 .gilde.offen {
@@ -202,11 +224,93 @@ button:focus-visible {
 }
 
 .spalte > header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   font-weight: 600;
   padding: 0.5rem;
+}
+
+.spalte > header .name {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Der Name als Knopf, wenn er die Einstellungen oeffnet. */
+.spalte > header .kopfname {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0.3rem;
+  border-color: transparent;
+  background: transparent;
+  font-weight: inherit;
+  color: inherit;
+}
+
+.spalte > header .kopfname:hover {
+  background: var(--grund-3);
+}
+
+/* Das Dreieck ist aus Rahmen gebaut und kein Zeichen: ein Glyph wie "▾"
+   ist je nach Schrift mal ein Pfeil, mal ein Emoji und mal ein Kasten. */
+.spalte > header .kopfname::after {
+  content: "";
+  flex: 0 0 auto;
+  margin-top: 0.25rem;
+  border: 0.3rem solid transparent;
+  border-top-color: currentColor;
+}
+
+/* Mit Banner wird der Kopf hoeher, und der Name sitzt unten darauf. Ohne
+   Banner bleibt er die Zeile, die er immer war. */
+.spalte > header.mit-banner {
+  position: relative;
+  min-height: 5rem;
+  align-items: flex-end;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.spalte > header .banner {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Der Schleier liegt ueber dem Bild und unter der Schrift. Ohne ihn ist
+   der Name auf einem fremden Foto mal lesbar und mal nicht -- und welches
+   Foto es ist, entscheidet der Nutzer. Die z-index-Werte sind
+   ausgeschrieben, weil die Reihenfolge sonst der Reihenfolge im DOM
+   folgt: das Bild ist ein Kind und wuerde nach `::after` gezeichnet. */
+.spalte > header.mit-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(to top, var(--schleier), transparent 70%);
+}
+
+.spalte > header.mit-banner .name,
+.spalte > header.mit-banner .kopfname {
+  position: relative;
+  z-index: 2;
+  color: var(--schleier-text);
+}
+
+/* Auf dem Bild wird die Flaeche beim Darueberfahren dunkler und nicht
+   heller: `--grund-3` ist im hellen Thema fast weiss, und weisse Schrift
+   darauf waere weg. */
+.spalte > header.mit-banner .kopfname:hover {
+  background: var(--schleier);
 }
 
 .spalte ul {
@@ -240,6 +344,20 @@ button:focus-visible {
 .raute {
   color: var(--text-leise);
   margin-right: 0.35rem;
+}
+
+/* Eine Kategorie: Ueberschrift und kein Knopf. Kein `:hover` und kein
+   Zeiger -- sie soll nicht anklickbar aussehen, weil sie es nicht ist.
+   Die Einrueckung der Kanaele darunter spart sich die Liste: der Server
+   sortiert flach nach `position`, und eine Einrueckung waere eine
+   Verschachtelung behauptet, die die Liste nicht kennt. */
+.spalte li.kategorie {
+  padding: 0.6rem 0.4rem 0.2rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-leise);
 }
 
 .spalte > footer {
@@ -379,9 +497,108 @@ button:focus-visible {
   padding: 0.35rem 0.5rem;
 }
 
-.gilden .namensfeld {
+/* --- Server anlegen -------------------------------------------------- */
+
+/* Schwebt neben der Serverleiste, am oberen Rand: die Flaeche ist hoeher
+   als eine Zeile, und von oben nach unten hat sie immer Platz -- am
+   `+`-Knopf festgemacht liefe sie bei vielen Servern unten hinaus.
+   Eigener Grund und Rahmen, sonst stuende sie halb im Verlauf. */
+.anlegen {
   position: absolute;
   left: 4.25rem;
-  width: 12rem;
-  z-index: 2;
+  top: 0.5rem;
+  width: 14rem;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.6rem;
+  border: 1px solid var(--linie);
+  border-radius: 12px;
+  background: var(--grund);
+  color: var(--text);
+}
+
+.anlegen label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.anlegen select {
+  font: inherit;
+  font-size: 0.85rem;
+  color: inherit;
+  background: var(--grund);
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  width: 100%;
+}
+
+.anlegen input {
+  font-size: 0.85rem;
+  padding: 0.35rem 0.5rem;
+}
+
+/* Die Vorschau darf wachsen, aber nicht die Flaeche sprengen: `schule`
+   bringt neun Kanaele mit. */
+.vorschau {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  max-height: 9rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+/* Abstand zwischen den Zeilen, weil eine Kategorie mit ihren Kanaelen
+   umbricht -- ohne ihn laesen sich zwei Kategorien wie eine. */
+.vorschau li + li {
+  margin-top: 0.25rem;
+}
+
+/* --- Servereinstellungen -------------------------------------------- */
+
+.einstellungen {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 0 0 0.25rem;
+  padding: 0.6rem;
+  border: 1px solid var(--linie);
+  border-radius: 10px;
+  background: var(--grund);
+}
+
+.bildfeld {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.bildfeld label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.bildfeld input[type="file"] {
+  font-size: 0.75rem;
+  padding: 0.3rem;
+}
+
+.bildfeld button {
+  align-self: flex-start;
+  font-size: 0.8rem;
+}
+
+.bildfeld .fehler {
+  font-size: 0.8rem;
 }

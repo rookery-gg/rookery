@@ -14,7 +14,7 @@
 // auch -- dann braucht der Server aber CORS-Koepfe, die er heute nicht
 // schickt.
 
-import { ApiError, type Problem } from "./fehler";
+import { ApiError, ClientError, type Problem } from "./fehler";
 
 /** Eine Snowflake, wie sie in JSON steht: dezimal, als Zeichenkette. */
 export type Snowflake = string;
@@ -32,11 +32,32 @@ export interface User {
 export interface Guild {
   id: Snowflake;
   name: string;
+  /** Beschreibung. Der Server liefert sie immer, leer ist leer. */
+  description: string;
   owner_id: Snowflake;
   created_at_ms: number;
+  /**
+   * Der Dateischluessel des Serverlogos, fehlend wenn keines gesetzt ist.
+   *
+   * Ein Schluessel und keine fertige Adresse -- die baut
+   * {@link Rest.dateiUrl}. Der Server schickt das Feld bewusst nicht als
+   * Leerstring: ein fehlendes Bild ist etwas anderes als ein Bild mit
+   * leerem Namen, und `icon === undefined` ist die Frage, die die
+   * Oberflaeche wirklich stellt.
+   */
+  icon?: string;
+  /** Der Dateischluessel des Serverbanners. Wie {@link Guild.icon}. */
+  banner?: string;
 }
 
-/** Ein Kanal. `kind` ist heute immer `"text"`. */
+/**
+ * Ein Kanal.
+ *
+ * `kind` ist `"text"` oder `"category"`. Eine Kategorie ist ein Kanal, der
+ * nur andere gruppiert: in ihr steht nichts, und in sie schreibt niemand.
+ * `"voice"` kennt das Protokoll auch, aber der Server legt keinen an,
+ * solange es keine Sprachuebertragung gibt.
+ */
 export interface Channel {
   id: Snowflake;
   guild_id: Snowflake;
@@ -44,6 +65,32 @@ export interface Channel {
   name: string;
   position: number;
   created_at_ms: number;
+}
+
+/**
+ * Ob in diesen Kanal hineingegangen werden kann.
+ *
+ * Eine Kategorie kann es nicht. Sie steht in derselben flachen Liste wie
+ * die Kanaele -- der Server liefert eine Liste, nach `position` sortiert --,
+ * und wer sie oeffnet, bekommt eine leere Nachrichtenliste und einen
+ * Kanalkopf, der nichts tut. Seit es Vorlagen mit Kategorien gibt, ist das
+ * der Normalfall und nicht der Sonderfall, und darum steht die Frage hier
+ * und nicht dreimal in der Oberflaeche.
+ */
+export function istBetretbar(kanal: Channel): boolean {
+  return kanal.kind !== "category";
+}
+
+/**
+ * Der erste Kanal, in den man hineingehen kann -- oder `undefined`.
+ *
+ * Nicht einfach `liste[0]`: an Position 0 kann eine Kategorie stehen. Die
+ * Vorlagen setzen `allgemein` davor, aber wer ihn loescht, haette sonst
+ * beim naechsten Laden eine Kategorie offen. Und `undefined` ist ein
+ * gueltiges Ergebnis: die Vorlage `leer` legt ausdruecklich keinen Kanal an.
+ */
+export function ersterKanal(liste: readonly Channel[]): Channel | undefined {
+  return liste.find(istBetretbar);
 }
 
 /** Eine Nachricht. */
@@ -70,12 +117,70 @@ export interface Page {
   limit?: number;
 }
 
+/** Eine Kategorie einer Vorlage samt der Kanaele, die darin entstehen. */
+export interface TemplateCategory {
+  name: string;
+  channels: string[];
+}
+
+/**
+ * Eine Vorlage fuer die Erstbelegung eines Servers mit Kanaelen.
+ *
+ * `name` gehoert ins Feld `template` von {@link Rest.createGuild}, `title`
+ * ist der deutsche Titel fuer die Auswahl. Die Titel kommen damit vom
+ * Server; eine Liste im Client waere eine zweite Quelle, die irgendwann
+ * neben der ersten herlaeuft.
+ */
+export interface GuildTemplate {
+  name: string;
+  title: string;
+  /** Kanaele, die in keiner Kategorie stehen. Sie entstehen zuerst. */
+  channels: string[];
+  categories: TemplateCategory[];
+}
+
+/**
+ * Was ein neuer Server ausser dem Namen mitbringt.
+ *
+ * Ein Objekt als zweiter Parameter und keine weiteren Stellen: `name` ist
+ * das eine Pflichtfeld und bleibt vorn, alles andere ist freiwillig. Zwei
+ * zusaetzliche Stellen haetten jeden bestehenden Aufruf zu
+ * `createGuild(name, "", undefined)` gemacht -- und am Aufrufort waere
+ * nicht zu lesen, was der leere String bedeutet.
+ */
+export interface CreateGuild {
+  description?: string;
+  /** Der technische Name einer {@link GuildTemplate}. */
+  template?: string;
+}
+
 /** Felder, die ein neuer Kanal mitbringt. */
 export interface CreateChannel {
   name: string;
   kind?: string;
   position?: number;
 }
+
+/**
+ * Die Bildarten, die der Server annimmt -- als Wert fuer das Attribut
+ * `accept` einer Dateiauswahl.
+ *
+ * `accept` ist ein Vorschlag an den Dateidialog und keine Pruefung: der
+ * Nutzer kann die Einschraenkung im Dialog abwaehlen, und per Drag-and-drop
+ * kommt sowieso jede Datei herein. Verbindlich entscheidet der Server, und
+ * zwar an den magischen Bytes und nicht an Endung oder `Content-Type`.
+ *
+ * Kein SVG, und das ist der Grund dafuer, dass hier eine Liste steht und
+ * nicht `image/*`: ein SVG ist ein Dokument, das Skripte ausfuehren darf,
+ * und unter unserer Adresse ausgeliefert waere es ein Weg zu XSS.
+ */
+export const BILD_ARTEN = "image/png,image/jpeg,image/webp,image/gif";
+
+/** Die Grenze fuer ein Serverlogo, gleich der des Servers. */
+export const MAX_ICON_BYTES = 2 * 1024 * 1024;
+
+/** Die Grenze fuer ein Serverbanner, gleich der des Servers. */
+export const MAX_BANNER_BYTES = 8 * 1024 * 1024;
 
 /** Wie der Client gebaut wird. */
 export interface RestOptions {
@@ -145,12 +250,63 @@ export class Rest {
     return this.#ruf("GET", "/users/@me/guilds");
   }
 
-  async createGuild(name: string): Promise<Guild> {
-    return this.#ruf("POST", "/guilds", { name });
+  async createGuild(name: string, optionen: CreateGuild = {}): Promise<Guild> {
+    return this.#ruf("POST", "/guilds", { name, ...optionen });
   }
 
   async guild(id: Snowflake): Promise<Guild> {
     return this.#ruf("GET", `/guilds/${id}`);
+  }
+
+  /**
+   * Die Vorlagen, die `createGuild` im Feld `template` annimmt.
+   *
+   * Angemeldet, aber ohne Gilde: die Liste steht im Programm des Servers
+   * und kostet ihn keinen Datenbankweg.
+   */
+  async guildTemplates(): Promise<GuildTemplate[]> {
+    return this.#ruf("GET", "/guild-templates");
+  }
+
+  /** Setzt das Serverlogo. Antwortet mit der geaenderten Gilde. */
+  async setGuildIcon(id: Snowflake, datei: Blob): Promise<Guild> {
+    pruefeGroesse(datei, MAX_ICON_BYTES, "Das Logo");
+    return this.#rufRoh("PUT", `/guilds/${id}/icon`, datei);
+  }
+
+  /** Entfernt das Serverlogo. Antwortet mit der geaenderten Gilde. */
+  async removeGuildIcon(id: Snowflake): Promise<Guild> {
+    return this.#ruf("DELETE", `/guilds/${id}/icon`);
+  }
+
+  /** Setzt das Serverbanner. Wie {@link Rest.setGuildIcon}. */
+  async setGuildBanner(id: Snowflake, datei: Blob): Promise<Guild> {
+    pruefeGroesse(datei, MAX_BANNER_BYTES, "Das Banner");
+    return this.#rufRoh("PUT", `/guilds/${id}/banner`, datei);
+  }
+
+  /** Entfernt das Serverbanner. Wie {@link Rest.removeGuildIcon}. */
+  async removeGuildBanner(id: Snowflake): Promise<Guild> {
+    return this.#ruf("DELETE", `/guilds/${id}/banner`);
+  }
+
+  /**
+   * Die Adresse, unter der eine Datei liegt.
+   *
+   * Eine Methode und keine freie Funktion: sie benutzt dieselbe Basis wie
+   * jeder andere Weg dieses Clients. Die Oberflaeche baut `/api/v1` nie
+   * selbst zusammen -- sonst steht die Basis an zwei Stellen, und hinter
+   * einem Pfadpraefix stimmt eine davon nicht mehr.
+   *
+   * Der Weg braucht keine Anmeldung, und die Antwort ist unbegrenzt
+   * zwischenspeicherbar: der Schluessel ist der SHA-256 des Inhalts, eine
+   * andere Datei hat also eine andere Adresse.
+   */
+  dateiUrl(key: string): string {
+    // Heute ist der Schluessel Hex, `encodeURIComponent` aendert daran
+    // nichts. Es steht da, damit eine andere Schluesselform spaeter nicht
+    // aus dem Pfad ausbrechen kann.
+    return `${this.#basis}/files/${encodeURIComponent(key)}`;
   }
 
   /** Tritt bei. Solange es keine Einladungen gibt, genuegt die ID. */
@@ -203,15 +359,52 @@ export class Rest {
     });
   }
 
+  /** Der uebliche Weg: der Rumpf geht als JSON hinaus. */
   async #ruf<T>(verb: string, weg: string, body?: unknown): Promise<T> {
+    return this.#schicken<T>(
+      verb,
+      weg,
+      body === undefined
+        ? undefined
+        : { daten: JSON.stringify(body), typ: "application/json" },
+    );
+  }
+
+  /**
+   * Der Weg fuer Dateien: der Rumpf geht unveraendert hinaus.
+   *
+   * Roh und nicht `multipart/form-data`: ein Hochladeweg traegt genau eine
+   * Datei und kein Feld dazu, und `multipart` haette dafuer einen Rahmen
+   * gebraucht, den beide Seiten erst zusammen- und wieder auseinandernehmen.
+   *
+   * Hier wird kein `content-type` gesetzt. Der Server ignoriert ihn und
+   * erkennt die Art an den magischen Bytes -- was der Browser aus dem Blob
+   * ableitet, ist also gleichgueltig und nie verbindlich.
+   */
+  async #rufRoh<T>(verb: string, weg: string, datei: Blob): Promise<T> {
+    return this.#schicken<T>(verb, weg, { daten: datei });
+  }
+
+  /**
+   * Der gemeinsame Teil beider Wege.
+   *
+   * Dass die Fehlerbehandlung hier und nur hier steht, ist der Grund fuer
+   * diese Zerlegung: ein `problem+json` kommt an beiden Wegen gleich an,
+   * und niemand kann an einem von beiden das `authorization` vergessen.
+   */
+  async #schicken<T>(
+    verb: string,
+    weg: string,
+    rumpf?: { daten: BodyInit; typ?: string },
+  ): Promise<T> {
     const kopf: Record<string, string> = {};
     if (this.#token !== null) kopf["authorization"] = `Bearer ${this.#token}`;
-    if (body !== undefined) kopf["content-type"] = "application/json";
+    if (rumpf?.typ !== undefined) kopf["content-type"] = rumpf.typ;
 
     const antwort = await this.#fetch(this.#basis + weg, {
       method: verb,
       headers: kopf,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(rumpf !== undefined ? { body: rumpf.daten } : {}),
     });
 
     if (!antwort.ok) throw await alsFehler(antwort);
@@ -221,6 +414,34 @@ export class Rest {
     const text = await antwort.text();
     return (text.length === 0 ? undefined : JSON.parse(text)) as T;
   }
+}
+
+/**
+ * Prueft die Groesse, bevor etwas hinausgeht.
+ *
+ * Die Pruefung gibt es zweimal, und das ist Absicht. Der Server setzt die
+ * Grenze als `DefaultBodyLimit` der Hochlade-Route -- die Ablehnung kommt
+ * dann aber von axum und laeuft nicht durch unseren Fehlerweg: sie ist
+ * **kein** `problem+json`, und die Oberflaeche saehe "HTTP 413" statt eines
+ * Satzes. Dazu erspart die Pruefung hier den Upload, der ohnehin abgewiesen
+ * wird; bei 8 MiB ueber eine Mobilverbindung ist das keine Kleinigkeit.
+ *
+ * Sie ersetzt die serverseitige nicht und soll es nicht: wer diesen Client
+ * nicht benutzt, trifft dieselbe Grenze trotzdem.
+ */
+function pruefeGroesse(datei: Blob, grenze: number, was: string): void {
+  if (datei.size <= grenze) return;
+  throw new ClientError(
+    `${was} darf hoechstens ${alsMiB(grenze)} gross sein, diese Datei hat ${alsMiB(datei.size)}.`,
+  );
+}
+
+function alsMiB(bytes: number): string {
+  const miB = bytes / (1024 * 1024);
+  // Ganze Zahlen ohne Komma: "2 MiB" liest sich besser als "2,0 MiB".
+  // Das Dezimalkomma wird gesetzt und nicht `toLocaleString` ueberlassen --
+  // der Satz drumherum ist deutsch, egal wie der Browser eingestellt ist.
+  return `${Number.isInteger(miB) ? miB : miB.toFixed(1).replace(".", ",")} MiB`;
 }
 
 /** Eine Nonce fuer das Wiedererkennen der eigenen Nachricht. */

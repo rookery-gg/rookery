@@ -6,8 +6,16 @@
 // Nutzer-ID einen Namen liefert, und erfundene Namen waeren schlimmer
 // als sichtbare Luecken.
 
-import { istApiFehler } from "@rookery/client-core";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  BILD_ARTEN,
+  ersterKanal,
+  istApiFehler,
+  istBetretbar,
+  istClientFehler,
+  type Guild,
+  type GuildTemplate,
+} from "@rookery/client-core";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Anmeldung } from "./anmeldung";
 import { Nachrichten } from "./nachrichten";
@@ -48,44 +56,194 @@ function Gildenleiste() {
   const [neu, setNeu] = useState(false);
 
   return (
-    <nav className="gilden">
-      {folge.map((id) => {
-        const gilde = gilden[id];
-        if (gilde === undefined) return null;
-        return (
-          <button
-            key={id}
-            className={id === offen ? "gilde offen" : "gilde"}
-            title={gilde.name}
-            onClick={() => {
-              const erster = kanaele[id]?.[0];
-              sitzung.speicher.getState().oeffnen(id, erster?.id ?? null);
-              if (erster !== undefined) void sitzung.kanalOeffnen(id, erster.id);
-            }}
-          >
-            {kuerzel(gilde.name)}
-          </button>
-        );
-      })}
-      <button
-        className="gilde neu"
-        onClick={() => setNeu(!neu)}
-        title="Server anlegen"
-        aria-expanded={neu}
-      >
-        +
+    // Die Flaeche zum Anlegen steht *neben* der Leiste und nicht in ihr.
+    // Der Grund ist eine CSS-Falle: die Leiste scrollt (`overflow-y`), und
+    // wer eine Achse auf `auto` setzt, bekommt die andere dazu -- ein
+    // absolut gesetztes Kind waere an 4rem abgeschnitten, samt
+    // Querbalken. Die Alternative waere, die Leiste nicht scrollen zu
+    // lassen; die faellt mit dem zwanzigsten Server um.
+    <>
+      <nav className="gilden">
+        {folge.map((id) => {
+          const gilde = gilden[id];
+          if (gilde === undefined) return null;
+          return (
+            <button
+              key={id}
+              className={id === offen ? "gilde offen" : "gilde"}
+              title={gilde.name}
+              onClick={() => {
+                // Der erste **betretbare** Kanal und nicht der erste der
+                // Liste: an Position 0 kann eine Kategorie stehen.
+                const erster = ersterKanal(kanaele[id] ?? []);
+                sitzung.speicher.getState().oeffnen(id, erster?.id ?? null);
+                if (erster !== undefined) void sitzung.kanalOeffnen(id, erster.id);
+              }}
+            >
+              {/* Ohne Logo bleibt das Kuerzel. Das ist keine Luecke: zwei
+                  Anfangsbuchstaben sind das, was der Nutzer selbst
+                  hingeschrieben hat, und ein Platzhalterbild waere
+                  weniger. Das `alt` traegt den Namen, weil es hier den
+                  Knopf benennt -- ein leeres `alt` liesse den Knopf fuer
+                  eine Vorlesesoftware namenlos. */}
+              {gilde.icon === undefined ? (
+                kuerzel(gilde.name)
+              ) : (
+                <img src={sitzung.rest.dateiUrl(gilde.icon)} alt={gilde.name} />
+              )}
+            </button>
+          );
+        })}
+        <button
+          className="gilde neu"
+          onClick={() => setNeu(!neu)}
+          title="Server anlegen"
+          aria-expanded={neu}
+        >
+          +
+        </button>
+      </nav>
+      {neu ? <ServerAnlegen onSchliessen={() => setNeu(false)} /> : null}
+    </>
+  );
+}
+
+/**
+ * Name und Vorlage fuer einen neuen Server.
+ *
+ * Mehr als ein `NameFeld`, darum eine eigene Flaeche -- und ausdruecklich
+ * nicht mehr als das: Logo und Banner stellt man danach in den
+ * Servereinstellungen ein. Sie hier schon zu fragen hiesse, den Upload vor
+ * dem Anlegen zu halten, also vor der ID, zu der er gehoert.
+ */
+function ServerAnlegen({ onSchliessen }: { onSchliessen: () => void }) {
+  const [name, setName] = useState("");
+  const [gewaehlt, setGewaehlt] = useState("");
+  const [vorlagen, setVorlagen] = useState<GuildTemplate[] | null>(null);
+  const [vorlagenLuecke, setVorlagenLuecke] = useState(false);
+  const [laeuft, setLaeuft] = useState(false);
+  const [fehler, setFehler] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Die Titel kommen vom Server und stehen nicht hier: eine zweite
+    // Liste im Client laeuft irgendwann neben der ersten her, und dann
+    // waehlt der Nutzer eine Vorlage, die es nicht mehr gibt.
+    //
+    // Geholt wird beim Oeffnen und nicht beim Start der Anwendung: die
+    // Liste wird genau hier gebraucht, und sie ist kurz.
+    let verworfen = false;
+    void sitzung.rest.guildTemplates().then(
+      (v) => {
+        if (!verworfen) setVorlagen(v);
+      },
+      () => {
+        // Ohne Liste bleibt das Anlegen moeglich -- ohne `template` legt
+        // der Server einen Kanal `allgemein` an. Die Luecke wird gezeigt
+        // und nicht verschwiegen.
+        if (!verworfen) {
+          setVorlagen([]);
+          setVorlagenLuecke(true);
+        }
+      },
+    );
+    return () => {
+      verworfen = true;
+    };
+  }, []);
+
+  const vorlage = vorlagen?.find((v) => v.name === gewaehlt) ?? null;
+
+  async function abschicken(e: FormEvent) {
+    e.preventDefault();
+    const sauber = name.trim();
+    if (sauber.length === 0) return;
+    setLaeuft(true);
+    setFehler(null);
+    try {
+      // Ohne Auswahl geht `template` nicht mit, und das ist das heutige
+      // Verhalten: der Server legt dann einen Kanal `allgemein` an.
+      await sitzung.gildeAnlegen(
+        sauber,
+        gewaehlt === "" ? {} : { template: gewaehlt },
+      );
+      onSchliessen();
+    } catch (e) {
+      setFehler(meldung(e, "nicht angelegt"));
+      setLaeuft(false);
+    }
+  }
+
+  return (
+    <form className="anlegen" onSubmit={abschicken}>
+      <input
+        autoFocus
+        value={name}
+        disabled={laeuft}
+        placeholder="Name des Servers"
+        onChange={(e) => setName(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onSchliessen();
+        }}
+      />
+      <label>
+        Vorlage
+        <select
+          value={gewaehlt}
+          disabled={laeuft || vorlagen === null}
+          onChange={(e) => setGewaehlt(e.target.value)}
+        >
+          <option value="">Ohne Vorlage</option>
+          {(vorlagen ?? []).map((v) => (
+            <option key={v.name} value={v.name}>
+              {v.title}
+            </option>
+          ))}
+        </select>
+      </label>
+      {vorlagen === null ? (
+        <p className="leise vorschau">Vorlagen werden geladen …</p>
+      ) : vorlagenLuecke ? (
+        <p className="leise vorschau">
+          Vorlagen nicht geladen. Es entsteht ein Kanal allgemein.
+        </p>
+      ) : (
+        <Vorschau vorlage={vorlage} />
+      )}
+      <button type="submit" disabled={laeuft || name.trim().length === 0}>
+        {laeuft ? "…" : "anlegen"}
       </button>
-      {neu ? (
-        <NameFeld
-          platzhalter="Name des Servers"
-          onFertig={async (name) => {
-            await sitzung.gildeAnlegen(name);
-            setNeu(false);
-          }}
-          onAbbruch={() => setNeu(false)}
-        />
-      ) : null}
-    </nav>
+      {fehler !== null ? <p className="fehler">{fehler}</p> : null}
+    </form>
+  );
+}
+
+/**
+ * Was die gewaehlte Vorlage anlegen wird.
+ *
+ * Steht hier, damit der Nutzer es vor dem Klick sieht und nicht danach.
+ * Die Namen kommen aus derselben Antwort wie die Titel -- der Client
+ * erfindet keinen Kanal dazu.
+ */
+function Vorschau({ vorlage }: { vorlage: GuildTemplate | null }) {
+  if (vorlage === null) {
+    return <p className="leise vorschau">Ein Kanal: #allgemein</p>;
+  }
+  if (vorlage.channels.length === 0 && vorlage.categories.length === 0) {
+    return (
+      <p className="leise vorschau">Kein Kanal. Du legst sie selbst an.</p>
+    );
+  }
+  return (
+    <ul className="leise vorschau">
+      {vorlage.channels.map((k) => (
+        <li key={k}>#{k}</li>
+      ))}
+      {vorlage.categories.map((kat) => (
+        <li key={kat.name}>
+          {kat.name}: {kat.channels.map((k) => `#${k}`).join(" ")}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -119,7 +277,7 @@ function NameFeld({
       await onFertig(name);
       setWert("");
     } catch (e) {
-      setFehler(istApiFehler(e) ? e.message : "nicht angelegt");
+      setFehler(meldung(e, "nicht angelegt"));
     } finally {
       setLaeuft(false);
     }
@@ -152,22 +310,84 @@ function Kanalspalte() {
   const liste = offen.gilde === null ? [] : (kanaele[offen.gilde] ?? []);
 
   const [neu, setNeu] = useState(false);
+  const [einstellungen, setEinstellungen] = useState(false);
+
+  // Nur der Besitzer sieht die Einstellungen. Das ist **keine**
+  // Rechtepruefung im Client -- geprueft wird im Server, der einem
+  // Nichtbesitzer mit 404 antwortet. Hier wird ein Knopf weggelassen, der
+  // ohnehin scheitern wuerde; wer ihn sich in der Konsole zurueckbaut,
+  // kommt damit keinen Schritt weiter. Sobald es Rollen gibt, gehoert
+  // hierher deren Recht und nicht mehr der Besitzer.
+  const darfEinstellen =
+    gilde !== undefined && nutzer !== null && gilde.owner_id === nutzer.id;
+
+  // Beim Wechsel des Servers schliesst die Flaeche: offen zu bleiben
+  // hiesse, nach einem Klick in der Serverleiste die Einstellungen eines
+  // anderen Servers vor sich zu haben.
+  useEffect(() => setEinstellungen(false), [offen.gilde]);
 
   return (
     <aside className="spalte">
-      <header>{gilde?.name ?? "Kein Server"}</header>
+      <header className={gilde?.banner === undefined ? undefined : "mit-banner"}>
+        {gilde?.banner === undefined ? null : (
+          // Leeres `alt`: das Banner traegt keine Nachricht, die der Name
+          // daneben nicht schon traegt. "Banner von X" waere derselbe
+          // Name zweimal vorgelesen.
+          <img className="banner" src={sitzung.rest.dateiUrl(gilde.banner)} alt="" />
+        )}
+        {/* Der Name ist der Knopf, und kein zweiter daneben: die Spalte
+            ist 15 rem breit, ein Knopf "einstellungen" daneben haette von
+            jedem laengeren Servernamen drei Silben abgeschnitten. Dass man
+            darauf klicken kann, sagt das Dreieck und die Flaeche, die beim
+            Darueberfahren aufgeht. */}
+        {darfEinstellen && gilde !== undefined ? (
+          <button
+            className="kopfname"
+            title="Servereinstellungen"
+            aria-expanded={einstellungen}
+            onClick={() => setEinstellungen(!einstellungen)}
+          >
+            <span className="name">{gilde.name}</span>
+          </button>
+        ) : (
+          <span className="name">{gilde?.name ?? "Kein Server"}</span>
+        )}
+      </header>
+      {einstellungen && darfEinstellen && gilde !== undefined ? (
+        <Servereinstellungen gilde={gilde} />
+      ) : null}
       <ul>
-        {liste.map((k) => (
-          <li key={k.id}>
-            <button
-              className={k.id === offen.kanal ? "offen" : ""}
-              onClick={() => void sitzung.kanalOeffnen(k.guild_id, k.id)}
-            >
-              <span className="raute">#</span>
+        {liste.map((k) =>
+          // Eine Kategorie ist eine Ueberschrift und kein Knopf. Sie stand
+          // hier bis zu den Vorlagen nicht zur Debatte, weil niemand eine
+          // anlegen konnte; seit `gaming` und die drei anderen welche
+          // mitbringen, ist sie der Normalfall. Als Knopf waere sie ein
+          // Eintrag, der sich anklicken laesst und dann eine leere
+          // Nachrichtenliste zeigt -- genau die Zusage ohne Deckung, die
+          // der Server beim Schreiben ablehnt.
+          //
+          // Die Liste bleibt flach und wird nicht nach `parent_id`
+          // verschachtelt: der Server sortiert sie nach `position`, und
+          // die Vorlagen zaehlen so, dass jede Kategorie vor ihren
+          // Kanaelen steht. Eine echte Verschachtelung samt Ein- und
+          // Ausklappen gehoert zum Umsortieren der Kanalliste und ist ein
+          // eigener Schritt.
+          istBetretbar(k) ? (
+            <li key={k.id}>
+              <button
+                className={k.id === offen.kanal ? "offen" : ""}
+                onClick={() => void sitzung.kanalOeffnen(k.guild_id, k.id)}
+              >
+                <span className="raute">#</span>
+                {k.name}
+              </button>
+            </li>
+          ) : (
+            <li key={k.id} className="kategorie">
               {k.name}
-            </button>
-          </li>
-        ))}
+            </li>
+          ),
+        )}
       </ul>
       {gilde !== undefined ? (
         neu ? (
@@ -196,6 +416,105 @@ function Kanalspalte() {
   );
 }
 
+/**
+ * Die Servereinstellungen: Logo und Banner.
+ *
+ * Bewusst klein. **Name und Beschreibung aendern gehoeren auch hierher**
+ * -- der Server kann es laengst (`PATCH /api/v1/guilds/{id}`), die
+ * Oberflaeche noch nicht. Der Rahmen ist dafuer gebaut: ein weiteres Feld
+ * kommt als Geschwister der beiden Bildfelder dazu, und die Flaeche weiss
+ * schon, dass sie nur dem Besitzer gezeigt wird. Was es nicht gibt, steht
+ * hier auch nicht als graues Feld herum: ein Eingabefeld, das nichts
+ * schickt, ist schlimmer als eine Zeile, die fehlt.
+ */
+function Servereinstellungen({ gilde }: { gilde: Guild }) {
+  return (
+    <div className="einstellungen">
+      <Bildfeld
+        titel="Logo"
+        vorhanden={gilde.icon !== undefined}
+        onDatei={(datei) => sitzung.logoSetzen(gilde.id, datei)}
+        onEntfernen={() => sitzung.logoEntfernen(gilde.id)}
+      />
+      <Bildfeld
+        titel="Banner"
+        vorhanden={gilde.banner !== undefined}
+        onDatei={(datei) => sitzung.bannerSetzen(gilde.id, datei)}
+        onEntfernen={() => sitzung.bannerEntfernen(gilde.id)}
+      />
+    </div>
+  );
+}
+
+/**
+ * Ein Bild hochladen oder wegnehmen.
+ *
+ * "entfernen" erscheint nur, wenn es etwas zu entfernen gibt -- ein Knopf,
+ * der nichts tut, laesst den Nutzer nach dem Grund suchen.
+ */
+function Bildfeld({
+  titel,
+  vorhanden,
+  onDatei,
+  onEntfernen,
+}: {
+  titel: string;
+  vorhanden: boolean;
+  onDatei: (datei: File) => Promise<void>;
+  onEntfernen: () => Promise<void>;
+}) {
+  const [laeuft, setLaeuft] = useState(false);
+  const [fehler, setFehler] = useState<string | null>(null);
+  const feld = useRef<HTMLInputElement>(null);
+
+  async function fuehren(tat: () => Promise<void>) {
+    setLaeuft(true);
+    setFehler(null);
+    try {
+      await tat();
+    } catch (e) {
+      setFehler(meldung(e, "nicht gespeichert"));
+    } finally {
+      setLaeuft(false);
+      // Die Dateiauswahl leeren, und zwar auch nach einem Fehlschlag:
+      // waehlt man danach dieselbe Datei erneut, meldet der Browser kein
+      // `change` mehr, weil sich der Wert nicht geaendert hat -- der
+      // zweite Versuch waere unmoeglich, ohne dass etwas auffaellt.
+      const f = feld.current;
+      if (f !== null) f.value = "";
+    }
+  }
+
+  return (
+    <div className="bildfeld">
+      <label>
+        {titel}
+        <input
+          ref={feld}
+          type="file"
+          accept={BILD_ARTEN}
+          disabled={laeuft}
+          onChange={(e) => {
+            const datei = e.target.files?.[0];
+            if (datei === undefined) return;
+            void fuehren(() => onDatei(datei));
+          }}
+        />
+      </label>
+      {vorhanden ? (
+        <button
+          className="flach"
+          disabled={laeuft}
+          onClick={() => void fuehren(onEntfernen)}
+        >
+          entfernen
+        </button>
+      ) : null}
+      {fehler !== null ? <p className="fehler">{fehler}</p> : null}
+    </div>
+  );
+}
+
 function Zustandszeile() {
   const status = useSpeicher((z) => z.status);
   const text =
@@ -213,6 +532,18 @@ function Zustandszeile() {
       {text}
     </div>
   );
+}
+
+/**
+ * Der Satz, der dem Nutzer gezeigt wird.
+ *
+ * Gezeigt wird nur, was fuer Menschen gemeint ist: die Problemmeldung des
+ * Servers und die Pruefung im Client. Der Text eines beliebigen Wurfs --
+ * ein `TypeError` aus `fetch`, wenn das Netz weg ist -- ist englisch und
+ * technisch; dafuer steht der Ersatz.
+ */
+function meldung(e: unknown, ersatz: string): string {
+  return istApiFehler(e) || istClientFehler(e) ? e.message : ersatz;
 }
 
 /** Zwei Zeichen fuer die Gildenleiste: Anfangsbuchstaben der Woerter. */

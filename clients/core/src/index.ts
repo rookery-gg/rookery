@@ -9,24 +9,35 @@
 // die clientseitige Rechteberechnung -- es gibt noch keine Rechte -- und
 // die Ratelimit-Buckets, denn der Server verteilt noch keine Limits.
 
-export { ApiError, istApiFehler } from "./fehler";
+export { ApiError, ClientError, istApiFehler, istClientFehler } from "./fehler";
 export type { Problem } from "./fehler";
-export { neueNonce, Rest } from "./rest";
+export {
+  BILD_ARTEN,
+  ersterKanal,
+  istBetretbar,
+  MAX_BANNER_BYTES,
+  MAX_ICON_BYTES,
+  neueNonce,
+  Rest,
+} from "./rest";
 export type {
   Channel,
   CreateChannel,
+  CreateGuild,
   Guild,
+  GuildTemplate,
   LoginResponse,
   Message,
   Page,
   RestOptions,
   Snowflake,
+  TemplateCategory,
   User,
 } from "./rest";
 export { closeCode, Gateway } from "./gateway";
 export type { GatewayOptions, GatewayStatus } from "./gateway";
 export { alsBigint, alsSnowflake, entstanden, ROOKERY_EPOCH_MS } from "./ids";
 export { erzeugeSpeicher, jungerAls } from "./speicher";
-export type { Speicher, SpeicherZustand } from "./speicher";
+export type { GildeAenderung, Speicher, SpeicherZustand } from "./speicher";
 export { ohneAblage, Sitzung } from "./sitzung";
 export type { Ablage, SitzungOptions } from "./sitzung";

@@ -31,3 +31,28 @@ export class ApiError extends Error {
 export function istApiFehler(e: unknown): e is ApiError {
   return e instanceof ApiError;
 }
+
+/**
+ * Ein Fehler, den der Client selbst erkannt hat, bevor etwas hinausging.
+ *
+ * Getrennt von `ApiError` und nicht als `ApiError` mit erfundenem Status:
+ * es hat kein Server geantwortet, also gibt es keinen `status` und keinen
+ * `code`, an dem sich etwas entscheiden liesse -- beides zu erfinden waere
+ * eine Zusage ueber eine Antwort, die es nicht gab.
+ *
+ * Gemeinsam haben die beiden genau eine Eigenschaft, und auf die kommt es
+ * an: `message` ist ein deutscher Satz fuer Menschen. Darum darf die
+ * Oberflaeche ihn zeigen, waehrend sie den Text eines beliebigen Wurfs --
+ * eines `TypeError` aus `fetch` etwa -- besser nicht zeigt.
+ */
+export class ClientError extends Error {
+  constructor(nachricht: string) {
+    super(nachricht);
+    this.name = "ClientError";
+  }
+}
+
+/** Ob ein unbekannter Wurf aus einer Pruefung im Client kommt. */
+export function istClientFehler(e: unknown): e is ClientError {
+  return e instanceof ClientError;
+}
