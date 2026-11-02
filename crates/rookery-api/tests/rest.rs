@@ -13,10 +13,19 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
 use rookery_chat::{Chat, RecordedEvents};
+use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 fn app() -> Router {
+    app_mit_dateien().0
+}
+
+/// Wie [`app`], gibt aber den Dateidienst mit heraus.
+///
+/// Die Hochlade-Routen gibt es noch nicht — wer das Ausliefern pruefen will,
+/// legt die Datei also durch den Dienst ab und holt sie ueber HTTP.
+fn app_mit_dateien() -> (Router, Arc<Files>) {
     let auth = Arc::new(
         Auth::new(
             Arc::new(MemoryUserStore::new()),
@@ -35,7 +44,11 @@ fn app() -> Router {
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
     ));
-    rookery_api::router(AppState::new(auth, chat))
+    let files = Arc::new(Files::new(Arc::new(MemoryFileStore::new())));
+    (
+        rookery_api::router(AppState::new(auth, chat, Arc::clone(&files))),
+        files,
+    )
 }
 
 async fn anfrage(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -812,4 +825,124 @@ async fn die_oeffentliche_auskunft_zeigt_keine_adresse() {
     assert_eq!(body["username"], "kraehe");
     // Die Adresse gehoert nicht in eine Auskunft an Dritte.
     assert!(body["email"].is_null(), "{body}");
+}
+
+// ── Dateien ──────────────────────────────────────────────────────────────
+
+/// Ein kurzes, gueltiges PNG — nur die Kennung, mehr prueft der Server
+/// nicht.
+fn png() -> Vec<u8> {
+    let mut b = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(b"IHDR");
+    b
+}
+
+/// Holt einen Pfad ohne Token und gibt Status, Koepfe und Rumpf zurueck.
+async fn get_roh(
+    app: &Router,
+    pfad: &str,
+    if_none_match: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method("GET").uri(pfad);
+    if let Some(wert) = if_none_match {
+        req = req.header("if-none-match", wert);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let koepfe = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, koepfe, bytes)
+}
+
+#[tokio::test]
+async fn eine_abgelegte_datei_kommt_mit_den_schutzkoepfen_zurueck() {
+    let (app, files) = app_mit_dateien();
+    let datei = files.store(FilePurpose::Icon, png()).await.unwrap();
+
+    // Ohne Token: ein <img> schickt keinen Authorization-Kopf.
+    let (status, koepfe, rumpf) =
+        get_roh(&app, &format!("/api/v1/files/{}", datei.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rumpf, png());
+
+    let kopf = |name: &str| {
+        koepfe
+            .get(name)
+            .unwrap_or_else(|| panic!("Kopf {name} fehlt"))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Der selbst erkannte Typ, nicht der behauptete.
+    assert_eq!(kopf("content-type"), "image/png");
+    assert_eq!(kopf("x-content-type-options"), "nosniff");
+    assert_eq!(
+        kopf("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(kopf("content-disposition"), "inline");
+    assert_eq!(kopf("cache-control"), "public, max-age=31536000, immutable");
+    // Der ETag ist der Schluessel, in Anfuehrungszeichen.
+    assert_eq!(kopf("etag"), format!("\"{}\"", datei.key));
+}
+
+#[tokio::test]
+async fn ein_unbrauchbarer_und_ein_unbekannter_schluessel_geben_404() {
+    let (app, _) = app_mit_dateien();
+
+    // Der Pfadversuch, gegen den FileKey::parse steht; dann 63 Zeichen,
+    // Grossbuchstaben, und ein formal richtiger Schluessel, zu dem es
+    // nichts gibt. Alles vier ist dieselbe Antwort: 404. Ein 400 fuer die
+    // ersten drei wuerde verraten, welche Form die richtige ist.
+    for pfad in [
+        "/api/v1/files/..%2F..%2Fetc%2Fpasswd",
+        &format!("/api/v1/files/{}", "a".repeat(63)),
+        &format!("/api/v1/files/{}", "A".repeat(64)),
+        &format!("/api/v1/files/{}", FileKey::from_content(b"nie abgelegt")),
+    ] {
+        let (status, koepfe, rumpf) = get_roh(&app, pfad, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pfad}");
+        assert_eq!(
+            koepfe.get("content-type").unwrap(),
+            "application/problem+json",
+            "{pfad}",
+        );
+        let problem: Value = serde_json::from_slice(&rumpf).unwrap();
+        assert_eq!(problem["type"], "urn:rookery:error:not-found", "{pfad}");
+        assert_eq!(problem["status"], 404, "{pfad}");
+    }
+}
+
+#[tokio::test]
+async fn ein_passendes_if_none_match_ergibt_304_ohne_rumpf() {
+    let (app, files) = app_mit_dateien();
+    let datei = files.store(FilePurpose::Banner, png()).await.unwrap();
+    let pfad = format!("/api/v1/files/{}", datei.key);
+    let etag = format!("\"{}\"", datei.key);
+
+    for kandidat in [
+        etag.clone(),
+        // Schwach verglichen, so steht es in RFC 9110.
+        format!("W/{etag}"),
+        // In einer Liste, wie ein Browser sie schickt.
+        format!("\"etwas anderes\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let (status, koepfe, rumpf) = get_roh(&app, &pfad, Some(&kandidat)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{kandidat}");
+        assert!(rumpf.is_empty(), "{kandidat}: 304 traegt keinen Rumpf");
+        // Cache-Control und ETag bleiben dabei, damit der Zwischenspeicher
+        // seine Frist erneuert.
+        assert_eq!(koepfe.get("etag").unwrap(), etag.as_str(), "{kandidat}");
+        assert!(koepfe.get("cache-control").is_some(), "{kandidat}");
+    }
+
+    // Ein ETag, der nicht passt, liefert die Datei.
+    let (status, _, rumpf) = get_roh(&app, &pfad, Some("\"etwas anderes\"")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rumpf, png());
 }

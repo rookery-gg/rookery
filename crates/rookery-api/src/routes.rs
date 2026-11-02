@@ -4,8 +4,9 @@
 //! an der Gilde. Ein Kanal kennt seine Gilde, und ein zweites Mal `guild_id`
 //! im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
@@ -13,6 +14,7 @@ use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{ChannelAttrs, ChannelKind, Page};
 use rookery_core::{ApiError, Error};
+use rookery_files::FileKey;
 use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
@@ -84,6 +86,25 @@ where
 
     // Oeffentliche Nutzerauskunft: sichtbar fuer Angemeldete.
     let v1 = v1.route("/users/{user_id}", get(user_info::<U, S, C>));
+
+    // Dateien ausliefern. Ohne Anmeldung; die Begruendung steht am Handler.
+    let v1 = v1.route("/files/{key}", get(file::<U, S, C>));
+
+    // Die Groesse des Anfragekoerpers, einmal fuer die ganze /api/v1-Ebene.
+    //
+    // axum begrenzt von sich aus auf 2 MiB. Das ist kleiner als ein Banner
+    // (8 MiB) und wuerde den Upload mit 413 abweisen, ohne dass eine Zeile
+    // unseres Codes daran beteiligt waere — und die Fehlersuche beginnt
+    // dann im falschen Crate. Umgekehrt ist ein Upload-Endpunkt ganz ohne
+    // Grenze eine offene Tuer: der Koerper landet im Arbeitsspeicher,
+    // bevor irgendeine Pruefung laeuft.
+    //
+    // Die Hochlade-Routen selbst gibt es noch nicht. Die Grenze steht
+    // trotzdem hier, weil sie sonst mit der ersten Route vergessen wird,
+    // und sie steht an der Ebene und nicht an der Route, damit die zweite
+    // Hochlade-Route sie nicht erneut braucht. Die genaue Grenze je Zweck
+    // prueft danach `Files::store`.
+    let v1 = v1.layer(DefaultBodyLimit::max(rookery_files::MAX_UPLOAD_BYTES));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -589,4 +610,141 @@ where
     let (user, session) = authenticate(&state, &headers).await?;
     let beendet = state.auth.end_other_sessions(user.id, session.id).await?;
     Ok(Json(json!({ "endete_sitzungen": beendet })))
+}
+
+// ── Dateien ──────────────────────────────────────────────────────────────
+
+/// Liefert eine hochgeladene Datei aus.
+///
+/// **Ohne Anmeldung**, und das ist eine Entscheidung und kein Versehen: ein
+/// `<img src="...">` schickt keinen `Authorization`-Kopf, und ein Cookie gibt
+/// es nicht — Rookery authentifiziert mit Bearer-Token. Ein Logo hinter einer
+/// Anmeldung muesste der Client also selbst laden, in Bytes verwandeln und
+/// als `blob:`-Adresse einsetzen; das kostet den Zwischenspeicher des
+/// Browsers und bringt nichts ein.
+///
+/// Was Zugriff gibt, ist die Kenntnis des 256-Bit-Inhalts-Hashes — zu raten
+/// ist der nicht —, und ein Serverlogo sieht ohnehin jeder, der den Server
+/// sieht. Fuer Anhaenge, die wirklich privat sind, braucht es kurzlebig
+/// signierte Adressen und eine eigene Domaene, damit ein ausgeliefertes
+/// Dokument nicht im Ursprung der Anwendung landet
+/// (`rookery-docs/docs/08-sicherheit-recht.md`, §8.3). Das ist dann eine
+/// eigene Entscheidung und keine Verschaerfung dieser.
+async fn file<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    Path(raw): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    use axum::http::header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
+        X_CONTENT_TYPE_OPTIONS,
+    };
+    use axum::http::HeaderValue;
+
+    // Ein unbrauchbarer Schluessel gibt 404 und nicht 400. Beides heisst
+    // "diese Datei gibt es nicht", und 400 wuerde einem Suchenden sagen,
+    // dass seine Zeichenkette die richtige Form hatte.
+    let key = FileKey::parse(&raw).map_err(|_| Error::not_found("Datei"))?;
+    // Geholt wird immer, auch wenn gleich ein 304 herauskommt. Das ist eine
+    // bewusste Luecke: der ETag ist der Schluessel, man koennte also vor dem
+    // Holen antworten — dann aber auch fuer eine Datei, die es nicht mehr
+    // gibt, und dieser Unterschied soll nicht vom Zwischenspeicher des
+    // Clients abhaengen. Billiger wird es erst mit einer Abfrage, die nur
+    // die Existenz prueft; die gehoert ins Trait und lohnt sich bei
+    // Anhaengen, nicht bei einem Logo.
+    let datei = state
+        .files
+        .fetch(&key)
+        .await?
+        .ok_or_else(|| Error::not_found("Datei"))?;
+
+    // Der ETag **ist** der Schluessel, also der Hash des Inhalts. Ein
+    // schwacher ETag oder ein Zeitstempel waere hier schlechter: beides
+    // sagt weniger genau, ob sich etwas geaendert hat.
+    let etag = format!("\"{key}\"");
+    let etag_wert =
+        HeaderValue::from_str(&etag).map_err(|e| Error::internal(format!("ETag: {e}")))?;
+
+    let unveraendert = if_none_match_trifft(&headers, &etag);
+    let status = if unveraendert {
+        StatusCode::NOT_MODIFIED
+    } else {
+        StatusCode::OK
+    };
+
+    let mut res = Response::builder()
+        .status(status)
+        .body(if unveraendert {
+            // 304 traegt keinen Rumpf; genau das ist der Sinn.
+            axum::body::Body::empty()
+        } else {
+            axum::body::Body::from(datei.bytes)
+        })
+        .map_err(|e| Error::internal(format!("Antwort: {e}")))?;
+
+    let koepfe = res.headers_mut();
+
+    // Die Adresse ist der Inhalt: aendert sich das Bild, aendert sich die
+    // Adresse. Darum darf jeder Zwischenspeicher die Antwort unbegrenzt
+    // halten — ein Jahr ist das Hoechste, was RFC 9111 fuer `max-age`
+    // empfiehlt, `immutable` erspart zusaetzlich die Rueckfrage beim
+    // Neuladen der Seite.
+    koepfe.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    // Dazu der ETag, damit ein Client mit `If-None-Match` 304 bekommt, wenn
+    // sein Zwischenspeicher doch abgelaufen ist.
+    koepfe.insert(ETAG, etag_wert);
+
+    if unveraendert {
+        return Ok(res);
+    }
+
+    // Der **selbst erkannte** Medientyp, nie der vom Client behauptete: der
+    // kommt vom Hochladenden, und eine als `image/png` angekuendigte
+    // HTML-Datei waere damit ausfuehrbar.
+    koepfe.insert(CONTENT_TYPE, HeaderValue::from_static(datei.kind.as_mime()));
+    // Und der Browser soll auch nicht selbst raten: ohne `nosniff` darf er
+    // den Inhalt beschnueffeln und eine Datei als HTML behandeln, obwohl
+    // der Typ etwas anderes sagt.
+    koepfe.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // Auch wenn hier nur Bilder herauskommen: Pruefung und Ausliefern
+    // duerfen nicht voneinander abhaengen, damit eine Luecke in der einen
+    // nicht die andere mitreisst. `default-src 'none'` verbietet jedes
+    // Nachladen, `sandbox` nimmt dem Dokument Skripte, Formulare und den
+    // eigenen Ursprung — ein als Bild getarntes HTML kann damit nichts
+    // anfangen, selbst wenn es durch `sniff` gekommen waere.
+    koepfe.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    // `inline` und nicht `attachment`: ein Logo soll im `<img>` erscheinen
+    // und nicht im Download-Ordner landen. Ohne Dateinamen — der Schluessel
+    // ist keiner, und einen zu erfinden waere eine Angabe ohne Deckung.
+    koepfe.insert(CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
+
+    Ok(res)
+}
+
+/// Ob der `If-None-Match`-Kopf der Anfrage auf diesen ETag passt.
+///
+/// Verglichen wird schwach, so steht es in RFC 9110 §13.1.2: `W/"x"` trifft
+/// `"x"`. `*` heisst "jede vorhandene Darstellung" und trifft darum immer —
+/// an dieser Stelle ist die Darstellung schon gefunden.
+fn if_none_match_trifft(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(roh) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    roh.split(',').map(str::trim).any(|kandidat| {
+        kandidat == "*" || kandidat == etag || kandidat.strip_prefix("W/") == Some(etag)
+    })
 }

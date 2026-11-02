@@ -1446,6 +1446,7 @@ dependencies = [
  "rookery-auth",
  "rookery-chat",
  "rookery-core",
+ "rookery-files",
  "rookery-id",
  "serde",
  "serde_json",
@@ -1526,6 +1527,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rookery-files"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rookery-core",
+ "sha2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rookery-gateway"
 version = "0.1.0"
 dependencies = [
@@ -1539,6 +1551,7 @@ dependencies = [
  "rookery-bus",
  "rookery-chat",
  "rookery-core",
+ "rookery-files",
  "rookery-id",
  "rookery-proto",
  "serde",
@@ -1576,6 +1589,7 @@ dependencies = [
  "rookery-cache",
  "rookery-chat",
  "rookery-core",
+ "rookery-files",
  "rookery-gateway",
  "rookery-store",
  "sqlx",
@@ -1591,6 +1605,7 @@ dependencies = [
  "rookery-auth",
  "rookery-chat",
  "rookery-core",
+ "rookery-files",
  "rookery-id",
  "sqlx",
  "tokio",

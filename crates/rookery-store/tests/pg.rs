@@ -20,9 +20,11 @@ use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
 use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
 use rookery_chat::{Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents};
+use rookery_files::model::{FileKey, FileKind, StoredFile};
+use rookery_files::store::FileStore as _;
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
-    PgChannelStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
+    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
@@ -112,6 +114,10 @@ impl Db {
 
     fn messages(&self) -> PgMessageStore {
         self.store.messages()
+    }
+
+    fn files(&self) -> PgFileStore {
+        self.store.files()
     }
 
     /// Ein Chat-Dienst auf diesem Schema.
@@ -1143,6 +1149,100 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
         assert_eq!(liste.len(), 2, "{leser}");
         assert_eq!(liste[1], kanal, "{leser}");
     }
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_datei_ueberlebt_den_weg_durch_die_bytea_spalte() {
+    let db = db!("dateien");
+    let store = db.files();
+
+    // Bytes mit 0x00 und mit allem ueber 0x7F: eine `bytea`-Spalte muss
+    // beides unveraendert zurueckgeben. Genau hier faellt eine Behandlung
+    // als Text auf.
+    let inhalt: Vec<u8> = (0u8..=255).chain(0u8..=255).collect();
+    let datei = StoredFile {
+        key: FileKey::from_content(&inhalt),
+        kind: FileKind::Png,
+        bytes: inhalt.clone(),
+    };
+
+    assert!(store.by_key(&datei.key).await.unwrap().is_none());
+    store.put(datei.clone()).await.unwrap();
+
+    let geholt = store.by_key(&datei.key).await.unwrap().expect("gefunden");
+    assert_eq!(geholt, datei);
+    // Die Art kommt aus content_type zurueck und nicht aus einer Zahl.
+    assert_eq!(geholt.kind.as_mime(), "image/png");
+    assert_eq!(geholt.bytes, inhalt);
+
+    // Ein Schluessel, den niemand abgelegt hat.
+    let unbekannt = FileKey::from_content(b"nie abgelegt");
+    assert!(store.by_key(&unbekannt).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn derselbe_inhalt_zweimal_ist_in_postgres_kein_konflikt() {
+    // Das ist die Zusage von put: der Schluessel ist der Inhalt, also ist
+    // ein zweites Hochladen dieselbe Datei und nicht 23505. Zwei Server
+    // duerfen dasselbe Logo haben, und ein Client, dessen Antwort im Netz
+    // verloren ging, wiederholt den Upload.
+    let db = db!("dateien_idempotent");
+    let store = db.files();
+
+    let datei = StoredFile {
+        key: FileKey::from_content(b"dieselben Bytes"),
+        kind: FileKind::Webp,
+        bytes: b"dieselben Bytes".to_vec(),
+    };
+    store.put(datei.clone()).await.unwrap();
+    store.put(datei.clone()).await.unwrap();
+    store.put(datei.clone()).await.unwrap();
+
+    assert_eq!(store.by_key(&datei.key).await.unwrap(), Some(datei.clone()));
+    let zeilen: i64 = sqlx::query_scalar("SELECT count(*) FROM files")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(zeilen, 1, "drei Uploads, eine Zeile");
+
+    // Und die Art der ersten Zeile steht noch: DO NOTHING schreibt nicht,
+    // DO UPDATE haette content_type und created_at fortgeschrieben.
+    let unveraendert: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM files WHERE content_type = 'image/webp' AND created_at <= now()",
+    )
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(unveraendert, 1);
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn loeschen_sagt_ob_es_die_datei_gab() {
+    // `delete` benutzt heute kein Aufrufer — der Durchlauf, der
+    // unreferenzierte Bytes aufraeumt, kommt mit den Anhaengen. Geprueft
+    // wird es trotzdem: ein Speicher, aus dem nichts herausgeht, ist
+    // unvollstaendig, und der erste Durchlauf ist die falsche Gelegenheit,
+    // das zu merken.
+    let db = db!("dateien_loeschen");
+    let store = db.files();
+
+    let datei = StoredFile {
+        key: FileKey::from_content(b"zum Loeschen"),
+        kind: FileKind::Gif,
+        bytes: b"zum Loeschen".to_vec(),
+    };
+    assert!(!store.delete(&datei.key).await.unwrap(), "gab es nie");
+
+    store.put(datei.clone()).await.unwrap();
+    assert!(store.delete(&datei.key).await.unwrap(), "gab es");
+    assert!(store.by_key(&datei.key).await.unwrap().is_none());
+    assert!(!store.delete(&datei.key).await.unwrap(), "schon weg");
 
     db.aufraeumen().await;
 }

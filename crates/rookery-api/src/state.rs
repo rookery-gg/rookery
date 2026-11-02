@@ -6,6 +6,7 @@ use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::Auth;
 use rookery_chat::Chat;
+use rookery_files::Files;
 
 /// Was jeder Handler zur Hand hat.
 ///
@@ -22,6 +23,11 @@ pub struct AppState<U, S, C> {
     /// jedem Handler, und der virtuelle Aufruf ist neben einer
     /// Datenbankrunde nicht messbar.
     pub chat: Arc<Chat>,
+    /// Hochgeladene Dateien.
+    ///
+    /// Wie `chat` nicht generisch: [`Files`] haelt seinen Speicher hinter
+    /// `dyn`.
+    pub files: Arc<Files>,
 }
 
 impl<U, S, C> AppState<U, S, C>
@@ -30,10 +36,10 @@ where
     S: SessionStore,
     C: Clock,
 {
-    /// Baut den Zustand um die beiden Dienste.
+    /// Baut den Zustand um die drei Dienste.
     #[must_use]
-    pub const fn new(auth: Arc<Auth<U, S, C>>, chat: Arc<Chat>) -> Self {
-        Self { auth, chat }
+    pub const fn new(auth: Arc<Auth<U, S, C>>, chat: Arc<Chat>, files: Arc<Files>) -> Self {
+        Self { auth, chat, files }
     }
 }
 
@@ -44,6 +50,7 @@ impl<U, S, C> Clone for AppState<U, S, C> {
         Self {
             auth: Arc::clone(&self.auth),
             chat: Arc::clone(&self.chat),
+            files: Arc::clone(&self.files),
         }
     }
 }

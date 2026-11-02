@@ -97,7 +97,12 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
     ));
 
     let puffer = Arc::new(MemoryResumeBuffer::new(fenster, laenge));
-    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat));
+    // Der Dateidienst gehoert nicht zu diesem Test, aber zum Zustand der
+    // REST-API; ein Speicher im Arbeitsspeicher genuegt.
+    let dateien = Arc::new(rookery_files::Files::new(Arc::new(
+        rookery_files::MemoryFileStore::new(),
+    )));
+    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         guilds,

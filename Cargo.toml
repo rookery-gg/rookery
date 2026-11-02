@@ -21,6 +21,7 @@ rookery-bus = { path = "crates/rookery-bus" }
 rookery-cache = { path = "crates/rookery-cache" }
 rookery-chat = { path = "crates/rookery-chat" }
 rookery-core = { path = "crates/rookery-core" }
+rookery-files = { path = "crates/rookery-files" }
 rookery-gateway = { path = "crates/rookery-gateway" }
 rookery-id = { path = "crates/rookery-id", features = ["serde"] }
 rookery-proto = { path = "crates/rookery-proto" }
