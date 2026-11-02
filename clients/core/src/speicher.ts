@@ -67,6 +67,19 @@ export interface SpeicherZustand {
    * Clients waere die, auf die sich niemand verlassen darf.
    */
   rechte: Record<Snowflake, string>;
+  /**
+   * Die **eigenen** Rechte je Kanal, als Dezimalstring.
+   *
+   * Nicht aus `rechte` ableitbar und darum ein eigenes Feld: dort fehlen
+   * die Kanal-Ueberschreibungen, und genau die entscheiden, ob man in
+   * diesem Kanal schreiben darf. Gerechnet hat beides der Server; der
+   * Client haelt zwei Ergebnisse und nicht eine Rechnung.
+   *
+   * Nur fuer Kanaele, die schon einmal offen waren. Ein fehlender Eintrag
+   * heisst "noch nicht gefragt" und nicht "keine Rechte" -- wer daraus
+   * eine Sperre macht, sperrt beim Laden.
+   */
+  kanalRechte: Record<Snowflake, string>;
   /** Ueberschreibungen je Kanal, vollstaendig oder gar nicht. */
   ueberschreibungen: Record<Snowflake, Overwrite[]>;
   /**
@@ -100,6 +113,7 @@ export interface SpeicherZustand {
     roleIds: Snowflake[],
   ) => void;
   setRechte: (guildId: Snowflake, rechte: string) => void;
+  setKanalRechte: (channelId: Snowflake, rechte: string) => void;
   setUeberschreibungen: (
     channelId: Snowflake,
     ueberschreibungen: Overwrite[],
@@ -122,6 +136,7 @@ const LEER = {
   rollen: {},
   mitglieder: {},
   rechte: {},
+  kanalRechte: {},
   ueberschreibungen: {},
   sichtRolle: null,
   offen: { gilde: null, kanal: null },
@@ -142,6 +157,7 @@ const LEER = {
   | "setMitglieder"
   | "setMemberRollen"
   | "setRechte"
+  | "setKanalRechte"
   | "setUeberschreibungen"
   | "setSichtRolle"
   | "oeffnen"
@@ -306,6 +322,11 @@ export function erzeugeSpeicher(): Speicher {
       setRechte: (guildId, rechte) =>
         set((z) => {
           z.rechte[guildId] = rechte;
+        }),
+
+      setKanalRechte: (channelId, rechte) =>
+        set((z) => {
+          z.kanalRechte[channelId] = rechte;
         }),
 
       setUeberschreibungen: (channelId, ueberschreibungen) =>

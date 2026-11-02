@@ -960,6 +960,93 @@ async fn die_eigenen_rechte_kommen_als_zahlenstring_und_als_namen() {
 }
 
 #[tokio::test]
+async fn die_eigenen_rechte_in_einem_kanal_beruecksichtigen_die_ueberschreibung() {
+    // Der Fall, fuer den diese Route da ist: auf Serverebene darf das
+    // Mitglied senden, in **diesem** Kanal nicht. Ohne die Route muesste die
+    // Oberflaeche das selbst rechnen — also eine zweite Auswertung bauen.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+
+    let pfad = format!("/api/v1/channels/{kanal_id}/permissions/@me");
+    let (status, vorher) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{vorher}");
+    assert_eq!(vorher["channel_id"], kanal_id);
+    assert!(vorher["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("send_messages")));
+
+    // Dem Mitglied selbst das Senden nehmen — die engste Ebene.
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{b_id}"),
+        &a,
+        Some(json!({"kind": "member", "deny": "64"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, nachher) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{nachher}");
+    assert!(
+        !nachher["names"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("send_messages")),
+        "die Kanal-Ueberschreibung muss hier ankommen: {nachher}"
+    );
+    // Auf Serverebene ist das Recht unveraendert da. Genau diese Differenz
+    // ist der Grund fuer die Route.
+    let (_, server) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/permissions/@me"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert!(server["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("send_messages")));
+
+    // Und die Pruefung sagt dasselbe wie die Auskunft.
+    let (status, _) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &b,
+        json!({"content": "darf nicht"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Wird VIEW_CHANNEL genommen, ist die Menge leer — und das ist kein 404:
+    // diese Route ist die Auskunft, nicht die Pruefung.
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{b_id}"),
+        &a,
+        Some(json!({"kind": "member", "deny": "32"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, leer) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{leer}");
+    assert_eq!(leer["permissions"], "0");
+    assert!(leer["names"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn mitglieder_und_ihre_rollen_ueber_rest() {
     let app = app();
     let a = mit_token(&app).await;

@@ -163,6 +163,15 @@ where
             "/channels/{channel_id}/permissions",
             get(channel_overwrites::<U, S, C>),
         )
+        // `@me` steht **vor** `{target_id}` an derselben Stelle, und das geht:
+        // ein festes Stueck schlaegt einen Platzhalter, wie bei
+        // `members/@me` neben `members/{user_id}` weiter oben. Ein Nutzer
+        // kann nicht `@me` heissen — `@` ist in einem Nutzernamen nicht
+        // erlaubt —, also verdeckt die Route kein Ziel.
+        .route(
+            "/channels/{channel_id}/permissions/@me",
+            get(my_channel_permissions::<U, S, C>),
+        )
         .route(
             "/channels/{channel_id}/permissions/{target_id}",
             put(set_overwrite::<U, S, C>).delete(delete_overwrite::<U, S, C>),
@@ -1066,12 +1075,24 @@ where
         permissions,
         channels: kanaele
             .into_iter()
-            .map(|(channel_id, permissions)| ChannelPermissionsBody {
-                channel_id,
-                permissions,
-            })
+            .map(|(channel_id, permissions)| ChannelPermissionsBody::new(channel_id, permissions))
             .collect(),
     }))
+}
+
+async fn my_channel_permissions<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<Json<ChannelPermissionsBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let permissions = state.chat.channel_permissions(channel_id, user.id).await?;
+    Ok(Json(ChannelPermissionsBody::new(channel_id, permissions)))
 }
 
 async fn members<U, S, C>(

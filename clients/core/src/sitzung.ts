@@ -119,9 +119,17 @@ export class Sitzung {
   async kanalOeffnen(guildId: Snowflake, channelId: Snowflake): Promise<void> {
     const z = this.speicher.getState();
     z.oeffnen(guildId, channelId);
-    // Der Server liefert neueste zuerst; angezeigt wird aelteste zuerst.
-    const neueste = await this.rest.messages(channelId, { limit: 50 });
-    this.speicher.getState().setNachrichten(channelId, [...neueste].reverse());
+    // Beides zusammen, weil beides zum Oeffnen gehoert: die Nachrichten und
+    // die eigenen Rechte **in diesem Kanal**. Die auf Serverebene liegen
+    // schon vor, aber ihnen fehlen die Ueberschreibungen -- und genau die
+    // entscheiden, ob das Eingabefeld bedienbar ist.
+    const [neueste, rechte] = await Promise.all([
+      this.rest.messages(channelId, { limit: 50 }),
+      this.rest.myChannelPermissions(channelId),
+    ]);
+    const nachher = this.speicher.getState();
+    nachher.setNachrichten(channelId, [...neueste].reverse());
+    nachher.setKanalRechte(channelId, rechte.permissions);
   }
 
   /**
@@ -414,6 +422,18 @@ export class Sitzung {
     const z = this.speicher.getState();
     z.setRechte(guildId, meine.permissions);
     this.#kanaeleSetzen(guildId, kanaele);
+
+    // Und die Rechte im offenen Kanal, denn die Serverebene kennt seine
+    // Ueberschreibungen nicht. Nur fuer den offenen: fuer alle waere es eine
+    // Anfrage je Kanal fuer eine Auskunft, die niemand liest, solange der
+    // Kanal zu ist -- gefragt wird beim Oeffnen.
+    const offen = z.offen;
+    if (offen.gilde !== guildId || offen.kanal === null) return;
+    // Steht der Kanal nach dem Filter nicht mehr in der Liste, ist er weg,
+    // und eine Frage nach seinen Rechten liefe in ein 404.
+    if (!kanaele.some((k) => k.id === offen.kanal)) return;
+    const imKanal = await this.rest.myChannelPermissions(offen.kanal);
+    this.speicher.getState().setKanalRechte(offen.kanal, imKanal.permissions);
   }
 
   /**

@@ -238,6 +238,24 @@ export interface MyPermissions {
 }
 
 /**
+ * Die eigenen Rechte in **einem** Kanal, gerechnet vom Server.
+ *
+ * Etwas anderes als `MyPermissions`: dort fehlen die
+ * Kanal-Ueberschreibungen, und genau die entscheiden, ob man in diesem
+ * Kanal schreiben darf. Die Oberflaeche braucht beides -- die Serverebene
+ * fuer alles, was einem Server gilt (Rollen verwalten, Kanaele anlegen),
+ * und diese hier fuer alles, was einem Kanal gilt.
+ *
+ * Eine leere Menge heisst "sieht diesen Kanal nicht" und ist kein Fehler:
+ * die Route ist die Auskunft und nicht die Pruefung.
+ */
+export interface ChannelPermissions {
+  channel_id: Snowflake;
+  permissions: string;
+  names: string[];
+}
+
+/**
  * Das Ergebnis von „Als Rolle anzeigen".
  *
  * Gerechnet hat das der Server. Der Client zeigt es und rechnet nichts
@@ -535,6 +553,11 @@ export class Rest {
   /** Die eigenen Rechte auf Serverebene. */
   async myPermissions(guildId: Snowflake): Promise<MyPermissions> {
     return this.#ruf("GET", `/guilds/${guildId}/permissions/@me`);
+  }
+
+  /** Die eigenen Rechte in einem Kanal, mit Ueberschreibungen gerechnet. */
+  async myChannelPermissions(channelId: Snowflake): Promise<ChannelPermissions> {
+    return this.#ruf("GET", `/channels/${channelId}/permissions/@me`);
   }
 
   async channelOverwrites(channelId: Snowflake): Promise<Overwrite[]> {

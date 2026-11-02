@@ -38,6 +38,7 @@ export {
 } from "./rest";
 export type {
   Channel,
+  ChannelPermissions,
   CreateChannel,
   CreateGuild,
   CreateRole,

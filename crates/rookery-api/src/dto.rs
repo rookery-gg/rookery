@@ -372,13 +372,47 @@ pub struct RoleViewBody {
     pub channels: Vec<ChannelPermissionsBody>,
 }
 
-/// Die Rechte in einem Kanal, als Teil von [`RoleViewBody`].
+/// Die Rechte in **einem** Kanal.
+///
+/// Antwort von `GET /api/v1/channels/{id}/permissions/@me` und gleichzeitig
+/// ein Eintrag in [`RoleViewBody::channels`]. Dieselbe Form fuer beides, weil
+/// es dieselbe Auskunft ist — einmal fuer den Fragenden selbst, einmal fuer
+/// eine Rolle in der Vorschau.
+///
+/// Die leere Menge heisst „sieht diesen Kanal nicht". Sie ist hier
+/// ausdruecklich **kein** `404`: wer seine Oberflaeche einrichtet, will
+/// „sichtbar, aber stummgeschaltet" von „gar nicht da" unterscheiden
+/// koennen, und wer prueft, nimmt nicht diese Route, sondern die, die das
+/// Recht braucht.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelPermissionsBody {
     /// Welcher Kanal.
     pub channel_id: Snowflake,
     /// Die wirksamen Rechte dort, als Dezimalstring.
     pub permissions: Permissions,
+    /// Die Namen derselben Menge, aus demselben Grund wie bei
+    /// [`PermissionsBody::names`].
+    pub names: Vec<String>,
+}
+
+impl ChannelPermissionsBody {
+    /// Baut die Antwort und leitet die Namen aus den Bits ab.
+    ///
+    /// Eine Funktion und nicht zwei Literale: die Namen sind die zweite Form
+    /// derselben Menge, und zwei Stellen, die sie ableiten, sind eine
+    /// Gelegenheit, dass sie es verschieden tun.
+    #[must_use]
+    pub fn new(channel_id: Snowflake, permissions: Permissions) -> Self {
+        Self {
+            channel_id,
+            permissions,
+            names: permissions
+                .names()
+                .into_iter()
+                .map(ToOwned::to_owned)
+                .collect(),
+        }
+    }
 }
 
 /// Ein Kanal, wie ihn die API zeigt.

@@ -18,9 +18,18 @@ export function Verfassen() {
   const kanal = useSpeicher((z) => z.offen.kanal);
   const kanaele = useSpeicher((z) => z.kanaele);
   const offen = useSpeicher((z) => z.offen.gilde);
-  const rechte = useSpeicher((z) =>
-    z.offen.gilde === null ? KEINE_RECHTE : (z.rechte[z.offen.gilde] ?? KEINE_RECHTE),
-  );
+  // Die Rechte **im Kanal**, mit den Ueberschreibungen gerechnet, so wie
+  // der Server sie geschickt hat (`channels/{id}/permissions/@me`).
+  // Fehlt der Eintrag, ist er noch nicht gefragt -- dann gilt die
+  // Serverebene, und das Feld bleibt eher offen als zu Unrecht gesperrt.
+  const rechte = useSpeicher((z) => {
+    const kanal = z.offen.kanal;
+    if (kanal !== null) {
+      const imKanal = z.kanalRechte[kanal];
+      if (imKanal !== undefined) return imKanal;
+    }
+    return z.offen.gilde === null ? KEINE_RECHTE : (z.rechte[z.offen.gilde] ?? KEINE_RECHTE);
+  });
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
 
@@ -29,14 +38,10 @@ export function Verfassen() {
       ? null
       : (kanaele[offen]?.find((k) => k.id === kanal)?.name ?? null);
 
-  // Gefragt werden die Rechte auf Serverebene, weil das die sind, die der
-  // Server gerechnet und geschickt hat (`permissions/@me`). Fuer die
-  // Rechte im **Kanal** gibt es keinen solchen Endpunkt, und selbst
-  // rechnen will dieser Client nicht: eine zweite Auswertung liefe
-  // auseinander. Nimmt eine Kanal-Ueberschreibung das Senden weg, bleibt
-  // das Feld darum offen und der Server lehnt mit einer sichtbaren
-  // Meldung ab -- eine Sperre, die manchmal falsch liegt, waere
-  // schlimmer als eine Meldung, die immer stimmt.
+  // Gerechnet wird nicht: der Client liest, was der Server ausgewertet
+  // hat. Eine zweite Auswertung hier liefe mit der ersten auseinander,
+  // und dann sperrt die Oberflaeche etwas, das erlaubt ist, oder zeigt
+  // als erlaubt, was der Server ablehnt.
   const darfSenden = hat(rechte, SENDEN);
   const gesperrt = kanal === null || !darfSenden;
 
@@ -70,8 +75,8 @@ export function Verfassen() {
           Fehler aus. */}
       {kanal !== null && !darfSenden ? (
         <p className="leise sperre">
-          Hier darfst du nicht schreiben: dir fehlt das Recht "Nachrichten
-          senden" auf diesem Server. Lesen darfst du weiter.
+          Hier darfst du nicht schreiben: dir fehlt in diesem Kanal das Recht
+          "Nachrichten senden". Lesen darfst du weiter.
         </p>
       ) : null}
       <textarea
