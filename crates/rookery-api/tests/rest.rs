@@ -661,3 +661,135 @@ async fn eine_id_die_keine_ist_gibt_400() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// `DELETE` mit Token.
+async fn delete_mit_token(app: &Router, pfad: &str, token: &str) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("DELETE")
+            .uri(pfad)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+/// Legt einen zweiten Nutzer an und gibt sein Token zurueck.
+async fn zweites_token(app: &Router) -> String {
+    post(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "username": "dohle",
+            "display_name": "Dohle",
+            "email": "d@example.com",
+            "password": "korrekt pferd batterie",
+        }),
+    )
+    .await;
+    let (_, body) = post(
+        app,
+        "/api/v1/auth/login",
+        json!({"identifier": "dohle", "password": "korrekt pferd batterie"}),
+    )
+    .await;
+    body["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn die_geraeteliste_zeigt_nur_die_eigenen_sitzungen() {
+    let app = app();
+    let eigenes = mit_token(&app).await;
+    zweites_token(&app).await;
+
+    let (status, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/sessions",
+        &format!("Bearer {eigenes}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(liste.as_array().unwrap().len(), 1, "{liste}");
+    assert_eq!(liste[0]["is_current"], true);
+    // Die ID ist ein Dezimalstring wie jede Snowflake in JSON.
+    assert!(liste[0]["id"].is_string(), "{liste}");
+}
+
+#[tokio::test]
+async fn eine_fremde_sitzung_laesst_sich_nicht_beenden() {
+    // Hier sass das Loch: die Route verglich session.user_id mit sich
+    // selbst, also mit nichts. Wer eine fremde Sitzungs-ID kannte, konnte
+    // sie abmelden.
+    let app = app();
+    let angreifer = mit_token(&app).await;
+    let opfer = zweites_token(&app).await;
+
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/sessions",
+        &format!("Bearer {opfer}"),
+    )
+    .await;
+    let fremde_id = liste[0]["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = delete_mit_token(
+        &app,
+        &format!("/api/v1/users/@me/sessions/{fremde_id}"),
+        &angreifer,
+    )
+    .await;
+    // 404, nicht 403: ein 403 verraet, dass die Sitzung existiert.
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Und das Token des Opfers gilt weiter.
+    let (status, _) = get_mit_token(&app, "/api/v1/users/@me", &format!("Bearer {opfer}")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn den_anzeigenamen_aendern() {
+    let app = app();
+    let token = mit_token(&app).await;
+
+    let (status, body) = anfrage(
+        &app,
+        Request::builder()
+            .method("PATCH")
+            .uri("/api/v1/users/@me")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(
+                json!({"display_name": "  Die Kraehe  "}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["display_name"], "Die Kraehe");
+
+    // Und er steht danach auch in der eigenen Auskunft.
+    let (_, ich) = get_mit_token(&app, "/api/v1/users/@me", &format!("Bearer {token}")).await;
+    assert_eq!(ich["display_name"], "Die Kraehe");
+}
+
+#[tokio::test]
+async fn die_oeffentliche_auskunft_zeigt_keine_adresse() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, ich) = get_mit_token(&app, "/api/v1/users/@me", &format!("Bearer {token}")).await;
+    let id = ich["id"].as_str().unwrap().to_owned();
+
+    let fremd = zweites_token(&app).await;
+    let (status, body) = get_mit_token(
+        &app,
+        &format!("/api/v1/users/{id}"),
+        &format!("Bearer {fremd}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["username"], "kraehe");
+    // Die Adresse gehoert nicht in eine Auskunft an Dritte.
+    assert!(body["email"].is_null(), "{body}");
+}

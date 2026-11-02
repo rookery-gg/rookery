@@ -411,3 +411,161 @@ async fn sitzung_ohne_nutzer_wird_verworfen() {
     assert_ne!(nutzer.id.raw(), 999);
     assert!(w.sessions.is_empty());
 }
+
+#[tokio::test]
+async fn eine_fremde_sitzung_laesst_sich_nicht_beenden() {
+    // Der Test, der gefehlt hat. In der Route stand ein Vergleich von
+    // session.user_id mit sich selbst -- immer wahr, also keine Pruefung:
+    // wer eine fremde Sitzungs-ID kannte, konnte sie abmelden.
+    let w = mit_nutzer().await;
+    w.auth
+        .register(anmeldung("dohle", "d@example.com"))
+        .await
+        .unwrap();
+
+    let (angreifer, eigenes) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "a")
+        .await
+        .unwrap();
+    let (_, fremdes) = w
+        .auth
+        .login("dohle", "korrekt pferd batterie", "b")
+        .await
+        .unwrap();
+    let (_, fremde_sitzung) = w.auth.authenticate(fremdes.expose()).await.unwrap();
+
+    // 404 und nicht 403: ein 403 auf eine Sitzung, die es gibt, verraet,
+    // dass es sie gibt.
+    let err = w
+        .auth
+        .end_session(angreifer.id, fremde_sitzung.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404);
+
+    // Und sie gilt weiter.
+    assert!(w.auth.authenticate(fremdes.expose()).await.is_ok());
+    assert!(w.auth.authenticate(eigenes.expose()).await.is_ok());
+}
+
+#[tokio::test]
+async fn eine_sitzung_die_es_nicht_gibt_ist_auch_ein_404() {
+    let w = mit_nutzer().await;
+    let (nutzer, _) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "a")
+        .await
+        .unwrap();
+    let erfunden = w.auth.ids().next_id();
+    let err = w.auth.end_session(nutzer.id, erfunden).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 404);
+}
+
+#[tokio::test]
+async fn die_eigene_sitzung_laesst_sich_beenden() {
+    // "Dieses Geraet abmelden": erlaubt, auch wenn das Token damit
+    // mitten in der eigenen Anfrage ungueltig wird.
+    let w = mit_nutzer().await;
+    let (nutzer, token) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "a")
+        .await
+        .unwrap();
+    let (_, sitzung) = w.auth.authenticate(token.expose()).await.unwrap();
+
+    w.auth.end_session(nutzer.id, sitzung.id).await.unwrap();
+    assert!(w.auth.authenticate(token.expose()).await.is_err());
+}
+
+#[tokio::test]
+async fn andere_geraete_abmelden_laesst_das_eigene() {
+    let w = mit_nutzer().await;
+    let (nutzer, hier) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "hier")
+        .await
+        .unwrap();
+    let (_, dort) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "dort")
+        .await
+        .unwrap();
+    let (_, drittens) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "drittens")
+        .await
+        .unwrap();
+    let (_, diese) = w.auth.authenticate(hier.expose()).await.unwrap();
+
+    assert_eq!(
+        w.auth
+            .end_other_sessions(nutzer.id, diese.id)
+            .await
+            .unwrap(),
+        2
+    );
+    assert!(w.auth.authenticate(hier.expose()).await.is_ok());
+    assert!(w.auth.authenticate(dort.expose()).await.is_err());
+    assert!(w.auth.authenticate(drittens.expose()).await.is_err());
+}
+
+#[tokio::test]
+async fn die_geraeteliste_nennt_jede_anmeldung_einmal() {
+    let w = mit_nutzer().await;
+    let (nutzer, _) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "Firefox")
+        .await
+        .unwrap();
+    w.auth
+        .login("kraehe", "korrekt pferd batterie", "Handy")
+        .await
+        .unwrap();
+
+    let liste = w.auth.sessions_of(nutzer.id).await.unwrap();
+    assert_eq!(liste.len(), 2);
+    let kuerzel: Vec<&str> = liste.iter().map(|s| s.client.as_str()).collect();
+    assert!(kuerzel.contains(&"Firefox"), "{kuerzel:?}");
+    assert!(kuerzel.contains(&"Handy"), "{kuerzel:?}");
+    // Jeder Eintrag gehoert dem Nutzer -- die Liste ist das, was in den
+    // Einstellungen steht, und darf keine fremde Sitzung zeigen.
+    assert!(liste.iter().all(|s| s.user_id == nutzer.id));
+}
+
+#[tokio::test]
+async fn anzeigename_setzen_und_leeren() {
+    let w = mit_nutzer().await;
+    let (nutzer, _) = w
+        .auth
+        .login("kraehe", "korrekt pferd batterie", "a")
+        .await
+        .unwrap();
+
+    let geaendert = w
+        .auth
+        .set_display_name(nutzer.id, "  Die Kraehe  ")
+        .await
+        .unwrap();
+    assert_eq!(
+        geaendert.display_name, "Die Kraehe",
+        "Rand wird abgeschnitten"
+    );
+    assert_eq!(
+        w.auth.user(nutzer.id).await.unwrap().display_name,
+        "Die Kraehe"
+    );
+
+    // Leer heisst nicht leer, sondern: zeige den Nutzernamen. Ein leerer
+    // Anzeigename waere in der Oberflaeche eine Luecke ohne Namen.
+    let zurueck = w.auth.set_display_name(nutzer.id, "   ").await.unwrap();
+    assert_eq!(zurueck.display_name, "kraehe");
+}
+
+#[tokio::test]
+async fn ein_nutzer_den_es_nicht_gibt_ist_ein_404() {
+    let w = welt();
+    let erfunden = w.auth.ids().next_id();
+    let err = w.auth.user(erfunden).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 404);
+}

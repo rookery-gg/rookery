@@ -2,21 +2,20 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
-use rookery_auth::model;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{ChannelKind, Page};
 use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody,
-    GuildBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody,
-    RegisterBody, SessionBody, UserBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody, GuildBody,
+    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
+    SessionBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -39,14 +38,22 @@ where
         .route("/auth/register", post(register::<U, S, C>))
         .route("/auth/login", post(login::<U, S, C>))
         .route("/auth/logout", post(logout::<U, S, C>))
-        .route("/users/@me", get(me::<U, S, C>).patch(update_display_name::<U, S, C>))
+        .route(
+            "/users/@me",
+            get(me::<U, S, C>).patch(update_display_name::<U, S, C>),
+        )
         .route("/users/@me/password", post(change_password::<U, S, C>))
-        .route("/users/@me/sessions", get(list_sessions::<U, S, C>))
+        // Beide Methoden in einem Aufruf: zwei .route() auf denselben Pfad
+        // fuehrt axum zusammen, aber nur solange keine Methode doppelt
+        // vorkommt -- dann ist es ein Panic beim Start.
+        .route(
+            "/users/@me/sessions",
+            get(list_sessions::<U, S, C>).delete(end_all_sessions::<U, S, C>),
+        )
         .route(
             "/users/@me/sessions/{session_id}",
             delete(end_session::<U, S, C>),
         )
-        .route("/users/@me/sessions", delete(end_all_sessions::<U, S, C>))
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
         .route("/guilds", post(create_guild::<U, S, C>))
         .route("/guilds/{guild_id}", get(guild::<U, S, C>))
@@ -350,13 +357,8 @@ where
     S: SessionStore,
     C: Clock,
 {
-    let (_, _) = authenticate(&state, &headers).await?;
-    let user = state
-        .auth
-        .users()
-        .by_id(user_id)
-        .await?
-        .ok_or_else(|| Error::not_found(format!("Nutzer {user_id}")))?;
+    authenticate(&state, &headers).await?;
+    let user = state.auth.user(user_id).await?;
     Ok(Json(UserBody::public(&user)))
 }
 
@@ -374,15 +376,10 @@ where
     C: Clock,
 {
     let (user, _) = authenticate(&state, &headers).await?;
-    let name = model::normalize_display_name(&body.display_name, &user.username)?;
-    state.auth.users().update_display_name(user.id, &name).await?;
-    // Den aktualisierten Nutzer zuruecklesen.
     let updated = state
         .auth
-        .users()
-        .by_id(user.id)
-        .await?
-        .expect("gerade geschrieben, muss da sein");
+        .set_display_name(user.id, &body.display_name)
+        .await?;
     Ok(Json(UserBody::private(&updated)))
 }
 
@@ -418,7 +415,7 @@ where
     C: Clock,
 {
     let (user, session) = authenticate(&state, &headers).await?;
-    let sitzungen = state.auth.sessions().list_active(user.id).await?;
+    let sitzungen = state.auth.sessions_of(user.id).await?;
     let antwort: Vec<SessionBody> = sitzungen
         .into_iter()
         .map(|s| SessionBody {
@@ -426,7 +423,7 @@ where
             created_at_ms: s.created_at_ms(),
             last_used_ms: s.last_seen_ms,
             client: s.client,
-            istaktuell: s.id == session.id,
+            is_current: s.id == session.id,
         })
         .collect();
     Ok(Json(antwort))
@@ -443,17 +440,15 @@ where
     S: SessionStore,
     C: Clock,
 {
-    let (_, session) = authenticate(&state, &headers).await?;
-    // Ein Nutzer darf nur seine eigenen Sitzungen beenden.
-    if session.user_id != session.user_id {
-        // Das kann nicht passieren, aber der Typchecker muesste
-        // ueber session.user_id vs session_id pruefen.
-        return Err(Error::Forbidden("Nicht erlaubt".to_owned()).into());
-    }
-    // Die aktuelle Sitzung kann nicht sich selbst beenden — das wuerde
-    // den eigenen Request sofort abbrechen. Wir lassen es zu, aber
-    // das Token ist danach ungueltig.
-    state.auth.logout(session_id).await?;
+    let (user, _) = authenticate(&state, &headers).await?;
+    // Dass die Sitzung dem Anfragenden gehoert, prueft end_session -- und
+    // antwortet sonst mit 404. Hier stand vorher ein Vergleich von
+    // session.user_id mit sich selbst: immer wahr, also keine Pruefung.
+    // Wer eine fremde Sitzungs-ID kannte, konnte sie abmelden.
+    //
+    // Die eigene Sitzung darf dabei sein; das Token ist danach ungueltig,
+    // und genau das heisst "dieses Geraet abmelden".
+    state.auth.end_session(user.id, session_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -468,13 +463,6 @@ where
     C: Clock,
 {
     let (user, session) = authenticate(&state, &headers).await?;
-    let sitzungen = state.auth.sessions().list_active(user.id).await?;
-    let mut beendet = 0u64;
-    for s in sitzungen {
-        if s.id != session.id {
-            state.auth.logout(s.id).await?;
-            beendet += 1;
-        }
-    }
+    let beendet = state.auth.end_other_sessions(user.id, session.id).await?;
     Ok(Json(json!({ "endete_sitzungen": beendet })))
 }

@@ -266,7 +266,9 @@ pub struct SessionBody {
     pub last_used_ms: u64,
     /// Client (User-Agent).
     pub client: String,
-    /// Ob dies die aktuelle Sitzung ist.
-    #[serde(rename = "is_current")]
-    pub istaktuell: bool,
+    /// Ob dies die Sitzung ist, die die Anfrage gestellt hat.
+    ///
+    /// Der Name ist der des Protokolls, nicht ein deutscher mit `rename`
+    /// darueber: in einem DTO ist der Feldname die Draht-API.
+    pub is_current: bool,
 }

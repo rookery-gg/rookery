@@ -361,26 +361,26 @@ impl SessionStore for PgSessionStore {
 
         let mut sessions = Vec::with_capacity(rows.len());
         for row in rows {
-            let id: i64 = row.try_get("id").map_err(|e| {
-                Error::internal(format!("sessions-Zeile (list): {e}"))
-            })?;
-            let roh: Vec<u8> = row.try_get("secret_hash").map_err(|e| {
-                Error::internal(format!("sessions-Zeile (list): {e}"))
-            })?;
-            let user_agent: Option<String> = row.try_get("user_agent").map_err(|e| {
-                Error::internal(format!("sessions-Zeile (list): {e}"))
-            })?;
-            let last_used: i64 = row.try_get("last_used_ms").map_err(|e| {
-                Error::internal(format!("sessions-Zeile (list): {e}"))
-            })?;
-            let expires: i64 = row.try_get("expires_ms").map_err(|e| {
-                Error::internal(format!("sessions-Zeile (list): {e}"))
-            })?;
+            let id: i64 = row
+                .try_get("id")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let roh: Vec<u8> = row
+                .try_get("secret_hash")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let user_agent: Option<String> = row
+                .try_get("user_agent")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let last_used: i64 = row
+                .try_get("last_used_ms")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
+            let expires: i64 = row
+                .try_get("expires_ms")
+                .map_err(|e| Error::internal(format!("sessions-Zeile (list): {e}")))?;
 
             let hash = SecretHash::from_bytes(&roh)?;
             sessions.push(Session {
                 id: from_db(id),
-                user_id: from_db(user_id),
+                user_id,
                 secret_hash: hash,
                 last_seen_ms: last_used.try_into().unwrap_or(0),
                 expires_at_ms: expires.try_into().unwrap_or(0),
