@@ -7,15 +7,19 @@
 //!
 //! [`permissions`] steht daneben und nicht in [`model`]: ein Recht ist keine
 //! gespeicherte Form, sondern eine Rechnung, und die soll genau eine Stelle
-//! haben.
+//! haben. Dort steht sie: [`effective`] rechnet aus [`PermissionContext`] —
+//! `@everyone`, den Rollen eines [`Viewpoint`] und den Ueberschreibungen
+//! eines Kanals — das wirksame Recht, und [`Rank`] beantwortet die davon
+//! getrennte Frage, wer wen anfassen darf.
 //!
 //! Was hier noch **nicht** steht und wovon es abhaengt:
 //!
-//! - **Die Rechteberechnung.** Rollen, Ueberschreibungen und das Bitfeld
-//!   ([`Permissions`]) stehen samt Speicher; was fehlt, ist die Auswertung in
-//!   [`permissions`] und damit jede Pruefung in [`Chat`]. Bis die da ist, ist
-//!   Mitgliedschaft weiterhin die einzige Pruefung: wer in einer Gilde ist,
-//!   darf dort alles.
+//! - **Der Dienst prueft noch kein Recht.** Die Auswertung steht samt
+//!   Testmatrix, [`Chat`] benutzt sie aber nicht: Mitgliedschaft ist dort
+//!   weiterhin die einzige Pruefung, wer in einer Gilde ist, darf dort
+//!   alles. Das ist der naechste Schritt, und er ist einer fuer sich —
+//!   eine Rechnung, die niemand aufruft, ist nachpruefbar; eine Pruefung,
+//!   die halb eingezogen ist, nicht.
 //! - **Kein Rechte-Cache.** `02-datenmodell.md` §2.4 sieht Redis mit 300 s
 //!   TTL und gezielte Invalidierung ueber NATS vor. Beides ist nicht gebaut:
 //!   jede Pruefung wird den Speicher lesen. Ein Cache mit falscher
@@ -24,7 +28,8 @@
 //! - **Kein Timeout und kein Server-Mute.** Schritt 6 der Rechnung in §2.4
 //!   entzieht einem stummgeschalteten Mitglied Schreib- und Sprechrechte.
 //!   Weder das eine noch das andere gibt es, also fehlt der Schritt — ein
-//!   Feld, das heute nie gesetzt waere, ist eine Zusage ohne Deckung.
+//!   Feld, das heute nie gesetzt waere, ist eine Zusage ohne Deckung. Die
+//!   Stelle, an die er gehoert, ist in [`effective`] benannt.
 //! - **Keine Sprachuebertragung.** Die sechs Sprachrechte in [`Permissions`]
 //!   sind definiert, damit ihre Bitnummern stehen; geprueft werden sie von
 //!   niemandem.
@@ -56,5 +61,5 @@ pub use model::{
     Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind,
     Page, Role, RolePatch,
 };
-pub use permissions::Permissions;
+pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 pub use service::{guild_templates, Chat, GuildTemplate, TemplateCategory};
