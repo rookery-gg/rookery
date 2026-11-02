@@ -46,6 +46,18 @@ pub trait UserStore: Send + Sync + 'static {
     ///
     /// Siehe [`UserStore::by_id`].
     async fn by_email(&self, email: &str) -> Result<Option<User>, Error>;
+
+    /// Aendert den Anzeigenamen.
+    ///
+    /// Die Pruefung (Laenge, unsichtbare Zeichen) erfolgt beim Aufrufer;
+    /// hier wird nur geschrieben. `None` setzt den Anzeigenamen auf den
+    /// Nutzernamen zurueck (die Datenbank-Spalte wird leer gesetzt,
+    /// der Dienst liest daraus den Nutzernamen).
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn update_display_name(&self, id: Snowflake, display_name: &str) -> Result<(), Error>;
 }
 
 /// Lesen und Schreiben von Sitzungen.
@@ -93,6 +105,16 @@ pub trait SessionStore: Send + Sync + 'static {
     ///
     /// Siehe [`SessionStore::insert`].
     async fn delete_for_user(&self, user_id: Snowflake) -> Result<u64, Error>;
+
+    /// Listet alle aktiven (nicht widerrufenen) Sitzungen eines Nutzers.
+    ///
+    /// Die Reihenfolge ist nach Erstellungszeit, aelteste zuerst.
+    /// Eine unbekannte ID ist kein Fehler, sondern eine leere Liste.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn list_active(&self, user_id: Snowflake) -> Result<Vec<Session>, Error>;
 }
 
 // Ein geteilter Speicher ist der Normalfall: alle Handler eines Dienstes
@@ -114,6 +136,10 @@ impl<T: UserStore> UserStore for std::sync::Arc<T> {
 
     async fn by_email(&self, email: &str) -> Result<Option<User>, Error> {
         (**self).by_email(email).await
+    }
+
+    async fn update_display_name(&self, id: Snowflake, display_name: &str) -> Result<(), Error> {
+        (**self).update_display_name(id, display_name).await
     }
 }
 
@@ -142,6 +168,10 @@ impl<T: SessionStore> SessionStore for std::sync::Arc<T> {
 
     async fn delete_for_user(&self, user_id: Snowflake) -> Result<u64, Error> {
         (**self).delete_for_user(user_id).await
+    }
+
+    async fn list_active(&self, user_id: Snowflake) -> Result<Vec<Session>, Error> {
+        (**self).list_active(user_id).await
     }
 }
 
@@ -218,6 +248,15 @@ impl UserStore for MemoryUserStore {
             .values()
             .find(|u| u.email == email)
             .cloned())
+    }
+
+    async fn update_display_name(&self, id: Snowflake, display_name: &str) -> Result<(), Error> {
+        let mut users = self.users.write().map_err(poisoned)?;
+        let user = users
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found(format!("Nutzer {id}")))?;
+        user.display_name = display_name.to_owned();
+        Ok(())
     }
 }
 
@@ -300,6 +339,15 @@ impl SessionStore for MemorySessionStore {
         let before = sessions.len();
         sessions.retain(|_, s| s.user_id != user_id);
         Ok((before - sessions.len()) as u64)
+    }
+
+    async fn list_active(&self, user_id: Snowflake) -> Result<Vec<Session>, Error> {
+        let sessions = self.sessions.read().map_err(poisoned)?;
+        Ok(sessions
+            .values()
+            .filter(|s| s.user_id == user_id)
+            .cloned()
+            .collect())
     }
 }
 

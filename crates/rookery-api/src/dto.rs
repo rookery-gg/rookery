@@ -238,3 +238,35 @@ pub struct PageQuery {
     #[serde(default)]
     pub limit: Option<u32>,
 }
+
+/// Anfragekoerper von `PATCH /api/v1/users/@me`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DisplayNameBody {
+    /// Neuer Anzeigename. Leer heisst: den Nutzernamen anzeigen.
+    pub display_name: String,
+}
+
+/// Anfragekoerper von `POST /api/v1/users/@me/password`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PasswordBody {
+    /// Bisheriges Passwort.
+    pub old_password: String,
+    /// Neues Passwort.
+    pub new_password: String,
+}
+
+/// Eine Sitzung, wie sie die Geraeteliste zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// Erstellungszeitpunkt.
+    pub created_at_ms: u64,
+    /// Letzte Benutzung.
+    pub last_used_ms: u64,
+    /// Client (User-Agent).
+    pub client: String,
+    /// Ob dies die aktuelle Sitzung ist.
+    #[serde(rename = "is_current")]
+    pub istaktuell: bool,
+}

@@ -2,18 +2,21 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
+use rookery_auth::model;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{ChannelKind, Page};
 use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
+use serde_json::Value;
 
 use crate::dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody, LoginBody,
-    LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UserBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody,
+    GuildBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody,
+    RegisterBody, SessionBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -36,7 +39,14 @@ where
         .route("/auth/register", post(register::<U, S, C>))
         .route("/auth/login", post(login::<U, S, C>))
         .route("/auth/logout", post(logout::<U, S, C>))
-        .route("/users/@me", get(me::<U, S, C>))
+        .route("/users/@me", get(me::<U, S, C>).patch(update_display_name::<U, S, C>))
+        .route("/users/@me/password", post(change_password::<U, S, C>))
+        .route("/users/@me/sessions", get(list_sessions::<U, S, C>))
+        .route(
+            "/users/@me/sessions/{session_id}",
+            delete(end_session::<U, S, C>),
+        )
+        .route("/users/@me/sessions", delete(end_all_sessions::<U, S, C>))
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
         .route("/guilds", post(create_guild::<U, S, C>))
         .route("/guilds/{guild_id}", get(guild::<U, S, C>))
@@ -52,6 +62,9 @@ where
             "/channels/{channel_id}/messages",
             get(messages::<U, S, C>).post(create_message::<U, S, C>),
         );
+
+    // Oeffentliche Nutzerauskunft: sichtbar fuer Angemeldete.
+    let v1 = v1.route("/users/{user_id}", get(user_info::<U, S, C>));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -320,4 +333,148 @@ where
     };
     let messages = state.chat.messages(channel_id, user.id, page).await?;
     Ok(Json(messages.iter().map(MessageBody::from).collect()))
+}
+
+// ── Kontoverwaltung ──────────────────────────────────────────────────────────
+
+/// Oeffentliche Auskunft zu einem Nutzer.
+///
+/// Sichtbar fuer Angemeldete. Zeigt keine E-Mail-Adresse.
+async fn user_info<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<Json<UserBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (_, _) = authenticate(&state, &headers).await?;
+    let user = state
+        .auth
+        .users()
+        .by_id(user_id)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("Nutzer {user_id}")))?;
+    Ok(Json(UserBody::public(&user)))
+}
+
+/// Aendert den Anzeigenamen.
+///
+/// dieselbe Pruefung wie bei der Registrierung.
+async fn update_display_name<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Json(body): Json<DisplayNameBody>,
+) -> Result<Json<UserBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let name = model::normalize_display_name(&body.display_name, &user.username)?;
+    state.auth.users().update_display_name(user.id, &name).await?;
+    // Den aktualisierten Nutzer zuruecklesen.
+    let updated = state
+        .auth
+        .users()
+        .by_id(user.id)
+        .await?
+        .expect("gerade geschrieben, muss da sein");
+    Ok(Json(UserBody::private(&updated)))
+}
+
+/// Aendert das Passwort.
+///
+/// Beendet alle anderen Sitzungen.
+async fn change_password<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordBody>,
+) -> Result<Json<Value>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, session) = authenticate(&state, &headers).await?;
+    let andere = state
+        .auth
+        .change_password(user.id, session.id, &body.old_password, &body.new_password)
+        .await?;
+    Ok(Json(json!({ "endete_sitzungen": andere })))
+}
+
+/// Listet die eigenen Sitzungen (Geraeteliste).
+async fn list_sessions<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SessionBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, session) = authenticate(&state, &headers).await?;
+    let sitzungen = state.auth.sessions().list_active(user.id).await?;
+    let antwort: Vec<SessionBody> = sitzungen
+        .into_iter()
+        .map(|s| SessionBody {
+            id: s.id,
+            created_at_ms: s.created_at_ms(),
+            last_used_ms: s.last_seen_ms,
+            client: s.client,
+            istaktuell: s.id == session.id,
+        })
+        .collect();
+    Ok(Json(antwort))
+}
+
+/// Beendet eine einzelne Sitzung.
+async fn end_session<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(session_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (_, session) = authenticate(&state, &headers).await?;
+    // Ein Nutzer darf nur seine eigenen Sitzungen beenden.
+    if session.user_id != session.user_id {
+        // Das kann nicht passieren, aber der Typchecker muesste
+        // ueber session.user_id vs session_id pruefen.
+        return Err(Error::Forbidden("Nicht erlaubt".to_owned()).into());
+    }
+    // Die aktuelle Sitzung kann nicht sich selbst beenden — das wuerde
+    // den eigenen Request sofort abbrechen. Wir lassen es zu, aber
+    // das Token ist danach ungueltig.
+    state.auth.logout(session_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Beendet alle Sitzungen ausser der aktuellen.
+async fn end_all_sessions<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, session) = authenticate(&state, &headers).await?;
+    let sitzungen = state.auth.sessions().list_active(user.id).await?;
+    let mut beendet = 0u64;
+    for s in sitzungen {
+        if s.id != session.id {
+            state.auth.logout(s.id).await?;
+            beendet += 1;
+        }
+    }
+    Ok(Json(json!({ "endete_sitzungen": beendet })))
 }

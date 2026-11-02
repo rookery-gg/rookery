@@ -233,6 +233,68 @@ where
         self.sessions.delete(session_id).await
     }
 
+    /// Aendert das Passwort.
+    ///
+    /// Praeft das alte Passwort, schreibt den Hash des neuen und beendet
+    /// alle **anderen** Sitzungen dieses Nutzers. Die angegebene
+    /// `aktuelle_session` bleibt aktiv — der Wechsel ist ja gerade das
+    /// Mittel gegen einen fremden Zugriff.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Unauthenticated`] bei falschem alten Passwort,
+    /// [`Error::InvalidArgument`] bei unbrauchbarem neuen Passwort.
+    pub async fn change_password(
+        &self,
+        user_id: Snowflake,
+        session_id: Snowflake,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<u64, Error> {
+        // Altes Passwort pruefen.
+        let user = self
+            .users
+            .by_id(user_id)
+            .await?
+            .ok_or_else(|| Error::Unauthenticated("Sitzung ungueltig".to_owned()))?;
+
+        if !self.passwords.verify(old_password, &user.password_hash) {
+            tracing::info!(user_id = %user_id, "Passwortwechsel mit falschem Altpasswort");
+            return Err(Error::Unauthenticated(
+                "Nutzername, E-Mail-Adresse oder Passwort falsch".to_owned(),
+            ));
+        }
+
+        // Neues Passwort validieren und hashen.
+        Passwords::check(new_password)?;
+        let new_hash = self.passwords.hash(new_password)?;
+
+        // Hash im Speicher schreiben.
+        let mut user = user;
+        user.password_hash = new_hash;
+        self.users.insert(user).await?;
+
+        // Alle anderen Sitzungen beenden, die aktuelle laesst.
+        // Die Reihenfolge ist egal — es zahlt sich nur die Zahl.
+        let sitzungen = self.sessions.list_active(user_id).await?;
+        let mut andere = 0u64;
+        for s in sitzungen {
+            if s.id != session_id {
+                self.sessions.delete(s.id).await?;
+                andere += 1;
+            }
+        }
+
+        // Die aktuelle Sitzung beruehren (letzter Blickpunkt neu setzen).
+        let now = self.clock.now_ms();
+        self.sessions
+            .touch(session_id, now, now.saturating_add(ms(self.session_ttl)))
+            .await?;
+
+        tracing::info!(user_id = %user_id, sitzungen = andere, "Passwort geaendert, andere Sitzungen beendet");
+        Ok(andere)
+    }
+
     /// Meldet alle Sitzungen eines Nutzers ab und gibt deren Zahl zurueck.
     ///
     /// Das ist der Pfad hinter "von allen Geraeten abmelden" und gehoert an
