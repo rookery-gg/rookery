@@ -286,10 +286,15 @@ export class Sitzung {
         const id = alsSnowflake(k.id);
         z.kanalDazu({
           id,
-          guild_id: alsSnowflake(k.guildId),
-          kind: k.kind === 2 ? "voice" : k.kind === 4 ? "category" : "text",
+          // 0 heisst auf dem Draht „kein Server": eine Snowflake ist nie 0,
+          // weil sie immer einen Zeitanteil traegt. Hier wird daraus
+          // `undefined`, und zwar genau einmal -- eine zweite Stelle waere
+          // der Weg, auf dem die 0 als Server-ID weiterlaeuft.
+          ...(k.guildId === 0n ? {} : { guild_id: alsSnowflake(k.guildId) }),
+          kind: kanalart(k.kind),
           name: k.name,
           position: k.position,
+          recipient_ids: k.recipientIds.map(alsSnowflake),
           created_at_ms: entstanden(id),
         });
         return;
@@ -316,16 +321,47 @@ function ohneLeerstring(wert: string): string | undefined {
   return wert.length > 0 ? wert : undefined;
 }
 
-/** Aus der Drahtform in die Form des Zustands. */
+/**
+ * Aus der Drahtform in die Form des Zustands.
+ *
+ * `guildId === 0n` heisst „kein Server" -- eine Snowflake ist nie 0. Das
+ * Feld fehlt dann, statt als `"0"` dazustehen: eine ID, die wie eine
+ * gueltige aussieht, waere der Weg, auf dem eine Nachricht unter einem
+ * Server landet, den es nicht gibt.
+ */
 function ausDraht(m: DrahtNachricht): Message {
   const id = alsSnowflake(m.id);
   return {
     id,
     channel_id: alsSnowflake(m.channelId),
-    guild_id: alsSnowflake(m.guildId),
+    ...(m.guildId === 0n ? {} : { guild_id: alsSnowflake(m.guildId) }),
     author_id: alsSnowflake(m.authorId),
     content: m.content,
     created_at_ms: entstanden(id),
     ...(m.nonce.length > 0 ? { nonce: m.nonce } : {}),
   };
+}
+
+/**
+ * Die Kanalart aus der Drahtkodierung.
+ *
+ * Ausgeschrieben und nicht aus dem erzeugten Enum gelesen: die Namen in
+ * JSON sind die der REST-API, und die Zahlen die von Protobuf. Ein
+ * unbekannter Wert wird `"text"` -- eine neuere Fassung des Servers soll
+ * keinen Kanal unsichtbar machen, nur weil der Client seine Art nicht
+ * kennt.
+ */
+function kanalart(kind: number): string {
+  switch (kind) {
+    case 1:
+      return "dm";
+    case 2:
+      return "voice";
+    case 3:
+      return "group_dm";
+    case 4:
+      return "category";
+    default:
+      return "text";
+  }
 }

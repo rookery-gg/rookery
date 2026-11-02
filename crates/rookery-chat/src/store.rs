@@ -9,7 +9,7 @@
 //! waeren es sechs Typparameter an jedem Handler der REST-API, und der
 //! virtuelle Aufruf ist neben einer Datenbankrunde nicht messbar.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -179,10 +179,78 @@ pub trait ChannelStore: Send + Sync + 'static {
 
     /// Die Kanaele einer Gilde, nach `position` und dann nach ID.
     ///
+    /// Nur Kanaele **mit** diesem Server. Ein Kanal ohne Server taucht hier
+    /// nie auf — er gehoert in keine Kanalliste einer Gilde.
+    ///
     /// # Fehler
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error>;
+
+    /// Die Teilnehmer eines Kanals, aufsteigend nach ID.
+    ///
+    /// Bei einem Server-Kanal leer: er hat keine eigenen Teilnehmer, er hat
+    /// die Mitglieder seines Servers.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error>;
+
+    /// Ob ein Nutzer an diesem Kanal teilnimmt.
+    ///
+    /// Eigene Methode und nicht `recipients(..).contains(..)`: das ist die
+    /// Pruefung auf dem Zugangspfad eines Kanals ohne Server, und sie soll
+    /// eine Zeile lesen und nicht die ganze Teilnehmerliste.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error>;
+
+    /// Nimmt einen Teilnehmer auf.
+    ///
+    /// Idempotent: wer schon teilnimmt, bleibt es, und es ist kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error>;
+
+    /// Entfernt einen Teilnehmer.
+    ///
+    /// Wer nicht teilnimmt, ist danach genauso nicht dabei — kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error>;
+
+    /// Alle Kanaele ohne Server, an denen ein Nutzer teilnimmt.
+    ///
+    /// Aufsteigend nach ID, also aelteste zuerst; eine Sortierung nach der
+    /// letzten Nachricht braucht einen Lesezustand, den es noch nicht gibt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error>;
+
+    /// Der 1:1-Kanal zwischen genau diesen zwei, falls es ihn gibt.
+    ///
+    /// „Genau diese zwei" heisst: Art [`crate::ChannelKind::Dm`] und die
+    /// Teilnehmermenge ist exakt `{a, b}`. Ein Gruppen-Kanal, in dem beide
+    /// vorkommen, ist ausdruecklich **nicht** gemeint — sonst wuerde ein
+    /// zweites Anlegen eine bestehende Gruppe zurueckgeben.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error>;
 }
 
 /// Nachrichten.
@@ -307,6 +375,34 @@ impl<T: ChannelStore> ChannelStore for std::sync::Arc<T> {
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
         (**self).for_guild(guild_id).await
+    }
+
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        (**self).recipients(channel_id).await
+    }
+
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        (**self).is_recipient(channel_id, user_id).await
+    }
+
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        (**self).add_recipient(channel_id, user_id).await
+    }
+
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        (**self).remove_recipient(channel_id, user_id).await
+    }
+
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        (**self).dm_for_user(user_id).await
+    }
+
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
+        (**self).find_dm(a, b).await
     }
 }
 
@@ -462,9 +558,15 @@ impl GuildStore for MemoryGuildStore {
 }
 
 /// Kanaele im Arbeitsspeicher.
+///
+/// Die Teilnehmer liegen neben den Kanaelen und nicht im `Channel` selbst:
+/// genau wie in PostgreSQL, wo `channel_recipients` eine eigene Tabelle ist.
+/// Haetten die Zeilen zwei Orte, wuerden `add_recipient` und ein spaeter
+/// gelesener Kanal irgendwann auseinanderlaufen.
 #[derive(Debug, Default)]
 pub struct MemoryChannelStore {
     channels: RwLock<HashMap<u64, Channel>>,
+    recipients: RwLock<HashMap<u64, BTreeSet<u64>>>,
 }
 
 impl MemoryChannelStore {
@@ -472,6 +574,22 @@ impl MemoryChannelStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Haengt die Teilnehmer an einen gelesenen Kanal.
+    ///
+    /// Nur fuer Kanaele **ohne** Server: ein Server-Kanal hat keine eigenen
+    /// Teilnehmer, und die Kanalliste einer Gilde braucht sie nie.
+    fn mit_teilnehmern(&self, mut channel: Channel) -> Result<Channel, Error> {
+        if channel.guild_id.is_some() {
+            return Ok(channel);
+        }
+        let alle = self.recipients.read().map_err(poisoned)?;
+        channel.recipients = alle
+            .get(&channel.id.raw())
+            .map(|s| s.iter().copied().map(Snowflake::from_raw).collect())
+            .unwrap_or_default();
+        Ok(channel)
     }
 }
 
@@ -482,17 +600,35 @@ impl ChannelStore for MemoryChannelStore {
         if channels.contains_key(&channel.id.raw()) {
             return Err(Error::Conflict("Kanal existiert schon".to_owned()));
         }
-        channels.insert(channel.id.raw(), channel);
+        // Die Teilnehmer, die am Kanal stehen, gehen mit in die eigene
+        // Ablage. Sie stillschweigend zu verwerfen waere die schlimmere
+        // Variante: ein Kanal ohne Server und ohne Teilnehmer ist fuer
+        // niemanden zugaenglich, und niemand wuerde es am Aufruf merken.
+        if !channel.recipients.is_empty() {
+            let mut alle = self.recipients.write().map_err(poisoned)?;
+            let menge = alle.entry(channel.id.raw()).or_default();
+            for r in &channel.recipients {
+                menge.insert(r.raw());
+            }
+        }
+        channels.insert(
+            channel.id.raw(),
+            Channel {
+                recipients: Vec::new(),
+                ..channel
+            },
+        );
         Ok(())
     }
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Channel>, Error> {
-        Ok(self
+        let gefunden = self
             .channels
             .read()
             .map_err(poisoned)?
             .get(&id.raw())
-            .cloned())
+            .cloned();
+        gefunden.map(|c| self.mit_teilnehmern(c)).transpose()
     }
 
     async fn update(
@@ -511,25 +647,127 @@ impl ChannelStore for MemoryChannelStore {
         channel.topic = topic.to_owned();
         channel.position = position;
         channel.parent_id = parent_id;
-        Ok(channel.clone())
+        let kopie = channel.clone();
+        drop(channels);
+        self.mit_teilnehmern(kopie)
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
         let mut channels = self.channels.write().map_err(poisoned)?;
-        channels
+        let channel = channels
             .remove(&id.raw())
-            .ok_or_else(|| Error::not_found("Kanal"))
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        // Die Teilnehmerzeilen gehen mit — in PostgreSQL erledigt das
+        // ON DELETE CASCADE, hier muss es dastehen.
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        let teilnehmer = alle.remove(&id.raw()).unwrap_or_default();
+        Ok(Channel {
+            recipients: if channel.guild_id.is_some() {
+                Vec::new()
+            } else {
+                teilnehmer.into_iter().map(Snowflake::from_raw).collect()
+            },
+            ..channel
+        })
     }
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
         let channels = self.channels.read().map_err(poisoned)?;
+        // `== Some(guild_id)` und nicht `== guild_id`: ein Kanal ohne Server
+        // gehoert in keine Kanalliste einer Gilde.
         let mut gefunden: Vec<Channel> = channels
             .values()
-            .filter(|c| c.guild_id == guild_id)
+            .filter(|c| c.guild_id == Some(guild_id))
             .cloned()
             .collect();
         gefunden.sort_by_key(|c| (c.position, c.id));
         Ok(gefunden)
+    }
+
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let alle = self.recipients.read().map_err(poisoned)?;
+        Ok(alle
+            .get(&channel_id.raw())
+            .map(|s| s.iter().copied().map(Snowflake::from_raw).collect())
+            .unwrap_or_default())
+    }
+
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        let alle = self.recipients.read().map_err(poisoned)?;
+        Ok(alle
+            .get(&channel_id.raw())
+            .is_some_and(|s| s.contains(&user_id.raw())))
+    }
+
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        alle.entry(channel_id.raw())
+            .or_default()
+            .insert(user_id.raw());
+        Ok(())
+    }
+
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        if let Some(menge) = alle.get_mut(&channel_id.raw()) {
+            menge.remove(&user_id.raw());
+            // Eine leere Menge stehen zu lassen waere ein Kanal, der in
+            // `is_recipient` noch einen Eintrag hat, nur einen leeren.
+            if menge.is_empty() {
+                alle.remove(&channel_id.raw());
+            }
+        }
+        Ok(())
+    }
+
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        let dabei: Vec<u64> = {
+            let alle = self.recipients.read().map_err(poisoned)?;
+            alle.iter()
+                .filter(|(_, menge)| menge.contains(&user_id.raw()))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let channels = self.channels.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Channel> = dabei
+            .iter()
+            .filter_map(|id| channels.get(id))
+            .filter(|c| c.guild_id.is_none())
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|c| c.id);
+        drop(channels);
+        gefunden
+            .into_iter()
+            .map(|c| self.mit_teilnehmern(c))
+            .collect()
+    }
+
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
+        let erwartet: BTreeSet<u64> = [a.raw(), b.raw()].into_iter().collect();
+        let passend: Option<u64> = {
+            let alle = self.recipients.read().map_err(poisoned)?;
+            alle.iter()
+                .find(|(_, menge)| **menge == erwartet)
+                .map(|(id, _)| *id)
+        };
+        let Some(id) = passend else {
+            return Ok(None);
+        };
+        let channel = self.channels.read().map_err(poisoned)?.get(&id).cloned();
+        // Die Teilnehmermenge allein genuegt nicht: ein Gruppen-Kanal mit
+        // genau zwei Leuten ist kein 1:1-Kanal, und ein zweites Anlegen
+        // soll ihn nicht zurueckgeben.
+        match channel {
+            Some(c) if c.kind == crate::model::ChannelKind::Dm && c.guild_id.is_none() => {
+                self.mit_teilnehmern(c).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 }
 

@@ -548,11 +548,12 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let channel = state.chat.channel_by_id(channel_id, user.id).await?;
+    let guild_id = server_des_kanals(&channel)?;
     let updated = state
         .chat
         .update_channel(
             channel_id,
-            channel.guild_id,
+            guild_id,
             user.id,
             &ChannelAttrs {
                 name: &body.name,
@@ -577,11 +578,34 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let channel = state.chat.channel_by_id(channel_id, user.id).await?;
+    let guild_id = server_des_kanals(&channel)?;
     state
         .chat
-        .delete_channel(channel_id, channel.guild_id, user.id)
+        .delete_channel(channel_id, guild_id, user.id)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Der Server eines Kanals, fuer die Handler, die ihn brauchen.
+///
+/// `PATCH` und `DELETE` auf `/channels/{id}` sind heute die Server-Wege: sie
+/// geben die Gilde an den Dienst weiter, der Mitgliedschaft darin prueft und
+/// das Ereignis an sie verteilt. Fuer einen Kanal ohne Server gibt es diese
+/// Angabe nicht, und mit einer 0 weiterzulaufen hiesse, Mitgliedschaft im
+/// Server 0 zu pruefen und an `guild.0.meta` zu verteilen.
+///
+/// Darum ein Fehler, und zwar [`Error::internal`]: der Fall ist heute nicht
+/// erreichbar, weil kein Weg einen Kanal ohne Server anlegt. Tritt er
+/// trotzdem ein, hat jemand das Anlegen gebaut und diese Routen nicht
+/// mitgezogen — das ist unser Fehler und nicht der des Clients, und ein 400
+/// wuerde ihm etwas vorwerfen, was er nicht verursacht hat.
+///
+/// Der naechste Schritt baut das aus: dann verzweigt der Handler hier und
+/// aendert den Gruppennamen bzw. laesst einen Teilnehmer gehen.
+fn server_des_kanals(channel: &rookery_chat::Channel) -> Result<Snowflake, Error> {
+    channel
+        .guild_id
+        .ok_or_else(|| Error::internal("Kanal ohne Server: diese Route gibt es dafuer noch nicht"))
 }
 
 // ── Nachrichten ─────────────────────────────────────────────────────────

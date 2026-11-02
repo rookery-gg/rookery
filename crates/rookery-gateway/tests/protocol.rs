@@ -88,7 +88,7 @@ fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
     let message = rookery_chat::Message {
         id: Snowflake::from_parts(1_767_225_600_000, 3, 7).unwrap(),
         channel_id: Snowflake::from_parts(1_767_225_600_000, 3, 8).unwrap(),
-        guild_id: Snowflake::from_parts(1_767_225_600_000, 3, 9).unwrap(),
+        guild_id: Some(Snowflake::from_parts(1_767_225_600_000, 3, 9).unwrap()),
         author_id: Snowflake::from_parts(1_767_225_600_000, 3, 10).unwrap(),
         content: "hallo".to_owned(),
         nonce: "abc".to_owned(),
@@ -108,7 +108,10 @@ fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
     };
     assert_eq!(m.id, message.id.raw());
     assert_eq!(m.channel_id, message.channel_id.raw());
-    assert_eq!(m.guild_id, message.guild_id.raw());
+    // `unwrap` statt einer Fallunterscheidung: der Test setzt die Gilde
+    // selbst, und 0 auf dem Draht hiesse hier „kein Server" — das soll kein
+    // gleichwertiger Ausgang sein.
+    assert_eq!(m.guild_id, message.guild_id.unwrap().raw());
     assert_eq!(m.author_id, message.author_id.raw());
     assert_eq!(m.content, "hallo");
     assert_eq!(m.nonce, "abc");

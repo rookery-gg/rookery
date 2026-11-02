@@ -41,7 +41,13 @@ export interface SpeicherZustand {
   gilden: Record<Snowflake, Guild>;
   /** Anzeigereihenfolge der Gilden. Spaeter sortiert der Nutzer selbst. */
   gildenFolge: Snowflake[];
-  /** Kanaele je Gilde, in der Reihenfolge des Servers. */
+  /**
+   * Kanaele je Server, in der Reihenfolge des Servers.
+   *
+   * Nur Kanaele **mit** Server. Ein Kanal ohne Server hat keinen Schluessel,
+   * unter dem er hier stehen koennte, und `"0"` oder `"undefined"` waere ein
+   * Server, den es nicht gibt; siehe `kanalDazu`.
+   */
   kanaele: Record<Snowflake, Channel[]>;
   /** Nachrichten je Kanal, aelteste zuerst. */
   nachrichten: Record<Snowflake, Message[]>;
@@ -152,9 +158,24 @@ export function erzeugeSpeicher(): Speicher {
           z.kanaele[guildId] = kanaele;
         }),
 
+      // Ein Kanal ohne Server wird hier **nicht** einsortiert, und das ist
+      // die sichtbare Luecke und kein `?? "0"`: `kanaele` ist nach Server
+      // geschluesselt, und ein Kanal ohne Server hat keinen. Unter `"0"`
+      // oder `"undefined"` stuende er in einer Kanalliste, die zu keinem
+      // Server gehoert -- und die Kanalspalte wuerde ihn dort anzeigen, wo
+      // er nicht hingehoert.
+      //
+      // Er gehoert in eine eigene Ablage neben `kanaele`, zusammen mit dem
+      // Weg, auf dem er entsteht (`POST /api/v1/users/@me/channels`) und
+      // dem Ereignis, das ihn ankuendigt (`DM_CHANNEL_CREATE`). Beides baut
+      // ein naechster Schritt; bis dahin kann es keinen solchen Kanal
+      // geben, und stillschweigend wegzuwerfen, was es nicht gibt, ist
+      // ehrlicher als ein Platz, auf dem er falsch liegt.
       kanalDazu: (kanal) =>
         set((z) => {
-          const liste = (z.kanaele[kanal.guild_id] ??= []);
+          const server = kanal.guild_id;
+          if (server === undefined) return;
+          const liste = (z.kanaele[server] ??= []);
           if (!liste.some((k) => k.id === kanal.id)) liste.push(kanal);
         }),
 

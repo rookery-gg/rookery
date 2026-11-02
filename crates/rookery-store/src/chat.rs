@@ -280,21 +280,52 @@ impl PgChannelStore {
     pub const fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Haengt die Teilnehmer an einen gelesenen Kanal.
+    ///
+    /// Nur fuer Kanaele **ohne** Server: ein Server-Kanal hat keine eigenen
+    /// Teilnehmer, und die zweite Abfrage waere eine Datenbankrunde fuer
+    /// eine garantiert leere Liste.
+    async fn teilnehmer_dazu(&self, channel: Channel) -> Result<Channel, Error> {
+        if channel.guild_id.is_some() {
+            return Ok(channel);
+        }
+        let recipients = self.recipients(channel.id).await?;
+        Ok(Channel {
+            recipients,
+            ..channel
+        })
+    }
 }
 
 /// Liest einen Kanal aus einer Zeile.
+///
+/// `recipients` bleibt **leer**. Die Teilnehmer kommen in einer zweiten
+/// Abfrage und nur fuer Kanaele ohne Server, siehe
+/// [`PgChannelStore::teilnehmer_dazu`]. Mit einem `JOIN` auf
+/// `channel_recipients` in derselben Abfrage brauchte jeder Kanal eine Zeile
+/// je Teilnehmer, die hier wieder zusammengefaltet werden muesste — und die
+/// Kanalliste eines Servers, der eine Lesepfad, der bei jedem Oeffnen laeuft,
+/// braucht die Teilnehmer nie.
+///
+/// Das ist gleichzeitig die eine Stelle, an der aus einem `NULL` in der
+/// Spalte ein `None` im Modell wird: `Option<i64>` statt `i64`. Eine zweite
+/// Umrechnungsstelle waere genau der Weg, auf dem eine Server-ID
+/// stillschweigend auf 0 laeuft.
 fn channel_from_row(row: &PgRow) -> Result<Channel, Error> {
     let lesefehler = |e: sqlx::Error| Error::internal(format!("channels-Zeile: {e}"));
     let kind: i16 = row.try_get("kind").map_err(lesefehler)?;
+    let guild_id: Option<i64> = row.try_get("guild_id").map_err(lesefehler)?;
     let parent_id: Option<i64> = row.try_get("parent_id").map_err(lesefehler)?;
     Ok(Channel {
         id: from_db(row.try_get("id").map_err(lesefehler)?),
-        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        guild_id: guild_id.map(from_db),
         kind: ChannelKind::from_db(kind)?,
         name: row.try_get("name").map_err(lesefehler)?,
         topic: row.try_get("topic").map_err(lesefehler)?,
         parent_id: parent_id.map(from_db),
         position: row.try_get("position").map_err(lesefehler)?,
+        recipients: Vec::new(),
     })
 }
 
@@ -306,20 +337,49 @@ const SELECT_CHANNEL: &str =
 impl ChannelStore for PgChannelStore {
     async fn insert(&self, channel: Channel) -> Result<(), Error> {
         let parent = channel.parent_id.map(to_db);
+        let guild = channel.guild_id.map(to_db);
+
+        // In einer Transaktion, weil die Teilnehmer mitgehen: ein Kanal ohne
+        // Server **und** ohne Teilnehmer ist fuer niemanden zugaenglich —
+        // `channel_access` wuerde jedem 404 geben, der Kanal waere eine Zeile
+        // ohne Weg zu ihr. Zwei Aufrufe nacheinander koennen genau dazwischen
+        // abbrechen.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
         sqlx::query(
             "INSERT INTO channels (id, guild_id, kind, name, topic, parent_id, position)\
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(to_db(channel.id))
-        .bind(to_db(channel.guild_id))
+        .bind(guild.as_ref())
         .bind(channel.kind.as_db())
         .bind(&channel.name)
         .bind(&channel.topic)
         .bind(parent.as_ref())
         .bind(channel.position)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| db_error(e, "Kanal existiert schon"))?;
+
+        for teilnehmer in &channel.recipients {
+            sqlx::query(
+                "INSERT INTO channel_recipients (channel_id, user_id) VALUES ($1, $2)
+                 ON CONFLICT (channel_id, user_id) DO NOTHING",
+            )
+            .bind(to_db(channel.id))
+            .bind(to_db(*teilnehmer))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
         Ok(())
     }
 
@@ -329,12 +389,20 @@ impl ChannelStore for PgChannelStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-        row.as_ref().map(channel_from_row).transpose()
+        let Some(channel) = row.as_ref().map(channel_from_row).transpose()? else {
+            return Ok(None);
+        };
+        self.teilnehmer_dazu(channel).await.map(Some)
     }
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
         // Dieselbe Ordnung wie der Index channels_guild_position_idx; die ID
         // entscheidet bei Gleichstand, damit die Liste stabil bleibt.
+        //
+        // `guild_id = $1` schliesst Kanaele ohne Server von selbst aus: in
+        // SQL ist `NULL = irgendwas` nicht wahr, sondern unbekannt. Darauf
+        // zu bauen waere trotzdem stillschweigend — hier steht, dass es
+        // Absicht ist.
         let rows = sqlx::query(&format!(
             "{SELECT_CHANNEL} WHERE guild_id = $1 ORDER BY position, id"
         ))
@@ -342,7 +410,138 @@ impl ChannelStore for PgChannelStore {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        // Ohne `teilnehmer_dazu`: jeder Kanal hier hat einen Server und
+        // damit keine eigenen Teilnehmer.
         rows.iter().map(channel_from_row).collect()
+    }
+
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let rows = sqlx::query(
+            "SELECT user_id FROM channel_recipients WHERE channel_id = $1 ORDER BY user_id",
+        )
+        .bind(to_db(channel_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        rows.iter()
+            .map(|row| {
+                row.try_get("user_id")
+                    .map(from_db)
+                    .map_err(|e| Error::internal(format!("channel_recipients-Zeile: {e}")))
+            })
+            .collect()
+    }
+
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        // `EXISTS` und nicht `COUNT(*)`: gefragt ist, ob es die Zeile gibt,
+        // und der Primaerschluessel beantwortet das mit einem Blick.
+        let row = sqlx::query(
+            "SELECT EXISTS (
+                 SELECT 1 FROM channel_recipients WHERE channel_id = $1 AND user_id = $2
+             ) AS dabei",
+        )
+        .bind(to_db(channel_id))
+        .bind(to_db(user_id))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.try_get("dabei")
+            .map_err(|e| Error::internal(format!("channel_recipients-Zeile: {e}")))
+    }
+
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        // ON CONFLICT DO NOTHING statt eines vorherigen SELECT, aus demselben
+        // Grund wie bei `GuildStore::add_member`: zwei gleichzeitige Aufrufe
+        // wuerden sich sonst zwischen Pruefen und Schreiben ueberholen, und
+        // der zweite bekaeme 23505 statt einer Teilnahme.
+        sqlx::query(
+            "INSERT INTO channel_recipients (channel_id, user_id) VALUES ($1, $2)
+             ON CONFLICT (channel_id, user_id) DO NOTHING",
+        )
+        .bind(to_db(channel_id))
+        .bind(to_db(user_id))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(())
+    }
+
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        sqlx::query("DELETE FROM channel_recipients WHERE channel_id = $1 AND user_id = $2")
+            .bind(to_db(channel_id))
+            .bind(to_db(user_id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(())
+    }
+
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        // `guild_id IS NULL` steht ausdruecklich dabei, obwohl fuer
+        // Server-Kanaele keine Teilnehmerzeilen geschrieben werden: die
+        // Zusage dieser Methode ist "Kanaele ohne Server", und sie soll
+        // nicht daran haengen, dass eine andere Stelle sich benimmt.
+        let rows = sqlx::query(&format!(
+            "{SELECT_CHANNEL} WHERE guild_id IS NULL AND id IN (
+                 SELECT channel_id FROM channel_recipients WHERE user_id = $1
+             ) ORDER BY id"
+        ))
+        .bind(to_db(user_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        let mut gefunden = Vec::with_capacity(rows.len());
+        for row in &rows {
+            gefunden.push(self.teilnehmer_dazu(channel_from_row(row)?).await?);
+        }
+        Ok(gefunden)
+    }
+
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
+        // „Genau diese zwei" ist eine Mengengleichheit und nicht zwei
+        // `EXISTS`: mit zwei `EXISTS` allein wuerde auch ein Gruppen-Kanal
+        // passen, in dem beide nur zufaellig dabei sind. Darum kommt die
+        // Zahl der Teilnehmer dazu — zwei Zeilen, in denen `a` und `b`
+        // vorkommen, und `a` ungleich `b` wegen des Primaerschluessels:
+        // damit ist die Menge genau {a, b}. Die Art steht zusaetzlich dabei,
+        // denn ein Gruppen-Kanal mit genau zwei Teilnehmern ist trotzdem
+        // kein 1:1-Kanal.
+        //
+        // Ausgeschrieben als `EXISTS` und `COUNT` je Kanal und **nicht** als
+        // ein `GROUP BY channel_id HAVING …` ueber die ganze Tabelle: das
+        // waere beim Oeffnen jeder Direktnachricht ein Gruppieren ueber alle
+        // Teilnehmerzeilen des Servers. So faengt der Index
+        // `channel_recipients_user_idx` die Suche bei den Kanaelen von `a`
+        // ab, und das sind bei einem Nutzer wenige.
+        let row = sqlx::query(&format!(
+            "{SELECT_CHANNEL} WHERE guild_id IS NULL AND kind = $3
+                 AND id IN (
+                     SELECT channel_id FROM channel_recipients WHERE user_id = $1
+                     INTERSECT
+                     SELECT channel_id FROM channel_recipients WHERE user_id = $2
+                 )
+                 AND (
+                     SELECT COUNT(*) FROM channel_recipients
+                     WHERE channel_id = channels.id
+                 ) = 2"
+        ))
+        .bind(to_db(a))
+        .bind(to_db(b))
+        .bind(ChannelKind::Dm.as_db())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        let Some(channel) = row.as_ref().map(channel_from_row).transpose()? else {
+            return Ok(None);
+        };
+        self.teilnehmer_dazu(channel).await.map(Some)
     }
 
     async fn update(
@@ -424,13 +623,18 @@ impl PgMessageStore {
 }
 
 /// Liest eine Nachricht aus einer Zeile.
+///
+/// Wie bei [`channel_from_row`] ist das die eine Stelle, an der aus einem
+/// `NULL` in `guild_id` ein `None` wird: eine Nachricht in einem Kanal ohne
+/// Server hat keinen Server.
 fn message_from_row(row: &PgRow) -> Result<Message, Error> {
     let lesefehler = |e: sqlx::Error| Error::internal(format!("messages-Zeile: {e}"));
     let nonce: Option<String> = row.try_get("nonce").map_err(lesefehler)?;
+    let guild_id: Option<i64> = row.try_get("guild_id").map_err(lesefehler)?;
     Ok(Message {
         id: from_db(row.try_get("id").map_err(lesefehler)?),
         channel_id: from_db(row.try_get("channel_id").map_err(lesefehler)?),
-        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        guild_id: guild_id.map(from_db),
         author_id: from_db(row.try_get("author_id").map_err(lesefehler)?),
         content: row.try_get("content").map_err(lesefehler)?,
         // NULL in der Spalte, leer im Modell: eine Nachricht ohne Kennung
@@ -461,13 +665,14 @@ impl MessageStore for PgMessageStore {
             }
         }
 
+        let guild = message.guild_id.map(to_db);
         let res = sqlx::query(
             "INSERT INTO messages (id, channel_id, guild_id, author_id, content, nonce)
              VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(to_db(message.id))
         .bind(to_db(message.channel_id))
-        .bind(to_db(message.guild_id))
+        .bind(guild.as_ref())
         .bind(to_db(message.author_id))
         .bind(&message.content)
         .bind(nonce.as_deref())

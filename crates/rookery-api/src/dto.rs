@@ -196,9 +196,17 @@ impl From<&rookery_chat::GuildMember> for MemberBody {
 pub struct ChannelBody {
     /// Snowflake, als Dezimalstring.
     pub id: Snowflake,
-    /// Zu welcher Gilde.
-    pub guild_id: Snowflake,
-    /// Art des Kanals, klein geschrieben: `text`, `voice`, `category`.
+    /// Zu welcher Gilde. **Fehlt**, wenn der Kanal keinen Server hat.
+    ///
+    /// Kein `"guild_id": "0"` wie auf dem Draht: dort ist die Null
+    /// eindeutig, weil eine Snowflake nie 0 ist, in JSON saehe sie aber wie
+    /// eine gueltige ID aus — ein Client, der nicht nachdenkt, sortierte den
+    /// Kanal unter den Server mit der ID 0. Ein fehlendes Feld zwingt
+    /// TypeScript zur Fallunterscheidung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<Snowflake>,
+    /// Art des Kanals, klein geschrieben: `text`, `dm`, `voice`,
+    /// `group_dm`, `category`.
     ///
     /// Ein Name und keine Zahl, anders als auf der Leitung und in der
     /// Datenbank: in einem JSON-Koerper ist `"kind": 0` nicht lesbar, und die
@@ -215,6 +223,13 @@ pub struct ChannelBody {
     pub position: i32,
     /// Zeitpunkt der Erstellung, aus der ID gelesen.
     pub created_at_ms: u64,
+    /// Die Teilnehmer eines Kanals ohne Server; bei einem Server-Kanal leer.
+    ///
+    /// Der Name ist der der Draht-API und nicht `teilnehmer`: in einem DTO
+    /// ist der Feldname die Schnittstelle, und sie traegt die Begriffe des
+    /// Protokolls.
+    #[serde(default)]
+    pub recipient_ids: Vec<Snowflake>,
 }
 
 impl From<&rookery_chat::Channel> for ChannelBody {
@@ -228,6 +243,7 @@ impl From<&rookery_chat::Channel> for ChannelBody {
             parent_id: c.parent_id,
             position: c.position,
             created_at_ms: c.created_at_ms(),
+            recipient_ids: c.recipients.clone(),
         }
     }
 }
@@ -239,8 +255,10 @@ pub struct MessageBody {
     pub id: Snowflake,
     /// In welchem Kanal.
     pub channel_id: Snowflake,
-    /// Zu welcher Gilde.
-    pub guild_id: Snowflake,
+    /// Zu welcher Gilde. **Fehlt**, wenn der Kanal keinen Server hat — aus
+    /// demselben Grund wie bei [`ChannelBody::guild_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<Snowflake>,
     /// Wer sie geschrieben hat.
     pub author_id: Snowflake,
     /// Der Text.

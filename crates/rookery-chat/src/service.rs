@@ -167,9 +167,18 @@ pub const fn guild_templates() -> &'static [GuildTemplate] {
 ///
 /// Was hier **nicht** steht, weil es eigene Schritte sind: Rollen,
 /// Channel-Overwrites und die Rechteberechnung; Einladungen; Bearbeiten,
-/// Loeschen, Antworten, Anhaenge, Reaktionen; Direktnachrichten. Solange es
-/// keine Rechte gibt, ist Mitgliedschaft die einzige Pruefung — wer in einer
-/// Gilde ist, darf dort alles.
+/// Loeschen, Antworten, Anhaenge, Reaktionen. Solange es keine Rechte gibt,
+/// ist Mitgliedschaft die einzige Pruefung — wer in einer Gilde ist, darf
+/// dort alles.
+///
+/// **Direktnachrichten** sind halb da: das Modell traegt Kanaele ohne Server
+/// ([`Channel::guild_id`] ist `Option`), der Zugang ueber die Teilnehmer
+/// entscheidet in [`Chat::channel_access`], und die Datenbank kennt
+/// `channel_recipients`. Was fehlt, sind die Wege, auf denen ein solcher
+/// Kanal entsteht und seine Nachrichten verteilt werden — `POST
+/// /api/v1/users/@me/channels`, die Teilnehmerpfade und das Verteilen je
+/// Teilnehmer. Bis dahin kann es keinen Kanal ohne Server geben, und die
+/// Stellen, die ihn behandeln muessten, sagen das an sich selbst.
 pub struct Chat {
     guilds: Arc<dyn GuildStore>,
     channels: Arc<dyn ChannelStore>,
@@ -216,27 +225,18 @@ impl Chat {
 
     /// Ein Kanal, sofern der Aufrufer Zugriff hat.
     ///
-    /// Zugriff heisst Mitgliedschaft in der Gilde. Ein Nichtmitglied
-    /// bekommt [`Error::NotFound`].
+    /// Zugriff heisst bei einem Server-Kanal Mitgliedschaft in der Gilde und
+    /// bei einem Kanal ohne Server Teilnahme an diesem Kanal. Wer keines von
+    /// beidem ist, bekommt [`Error::NotFound`].
+    ///
+    /// Dasselbe wie [`Chat::channel_access`], nur oeffentlich — die REST-API
+    /// braucht den Kanal, um seinen Server zu erfahren.
     pub async fn channel_by_id(
         &self,
         channel_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<Channel, Error> {
-        let channel = self
-            .channels
-            .by_id(channel_id)
-            .await?
-            .ok_or_else(|| Error::not_found("Kanal"))?;
-        if self
-            .guilds
-            .member(channel.guild_id, user_id)
-            .await?
-            .is_none()
-        {
-            return Err(Error::not_found("Kanal"));
-        }
-        Ok(channel)
+        self.channel_access(channel_id, user_id).await
     }
 
     /// Legt eine Gilde an; der Aufrufer wird Besitzer und Mitglied.
@@ -374,12 +374,15 @@ impl Chat {
     ) -> Result<Snowflake, Error> {
         let channel = Channel {
             id: self.ids.next_id(),
-            guild_id,
+            guild_id: Some(guild_id),
             kind,
             name: name.to_owned(),
             topic: String::new(),
             parent_id,
             position: *position,
+            // Ein Server-Kanal hat keine eigenen Teilnehmer; er hat die
+            // Mitglieder seines Servers.
+            recipients: Vec::new(),
         };
         *position += 1;
         let id = channel.id;
@@ -741,6 +744,19 @@ impl Chat {
                 "Sprachkanaele gibt es noch nicht".to_owned(),
             ));
         }
+        // Ueber diese Route entsteht ein Kanal **in einem Server**, und ein
+        // Kanal ohne Server ist genau das nicht. Darum abgelehnt wie ein
+        // Sprachkanal darueber -- nicht weil die Art fehlte, sondern weil
+        // sie hier nicht hergehoert. Entstehen soll sie unter
+        // `POST /api/v1/users/@me/channels`, wo die Teilnehmer im Koerper
+        // stehen und Freundschaft geprueft werden kann; diesen Weg baut der
+        // naechste Schritt.
+        if matches!(kind, ChannelKind::Dm | ChannelKind::GroupDm) {
+            return Err(Error::invalid(
+                "kind",
+                "Direktnachrichten entstehen nicht in einem Server".to_owned(),
+            ));
+        }
 
         let name = model::normalize_channel_name(attrs.name)?;
         let topic = model::normalize_channel_topic(attrs.topic)?;
@@ -748,12 +764,13 @@ impl Chat {
 
         let channel = Channel {
             id: self.ids.next_id(),
-            guild_id,
+            guild_id: Some(guild_id),
             kind,
             name,
             topic,
             parent_id: attrs.parent_id,
             position: attrs.position,
+            recipients: Vec::new(),
         };
         self.channels.insert(channel.clone()).await?;
         tracing::info!(channel_id = %channel.id, %guild_id, "Kanal angelegt");
@@ -794,6 +811,18 @@ impl Chat {
             .by_id(channel_id)
             .await?
             .ok_or_else(|| Error::not_found("Kanal"))?;
+        // Diese Methode ist der Weg ueber die Server-Routen: sie nimmt eine
+        // Gilde, prueft Mitgliedschaft darin und verteilt an sie. Eine
+        // Direktnachricht gehoert nicht hierher — ihr Gruppenname aendert
+        // sich auf demselben REST-Pfad, aber hinter einer eigenen
+        // Verzweigung an `channel.guild_id`, und die baut der naechste
+        // Schritt.
+        if matches!(bestand.kind, ChannelKind::Dm | ChannelKind::GroupDm) {
+            return Err(Error::invalid(
+                "channel_id",
+                "ein Kanal ohne Server wird nicht ueber die Server-Routen geaendert".to_owned(),
+            ));
+        }
         self.pruefe_eltern(bestand.kind, attrs.parent_id).await?;
 
         let updated = self
@@ -827,6 +856,23 @@ impl Chat {
     ) -> Result<(), Error> {
         self.member_of(guild_id, user_id).await?;
 
+        // Erst nachlesen, dann loeschen: aus demselben Grund wie in
+        // `update_channel` darf ein Kanal ohne Server nicht ueber die
+        // Server-Routen verschwinden. Ein Teilnehmer verlaesst ihn mit
+        // `DELETE /api/v1/channels/{id}/recipients/@me`, und diesen Weg baut
+        // der naechste Schritt.
+        let bestand = self
+            .channels
+            .by_id(channel_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        if matches!(bestand.kind, ChannelKind::Dm | ChannelKind::GroupDm) {
+            return Err(Error::invalid(
+                "channel_id",
+                "ein Kanal ohne Server wird nicht ueber die Server-Routen geloescht".to_owned(),
+            ));
+        }
+
         // Kanal loeschen (loescht Nachrichten ueber CASCADE).
         self.channels.delete(channel_id).await?;
 
@@ -836,12 +882,13 @@ impl Chat {
                 guild_id,
                 Event::ChannelDelete(Channel {
                     id: channel_id,
-                    guild_id,
+                    guild_id: Some(guild_id),
                     kind: ChannelKind::Text,
                     name: String::new(),
                     topic: String::new(),
                     parent_id: None,
                     position: 0,
+                    recipients: Vec::new(),
                 }),
             ))
             .await;
@@ -889,12 +936,49 @@ impl Chat {
         let channel = self.channel_access(channel_id, author_id).await?;
         let content = model::normalize_content(content)?;
         model::check_nonce(nonce)?;
-        if channel.kind != ChannelKind::Text {
+        // Geschrieben wird in Textkanaele und in Kanaele ohne Server; nicht
+        // in eine Kategorie, die nur gruppiert, und nicht in einen
+        // Sprachkanal, der keinen Nachrichtenverlauf hat. Ausgeschrieben und
+        // ohne Wildcard-Zweig, damit eine neue Kanalart hier eine
+        // Entscheidung erzwingt und nicht stillschweigend schreibbar oder
+        // stillschweigend stumm wird.
+        let schreibbar = match channel.kind {
+            ChannelKind::Text | ChannelKind::Dm | ChannelKind::GroupDm => true,
+            ChannelKind::Voice | ChannelKind::Category => false,
+        };
+        if !schreibbar {
             return Err(Error::invalid(
                 "channel_id",
                 "in diesen Kanal kann man nicht schreiben",
             ));
         }
+
+        // Verteilt wird heute nur fuer Server-Kanaele. Fuer einen Kanal ohne
+        // Server geht je ein `Envelope::to_user` an jeden Teilnehmer, den
+        // Verfasser eingeschlossen — das baut der naechste Schritt, zusammen
+        // mit dem Weg, auf dem so ein Kanal ueberhaupt entsteht. Solange es
+        // diesen Weg nicht gibt, kann der Fall hier nicht eintreten:
+        // `create_channel` lehnt `Dm` und `GroupDm` ab, und eine andere
+        // Stelle, die einen Kanal ohne Server anlegt, gibt es nicht.
+        //
+        // Trotzdem `Error::internal` und nicht ein stilles Nichts: wenn es
+        // doch passiert, hat jemand das Anlegen gebaut und das Verteilen
+        // vergessen, und dann ist eine geschriebene Nachricht, die bei
+        // niemandem ankommt, der schlechtere Ausgang als ein 500. Ein
+        // `tracing::error!` allein waere eine Zeile im Protokoll, die
+        // niemand liest, waehrend der Client eine erfolgreiche Antwort
+        // bekommt — also genau das lautlose Verschwinden, das hier nicht
+        // passieren soll.
+        //
+        // Geprueft **vor** dem Schreiben: nach dem Schreiben abzubrechen
+        // hiesse, eine Nachricht steht im Kanal und der Client hat 500
+        // gesehen. Das ist genau der Zustand, von dem niemand weiss, welcher
+        // er ist.
+        let Some(guild_id) = channel.guild_id else {
+            return Err(Error::internal(
+                "Nachricht in einem Kanal ohne Server: das Verteilen dafuer gibt es noch nicht",
+            ));
+        };
 
         let message = Message {
             id: self.ids.next_id(),
@@ -910,7 +994,7 @@ impl Chat {
         // Clients eine Nachricht zeigen, die ein Neuladen nicht mehr findet.
         self.events
             .publish(Envelope::to_guild(
-                channel.guild_id,
+                guild_id,
                 Event::MessageCreate(gespeichert.clone()),
             ))
             .await;
@@ -952,6 +1036,10 @@ impl Chat {
     }
 
     /// Prueft den Zugang zu einem Kanal und gibt ihn zurueck.
+    ///
+    /// Die **eine** Verzweigung zwischen Server-Kanal und Kanal ohne Server.
+    /// Jeder andere Lesepfad geht hier durch, damit die Regel an einer Stelle
+    /// steht und nicht an fuenf.
     async fn channel_access(
         &self,
         channel_id: Snowflake,
@@ -962,13 +1050,20 @@ impl Chat {
         };
         // Hier wird spaeter die Rechteberechnung stehen: VIEW_CHANNEL und
         // SEND_MESSAGES aus Rollen und Overwrites, gecacht in Redis. Bis
-        // dahin ist Mitgliedschaft in der Gilde die ganze Pruefung.
-        if self
-            .guilds
-            .member(channel.guild_id, user_id)
-            .await?
-            .is_none()
-        {
+        // dahin ist Mitgliedschaft bzw. Teilnahme die ganze Pruefung.
+        //
+        // Beide Zweige antworten mit 404 und nicht mit 403: ein 403 auf einen
+        // Kanal, den es gibt, verraet, dass es ihn gibt. Bei einer
+        // Direktnachricht ist das noch heikler als bei einer Gilde — wer
+        // nicht teilnimmt, soll nicht einmal erfahren, dass zwei Leute
+        // miteinander schreiben.
+        let drin = match channel.guild_id {
+            // Server-Kanal: Mitgliedschaft in diesem Server, wie bisher.
+            Some(guild_id) => self.guilds.member(guild_id, user_id).await?.is_some(),
+            // Kanal ohne Server: Teilnehmer dieses Kanals.
+            None => self.channels.is_recipient(channel.id, user_id).await?,
+        };
+        if !drin {
             return Err(Error::not_found("Kanal"));
         }
         Ok(channel)

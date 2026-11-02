@@ -306,8 +306,15 @@ function Kanalspalte() {
   const kanaele = useSpeicher((z) => z.kanaele);
   const nutzer = useSpeicher((z) => z.nutzer);
 
-  const gilde = offen.gilde === null ? undefined : gilden[offen.gilde];
-  const liste = offen.gilde === null ? [] : (kanaele[offen.gilde] ?? []);
+  // Eine eigene Konstante und nicht `offen.gilde` an jeder Stelle: so
+  // verengt der Uebersetzer den Typ einmal und behaelt die Verengung auch
+  // im Rueckruf des Knopfes. Die Spalte zeigt nur Kanaele **eines Servers**
+  // -- `kanaele` ist nach Server geschluesselt, und ein Kanal ohne Server
+  // steht dort nicht. Darum ist der Server dieser Kanaele der offene und
+  // nicht `k.guild_id`, das seit den Direktnachrichten fehlen darf.
+  const server = offen.gilde;
+  const gilde = server === null ? undefined : gilden[server];
+  const liste = server === null ? [] : (kanaele[server] ?? []);
 
   const [neu, setNeu] = useState(false);
   const [einstellungen, setEinstellungen] = useState(false);
@@ -376,7 +383,16 @@ function Kanalspalte() {
             <li key={k.id}>
               <button
                 className={k.id === offen.kanal ? "offen" : ""}
-                onClick={() => void sitzung.kanalOeffnen(k.guild_id, k.id)}
+                onClick={() => {
+                  // `server` und nicht `k.guild_id`: diese Spalte zeigt die
+                  // Kanaele des offenen Servers, und seit es Kanaele ohne
+                  // Server gibt, darf `k.guild_id` fehlen. Der Abbruch ist
+                  // unerreichbar, solange `liste` nur bei einem offenen
+                  // Server gefuellt ist -- aber er steht hier, damit die
+                  // Verengung im Rueckruf nicht von dieser Annahme lebt.
+                  if (server === null) return;
+                  void sitzung.kanalOeffnen(server, k.id);
+                }}
               >
                 <span className="raute">#</span>
                 {k.name}

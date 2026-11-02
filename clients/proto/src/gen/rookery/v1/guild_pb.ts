@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQikAEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYqVwoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiqHAQoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABITCg9DSEFOTkVMX0tJTkRfRE0QARIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfR1JPVVBfRE0QAxIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -108,11 +108,24 @@ export const GuildMemberSchema: GenMessage<GuildMember> = /*@__PURE__*/
   messageDesc(file_rookery_v1_guild, 1);
 
 /**
- * Ein Kanal innerhalb einer Gilde.
+ * Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
  *
- * `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
- * Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
- * eine Fehlerquelle.
+ * **`guild_id` 0 heisst: kein Server.** Direktnachrichten sind Kanaele ohne
+ * Gilde, kein eigener Nachrichtentyp.
+ *
+ * Warum 0 und nicht `optional`: eine Snowflake ist nie 0, weil sie immer
+ * einen Zeitanteil traegt — dieselbe Konvention traegt in dieser Nachricht
+ * schon `parent_id` (siehe Feld 7) und `eltern()` in
+ * crates/rookery-bus/src/delivery.rs. `optional` waere drahtkompatibel,
+ * aber eine zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+ *
+ * Die verworfene Alternative ist ein eigener Typ `DmChannel`: er kostet
+ * mehr, als er spart. Jeder Weg, der an einer `channel_id` haengt, muesste
+ * zwei Varianten fuehren — Nachrichtenspeicher, `GET /channels/{id}/
+ * messages`, Pins, Stummschalten, der offene Kanal im Client-Zustand —, und
+ * eine Nachricht muesste wissen, in welcher Tabelle ihr Kanal liegt. Das
+ * leere Feld wird **einmal** bezahlt, hier auf der Typebene; zwei Typen
+ * wuerden an jeder Aufrufstelle bezahlt.
  *
  * @generated from message rookery.v1.Channel
  */
@@ -163,6 +176,18 @@ export type Channel = Message<"rookery.v1.Channel"> & {
    * @generated from field: fixed64 parent_id = 7;
    */
   parentId: bigint;
+
+  /**
+   * Die Teilnehmer eines Kanals ohne Server. Bei einem Kanal in einer Gilde
+   * ist die Liste **leer**, und das ist kein unerfuelltes Versprechen,
+   * sondern die Aussage: dieser Kanal hat keine eigenen Teilnehmer — er hat
+   * die Mitglieder seines Servers.
+   *
+   * Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
+   *
+   * @generated from field: repeated fixed64 recipient_ids = 8;
+   */
+  recipientIds: bigint[];
 };
 
 /**
@@ -174,9 +199,14 @@ export const ChannelSchema: GenMessage<Channel> = /*@__PURE__*/
 
 /**
  * Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
- * damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
- * nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
- * den jeweiligen Funktionen und behalten dann diese Nummern.
+ * damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
+ * Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
+ * Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit den jeweiligen
+ * Funktionen und behalten dann diese Nummern.
+ *
+ * 1 und 3 waren die einzigen beiden Luecken, die dieser Kommentar nicht
+ * erklaert hat. Jetzt sind sie erklaert: es sind dieselben Zahlen wie bei
+ * Discord, und die Luecken waren dafuer da.
  *
  * @generated from enum rookery.v1.ChannelKind
  */
@@ -187,9 +217,24 @@ export enum ChannelKind {
   TEXT = 0,
 
   /**
+   * 1:1-Direktnachricht. Ein Kanal ohne Server, mit genau zwei Teilnehmern.
+   *
+   * @generated from enum value: CHANNEL_KIND_DM = 1;
+   */
+  DM = 1,
+
+  /**
    * @generated from enum value: CHANNEL_KIND_VOICE = 2;
    */
   VOICE = 2,
+
+  /**
+   * Gruppen-Direktnachricht. Ein Kanal ohne Server, mit mehreren
+   * Teilnehmern und einem Namen, der fehlen darf.
+   *
+   * @generated from enum value: CHANNEL_KIND_GROUP_DM = 3;
+   */
+  GROUP_DM = 3,
 
   /**
    * @generated from enum value: CHANNEL_KIND_CATEGORY = 4;

@@ -53,18 +53,30 @@ export interface Guild {
 /**
  * Ein Kanal.
  *
- * `kind` ist `"text"` oder `"category"`. Eine Kategorie ist ein Kanal, der
- * nur andere gruppiert: in ihr steht nichts, und in sie schreibt niemand.
- * `"voice"` kennt das Protokoll auch, aber der Server legt keinen an,
- * solange es keine Sprachuebertragung gibt.
+ * `kind` ist `"text"` oder `"category"` bei einem Kanal in einem Server und
+ * `"dm"` oder `"group_dm"` bei einem Kanal ohne Server. Eine Kategorie ist
+ * ein Kanal, der nur andere gruppiert: in ihr steht nichts, und in sie
+ * schreibt niemand. `"voice"` kennt das Protokoll auch, aber der Server legt
+ * keinen an, solange es keine Sprachuebertragung gibt.
+ *
+ * `guild_id` **fehlt**, wenn der Kanal keinen Server hat -- der Server
+ * laesst das Feld dann weg und schickt nicht `"0"`. Eine ID, die wie eine
+ * gueltige aussieht, waere in TypeScript genau der Weg, auf dem ein Kanal
+ * unter dem Schluessel `"0"` in einer Kanalliste landet; ein fehlendes Feld
+ * zwingt zur Fallunterscheidung.
+ *
+ * `recipient_ids` sind die Teilnehmer eines Kanals ohne Server. Bei einem
+ * Server-Kanal ist die Liste leer: er hat keine eigenen Teilnehmer, er hat
+ * die Mitglieder seines Servers.
  */
 export interface Channel {
   id: Snowflake;
-  guild_id: Snowflake;
+  guild_id?: Snowflake;
   kind: string;
   name: string;
   position: number;
   created_at_ms: number;
+  recipient_ids: Snowflake[];
 }
 
 /**
@@ -93,11 +105,11 @@ export function ersterKanal(liste: readonly Channel[]): Channel | undefined {
   return liste.find(istBetretbar);
 }
 
-/** Eine Nachricht. */
+/** Eine Nachricht. `guild_id` fehlt, wenn ihr Kanal keinen Server hat. */
 export interface Message {
   id: Snowflake;
   channel_id: Snowflake;
-  guild_id: Snowflake;
+  guild_id?: Snowflake;
   author_id: Snowflake;
   content: string;
   created_at_ms: number;

@@ -131,11 +131,24 @@ pub struct GuildMember {
     #[prost(uint64, tag="3")]
     pub joined_at_ms: u64,
 }
-/// Ein Kanal innerhalb einer Gilde.
+/// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
 ///
-/// `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
-/// Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
-/// eine Fehlerquelle.
+/// **`guild_id` 0 heisst: kein Server.** Direktnachrichten sind Kanaele ohne
+/// Gilde, kein eigener Nachrichtentyp.
+///
+/// Warum 0 und nicht `optional`: eine Snowflake ist nie 0, weil sie immer
+/// einen Zeitanteil traegt — dieselbe Konvention traegt in dieser Nachricht
+/// schon `parent_id` (siehe Feld 7) und `eltern()` in
+/// crates/rookery-bus/src/delivery.rs. `optional` waere drahtkompatibel,
+/// aber eine zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+///
+/// Die verworfene Alternative ist ein eigener Typ `DmChannel`: er kostet
+/// mehr, als er spart. Jeder Weg, der an einer `channel_id` haengt, muesste
+/// zwei Varianten fuehren — Nachrichtenspeicher, `GET /channels/{id}/
+/// messages`, Pins, Stummschalten, der offene Kanal im Client-Zustand —, und
+/// eine Nachricht muesste wissen, in welcher Tabelle ihr Kanal liegt. Das
+/// leere Feld wird **einmal** bezahlt, hier auf der Typebene; zwei Typen
+/// wuerden an jeder Aufrufstelle bezahlt.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Channel {
@@ -162,16 +175,34 @@ pub struct Channel {
     /// Kategorie wird serverseitig abgelehnt.
     #[prost(fixed64, tag="7")]
     pub parent_id: u64,
+    /// Die Teilnehmer eines Kanals ohne Server. Bei einem Kanal in einer Gilde
+    /// ist die Liste **leer**, und das ist kein unerfuelltes Versprechen,
+    /// sondern die Aussage: dieser Kanal hat keine eigenen Teilnehmer — er hat
+    /// die Mitglieder seines Servers.
+    ///
+    /// Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
+    #[prost(fixed64, repeated, tag="8")]
+    pub recipient_ids: ::prost::alloc::vec::Vec<u64>,
 }
 /// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
-/// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
-/// nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
-/// den jeweiligen Funktionen und behalten dann diese Nummern.
+/// damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
+/// Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
+/// Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit den jeweiligen
+/// Funktionen und behalten dann diese Nummern.
+///
+/// 1 und 3 waren die einzigen beiden Luecken, die dieser Kommentar nicht
+/// erklaert hat. Jetzt sind sie erklaert: es sind dieselben Zahlen wie bei
+/// Discord, und die Luecken waren dafuer da.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum ChannelKind {
     Text = 0,
+    /// 1:1-Direktnachricht. Ein Kanal ohne Server, mit genau zwei Teilnehmern.
+    Dm = 1,
     Voice = 2,
+    /// Gruppen-Direktnachricht. Ein Kanal ohne Server, mit mehreren
+    /// Teilnehmern und einem Namen, der fehlen darf.
+    GroupDm = 3,
     Category = 4,
 }
 impl ChannelKind {
@@ -182,7 +213,9 @@ impl ChannelKind {
     pub fn as_str_name(&self) -> &'static str {
         match self {
             ChannelKind::Text => "CHANNEL_KIND_TEXT",
+            ChannelKind::Dm => "CHANNEL_KIND_DM",
             ChannelKind::Voice => "CHANNEL_KIND_VOICE",
+            ChannelKind::GroupDm => "CHANNEL_KIND_GROUP_DM",
             ChannelKind::Category => "CHANNEL_KIND_CATEGORY",
         }
     }
@@ -190,7 +223,9 @@ impl ChannelKind {
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
             "CHANNEL_KIND_TEXT" => Some(Self::Text),
+            "CHANNEL_KIND_DM" => Some(Self::Dm),
             "CHANNEL_KIND_VOICE" => Some(Self::Voice),
+            "CHANNEL_KIND_GROUP_DM" => Some(Self::GroupDm),
             "CHANNEL_KIND_CATEGORY" => Some(Self::Category),
             _ => None,
         }

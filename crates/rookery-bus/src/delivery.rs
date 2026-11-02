@@ -66,7 +66,7 @@ fn message(m: &Message) -> v1::Message {
     v1::Message {
         id: m.id.raw(),
         channel_id: m.channel_id.raw(),
-        guild_id: m.guild_id.raw(),
+        guild_id: server(m.guild_id),
         author_id: m.author_id.raw(),
         kind: v1::MessageKind::Default as i32,
         content: m.content.clone(),
@@ -127,12 +127,16 @@ fn guild_delete(g: &Guild) -> v1::GuildDelete {
 fn channel(c: &Channel) -> v1::Channel {
     v1::Channel {
         id: c.id.raw(),
-        guild_id: c.guild_id.raw(),
+        guild_id: server(c.guild_id),
         kind: channel_kind(c.kind) as i32,
         name: c.name.clone(),
         topic: c.topic.clone(),
         parent_id: eltern(c),
         position: c.position,
+        // Bei einem Server-Kanal ist die Liste leer, und das ist die
+        // Aussage: dieser Kanal hat keine eigenen Teilnehmer, er hat die
+        // Mitglieder seines Servers.
+        recipient_ids: c.recipients.iter().map(|id| id.raw()).collect(),
     }
 }
 
@@ -140,7 +144,7 @@ fn channel(c: &Channel) -> v1::Channel {
 fn channel_update(c: &Channel) -> v1::ChannelUpdate {
     v1::ChannelUpdate {
         id: c.id.raw(),
-        guild_id: c.guild_id.raw(),
+        guild_id: server(c.guild_id),
         kind: channel_kind(c.kind) as i32,
         name: c.name.clone(),
         topic: c.topic.clone(),
@@ -157,7 +161,7 @@ fn channel_update(c: &Channel) -> v1::ChannelUpdate {
 fn channel_delete(c: &Channel) -> v1::ChannelDelete {
     v1::ChannelDelete {
         id: c.id.raw(),
-        guild_id: c.guild_id.raw(),
+        guild_id: server(c.guild_id),
     }
 }
 
@@ -170,6 +174,21 @@ fn eltern(c: &Channel) -> u64 {
     c.parent_id.map_or(0, |id| id.raw())
 }
 
+/// Der Server in Drahtform: 0 bedeutet kein Server.
+///
+/// Dieselbe Konvention wie bei [`eltern`], und darum steht sie daneben: eine
+/// Snowflake ist nie 0, also ist die Null eindeutig und kostet kein
+/// zusaetzliches Feld. `optional guild_id` waere drahtkompatibel, aber eine
+/// zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+///
+/// Das ist die **eine** Umrechnungsstelle nach draussen. Jede weitere waere
+/// der Weg, auf dem eine Server-ID stillschweigend auf 0 laeuft und eine
+/// Nachricht im Subject `guild.0.…` landet. Dass das nicht passiert, prueft
+/// `subject::tests`.
+fn server(guild_id: Option<rookery_id::Snowflake>) -> u64 {
+    guild_id.map_or(0, |id| id.raw())
+}
+
 /// Die Kanalart in der Drahtform.
 ///
 /// Die Zahlen sind auf beiden Seiten dieselben; die Umrechnung steht
@@ -179,7 +198,9 @@ fn eltern(c: &Channel) -> u64 {
 const fn channel_kind(kind: ChannelKind) -> v1::ChannelKind {
     match kind {
         ChannelKind::Text => v1::ChannelKind::Text,
+        ChannelKind::Dm => v1::ChannelKind::Dm,
         ChannelKind::Voice => v1::ChannelKind::Voice,
+        ChannelKind::GroupDm => v1::ChannelKind::GroupDm,
         ChannelKind::Category => v1::ChannelKind::Category,
     }
 }

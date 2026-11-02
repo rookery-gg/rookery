@@ -85,12 +85,13 @@ fn gilde(id: Snowflake) -> Event {
 fn kanal(guild_id: Snowflake, id: Snowflake) -> Event {
     Event::ChannelCreate(Channel {
         id,
-        guild_id,
+        guild_id: Some(guild_id),
         kind: ChannelKind::Text,
         name: "allgemein".to_owned(),
         topic: String::new(),
         parent_id: None,
         position: 3,
+        recipients: Vec::new(),
     })
 }
 
@@ -98,7 +99,7 @@ fn nachricht(guild_id: Snowflake, channel_id: Snowflake) -> Event {
     Event::MessageCreate(Message {
         id: kennung(),
         channel_id,
-        guild_id,
+        guild_id: Some(guild_id),
         author_id: kennung(),
         content: "hallo".to_owned(),
         nonce: "n-1".to_owned(),

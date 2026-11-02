@@ -14,8 +14,14 @@
 //! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen, Pins,
 //!   Erwaehnungen, Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt
 //!   mit eigener Drahtform; `rookery.v1.Message` hat die Felder schon.
-//! - **Direktnachrichten.** Das sind Kanaele ohne Gilde, und daran haengen
-//!   `guild_id`-Felder in Modell und Datenbank, die heute nie leer sind.
+//! - **Direktnachrichten.** Das Fundament steht: ein Kanal braucht keinen
+//!   Server mehr ([`Channel::guild_id`] ist `Option`, in der Datenbank
+//!   `NULL`), die Teilnehmer stehen in `channel_recipients`, und
+//!   [`store::ChannelStore`] kann sie lesen und schreiben. Was fehlt, ist
+//!   alles, was darauf aufbaut: die Wege, auf denen so ein Kanal entsteht,
+//!   das Verteilen je Teilnehmer statt an eine Gilde, die Freundschaften als
+//!   Voraussetzung. Bis dahin gibt es keinen Kanal ohne Server, und die
+//!   Stellen, die ihn behandeln muessten, sagen das an sich selbst.
 //! - **Presence, Typing, Voice-States.** Die Subjects dafuer stehen in
 //!   der Protokollbeschreibung, die Ereignisse hier noch nicht.
 //!

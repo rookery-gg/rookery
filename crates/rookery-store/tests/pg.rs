@@ -639,30 +639,33 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
     let channels = db.channels();
     let spaet = Channel {
         id: g.next_id(),
-        guild_id: gilde_id,
+        guild_id: Some(gilde_id),
         kind: ChannelKind::Text,
         name: "zuletzt".to_owned(),
         topic: String::new(),
         parent_id: None,
         position: 5,
+        recipients: Vec::new(),
     };
     let frueh = Channel {
         id: g.next_id(),
-        guild_id: gilde_id,
+        guild_id: Some(gilde_id),
         kind: ChannelKind::Text,
         name: "zuerst".to_owned(),
         topic: String::new(),
         parent_id: None,
         position: 0,
+        recipients: Vec::new(),
     };
     let gleich = Channel {
         id: g.next_id(),
-        guild_id: gilde_id,
+        guild_id: Some(gilde_id),
         kind: ChannelKind::Text,
         name: "auch zuerst".to_owned(),
         topic: String::new(),
         parent_id: None,
         position: 0,
+        recipients: Vec::new(),
     };
     for c in [&spaet, &frueh, &gleich] {
         channels.insert(c.clone()).await.unwrap();
@@ -713,12 +716,13 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
     for kind in [ChannelKind::Text, ChannelKind::Voice, ChannelKind::Category] {
         let kanal = Channel {
             id: g.next_id(),
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             kind,
             name: kind.as_name().to_owned(),
             topic: String::new(),
             parent_id: None,
             position: 0,
+            recipients: Vec::new(),
         };
         db.channels().insert(kanal.clone()).await.unwrap();
         assert_eq!(
@@ -765,12 +769,13 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
     db.channels()
         .insert(Channel {
             id: kanal_id,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
             topic: String::new(),
             parent_id: None,
             position: 0,
+            recipients: Vec::new(),
         })
         .await
         .unwrap();
@@ -779,7 +784,7 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
     let m = Message {
         id: g.next_id(),
         channel_id: kanal_id,
-        guild_id: gilde_id,
+        guild_id: Some(gilde_id),
         author_id: autor,
         // Mehr als ASCII, damit auffaellt, wenn irgendwo nach Bytes
         // geschnitten wird.
@@ -833,12 +838,13 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
     db.channels()
         .insert(Channel {
             id: kanal_id,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
             topic: String::new(),
             parent_id: None,
             position: 0,
+            recipients: Vec::new(),
         })
         .await
         .unwrap();
@@ -847,7 +853,7 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
     let vorlage = Message {
         id: g.next_id(),
         channel_id: kanal_id,
-        guild_id: gilde_id,
+        guild_id: Some(gilde_id),
         author_id: autor,
         content: "hallo".to_owned(),
         nonce: "n-1".to_owned(),
@@ -937,12 +943,13 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
         db.channels()
             .insert(Channel {
                 id,
-                guild_id: gilde_id,
+                guild_id: Some(gilde_id),
                 kind: ChannelKind::Text,
                 name: "allgemein".to_owned(),
                 topic: String::new(),
                 parent_id: None,
                 position: 0,
+                recipients: Vec::new(),
             })
             .await
             .unwrap();
@@ -954,7 +961,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
         let m = Message {
             id: g.next_id(),
             channel_id: kanal_id,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             author_id: autor,
             content: format!("Nr. {i}"),
             nonce: String::new(),
@@ -967,7 +974,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
         .insert(Message {
             id: g.next_id(),
             channel_id: anderer_kanal,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             author_id: autor,
             content: "nicht hier".to_owned(),
             nonce: String::new(),
@@ -1059,12 +1066,13 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
     db.channels()
         .insert(Channel {
             id: kanal_id,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
             topic: String::new(),
             parent_id: None,
             position: 0,
+            recipients: Vec::new(),
         })
         .await
         .unwrap();
@@ -1074,7 +1082,7 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
         .insert(Message {
             id: g.next_id(),
             channel_id: kanal_id,
-            guild_id: gilde_id,
+            guild_id: Some(gilde_id),
             author_id: autor,
             content: "hallo".to_owned(),
             nonce: String::new(),
@@ -1158,7 +1166,7 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
         assert_eq!(seite[1].author_id, a);
         assert_eq!(seite[0].content, "ja, da!");
         assert_eq!(seite[0].author_id, b);
-        assert_eq!(seite[0].guild_id, gilde.id);
+        assert_eq!(seite[0].guild_id, Some(gilde.id));
     }
 
     // Und die Kanalliste steht fuer beide. Zwei Eintraege, nicht einer:
@@ -1412,6 +1420,198 @@ async fn der_dienst_setzt_das_logo_durch_bis_in_die_datenbank() {
             .banner,
         Some(FileKey::from_content(&gross)),
     );
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn ein_kanal_ohne_server_und_seine_teilnehmer() {
+    // Was 0007_kanal_ohne_server.sql zusagt, gegen eine echte Datenbank:
+    // guild_id darf NULL sein, und channel_recipients traegt die Teilnehmer.
+    // Ohne Datenbank laesst sich das nicht pruefen -- NULL und eine 0 sind
+    // im Arbeitsspeicher dasselbe `None`, in der Spalte nicht.
+    let db = db!("kanal_ohne_server");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+    let fremd = db.nutzer_anlegen(&g, "elster").await;
+
+    let channels = db.channels();
+    let kanal_id = g.next_id();
+    channels
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: None,
+            kind: ChannelKind::Dm,
+            // Ein 1:1-Kanal hat keinen Namen; die Beschriftung baut der
+            // Client aus den Teilnehmern.
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b],
+        })
+        .await
+        .unwrap();
+
+    // Zurueckgelesen: kein Server, und die Teilnehmer stehen dabei. Dass
+    // `insert` sie mitschreibt, ist die Zusage, auf der alles weitere
+    // beruht -- ein Kanal ohne Server und ohne Teilnehmer waere fuer
+    // niemanden zugaenglich.
+    let gelesen = channels.by_id(kanal_id).await.unwrap().unwrap();
+    assert_eq!(gelesen.guild_id, None);
+    assert_eq!(gelesen.kind, ChannelKind::Dm);
+    // Aufsteigend nach ID, und die Generatorfolge gibt a vor b.
+    assert_eq!(gelesen.recipients, vec![a, b]);
+
+    assert!(channels.is_recipient(kanal_id, a).await.unwrap());
+    assert!(channels.is_recipient(kanal_id, b).await.unwrap());
+    assert!(!channels.is_recipient(kanal_id, fremd).await.unwrap());
+
+    // Idempotent: zweimal aufnehmen ist kein Fehler und keine zweite Zeile.
+    channels.add_recipient(kanal_id, a).await.unwrap();
+    assert_eq!(channels.recipients(kanal_id).await.unwrap(), vec![a, b]);
+
+    // Meine Kanaele ohne Server.
+    let meine = channels.dm_for_user(a).await.unwrap();
+    assert_eq!(
+        meine.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![kanal_id]
+    );
+    assert_eq!(meine[0].recipients, vec![a, b]);
+    assert!(channels.dm_for_user(fremd).await.unwrap().is_empty());
+
+    // Der 1:1-Kanal zwischen genau diesen zwei, in beiden Richtungen.
+    assert_eq!(
+        channels.find_dm(a, b).await.unwrap().map(|c| c.id),
+        Some(kanal_id),
+    );
+    assert_eq!(
+        channels.find_dm(b, a).await.unwrap().map(|c| c.id),
+        Some(kanal_id),
+    );
+    assert!(channels.find_dm(a, fremd).await.unwrap().is_none());
+
+    // Eine Nachricht ohne Server ueberlebt die Spalte: NULL herein, None
+    // heraus, und keine 0 dazwischen.
+    let m = db
+        .messages()
+        .insert(Message {
+            id: g.next_id(),
+            channel_id: kanal_id,
+            guild_id: None,
+            author_id: a,
+            content: "hallo".to_owned(),
+            nonce: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        db.messages().by_id(m.id).await.unwrap().unwrap().guild_id,
+        None,
+    );
+
+    // Verlassen: danach ist er nicht mehr dabei, und `find_dm` findet den
+    // Kanal nicht mehr -- die Teilnehmermenge ist nicht mehr {a, b}.
+    channels.remove_recipient(kanal_id, b).await.unwrap();
+    assert!(!channels.is_recipient(kanal_id, b).await.unwrap());
+    assert!(channels.dm_for_user(b).await.unwrap().is_empty());
+    assert!(channels.find_dm(a, b).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn die_kanalliste_eines_servers_laesst_kanaele_ohne_server_aus() {
+    // `guild_id = $1` schliesst NULL in SQL von selbst aus. Dass es dabei
+    // bleibt, haengt an einer Abfrage, die jemand umschreiben koennte --
+    // darum steht es hier als Zusage und nicht als Fussnote im Quelltext.
+    let db = db!("kanalliste_ohne_server");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: a,
+            description: String::new(),
+            icon: None,
+            banner: None,
+        })
+        .await
+        .unwrap();
+
+    let channels = db.channels();
+    let im_server = g.next_id();
+    channels
+        .insert(Channel {
+            id: im_server,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+    channels
+        .insert(Channel {
+            id: g.next_id(),
+            guild_id: None,
+            kind: ChannelKind::Dm,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b],
+        })
+        .await
+        .unwrap();
+
+    let liste = channels.for_guild(gilde_id).await.unwrap();
+    assert_eq!(
+        liste.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![im_server],
+    );
+    // Und die Teilnehmerliste eines Server-Kanals bleibt leer: er hat keine
+    // eigenen Teilnehmer, er hat die Mitglieder seines Servers.
+    assert!(liste[0].recipients.is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn ein_gruppenkanal_mit_zwei_leuten_ist_kein_einzelkanal() {
+    // `find_dm` sucht die Art `Dm` **und** die Menge {a, b}. Ohne die Art
+    // wuerde das Anlegen eines 1:1-Kanals eine bestehende Gruppe
+    // zurueckgeben, aus der gerade alle ausser zwei gegangen sind.
+    let db = db!("gruppe_ist_kein_einzelkanal");
+    let g = ids();
+    let a = db.nutzer_anlegen(&g, "kraehe").await;
+    let b = db.nutzer_anlegen(&g, "dohle").await;
+
+    let channels = db.channels();
+    channels
+        .insert(Channel {
+            id: g.next_id(),
+            guild_id: None,
+            kind: ChannelKind::GroupDm,
+            name: "Die Reste".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: vec![a, b],
+        })
+        .await
+        .unwrap();
+
+    assert!(channels.find_dm(a, b).await.unwrap().is_none());
+    // Gefunden wird er trotzdem, nur eben als Kanal ohne Server und nicht
+    // als 1:1-Kanal.
+    assert_eq!(channels.dm_for_user(a).await.unwrap().len(), 1);
 
     db.aufraeumen().await;
 }

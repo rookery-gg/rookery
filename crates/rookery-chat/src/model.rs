@@ -84,9 +84,17 @@ pub struct GuildMember {
 pub enum ChannelKind {
     /// Textkanal.
     Text,
+    /// 1:1-Direktnachricht: ein Kanal ohne Server mit genau zwei
+    /// Teilnehmern. Er hat keinen Namen — die Beschriftung baut der Client
+    /// aus den Teilnehmern.
+    Dm,
     /// Sprachkanal. Angelegt werden kann er noch nicht — das braucht
     /// LiveKit und gehoert in Phase 2.
     Voice,
+    /// Gruppen-Direktnachricht: ein Kanal ohne Server mit mehreren
+    /// Teilnehmern. Der Name darf leer sein und heisst dann dasselbe wie
+    /// bei einem 1:1-Kanal.
+    GroupDm,
     /// Kategorie, also ein Kanal, der nur andere gruppiert.
     Category,
 }
@@ -97,7 +105,9 @@ impl ChannelKind {
     pub const fn as_db(self) -> i16 {
         match self {
             Self::Text => 0,
+            Self::Dm => 1,
             Self::Voice => 2,
+            Self::GroupDm => 3,
             Self::Category => 4,
         }
     }
@@ -112,7 +122,9 @@ impl ChannelKind {
     pub fn from_db(raw: i16) -> Result<Self, Error> {
         match raw {
             0 => Ok(Self::Text),
+            1 => Ok(Self::Dm),
             2 => Ok(Self::Voice),
+            3 => Ok(Self::GroupDm),
             4 => Ok(Self::Category),
             other => Err(Error::internal(format!("unbekannte Kanalart {other}"))),
         }
@@ -123,7 +135,9 @@ impl ChannelKind {
     pub const fn as_name(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::Dm => "dm",
             Self::Voice => "voice",
+            Self::GroupDm => "group_dm",
             Self::Category => "category",
         }
     }
@@ -136,24 +150,48 @@ impl ChannelKind {
     pub fn from_name(raw: &str) -> Result<Self, Error> {
         match raw {
             "text" => Ok(Self::Text),
+            "dm" => Ok(Self::Dm),
             "voice" => Ok(Self::Voice),
+            "group_dm" => Ok(Self::GroupDm),
             "category" => Ok(Self::Category),
             other => Err(Error::invalid(
                 "kind",
-                format!("{other} ist keine Kanalart; text, voice oder category"),
+                format!("{other} ist keine Kanalart; text, dm, voice, group_dm oder category"),
             )),
         }
     }
 }
 
-/// Ein Kanal innerhalb einer Gilde.
+/// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
+///
+/// `guild_id` ist `Option`, und das ist die Entscheidung, die jeden Leser
+/// dieses Typs betrifft: **Direktnachrichten sind Kanaele ohne Server**,
+/// kein eigener Typ.
+///
+/// Drei Gruende, in dieser Reihenfolge:
+///
+/// 1. Das Zielschema in `rookery-docs/schema/postgres.sql` sagt es schon:
+///    `guild_id bigint REFERENCES guilds(id) ON DELETE CASCADE` mit dem
+///    Zusatz „NULL = DM". Ein eigener Typ waere eine zweite Wahrheit neben
+///    dem Datenmodell.
+/// 2. `migrations/0002_guilds.sql` hat es angekuendigt: „Mit den
+///    Direktnachrichten kommt ein DROP NOT NULL, und das kostet nichts."
+/// 3. Die verworfene Alternative — ein eigener Typ `DirectChannel` bzw.
+///    `DmChannel` — kostet mehr, als sie spart: jeder Weg, der heute an
+///    einer `channel_id` haengt, muesste zwei Varianten fuehren. Das sind
+///    der Nachrichtenspeicher, `GET /channels/{id}/messages`, Pins, das
+///    Stummschalten und der offene Kanal im Client-Zustand. Eine Nachricht
+///    muesste ausserdem wissen, in welcher Tabelle ihr Kanal liegt. Das
+///    leere Feld wird **einmal** bezahlt, hier auf der Typebene, wo
+///    `Option` jeden Leser zu einer Entscheidung zwingt; zwei Typen wuerden
+///    an jeder Aufrufstelle bezahlt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     /// Snowflake, enthaelt den Zeitpunkt der Erstellung.
     pub id: Snowflake,
-    /// Die Gilde. Direktnachrichten waeren Kanaele ohne Gilde; die gibt es
-    /// noch nicht, darum ist das Feld hier nicht optional.
-    pub guild_id: Snowflake,
+    /// Die Gilde, oder `None` bei einem Kanal ohne Server — die Begruendung
+    /// steht an der Struktur, weil sie jeden Leser betrifft.
+    pub guild_id: Option<Snowflake>,
     /// Art des Kanals.
     pub kind: ChannelKind,
     /// Angezeigter Name.
@@ -165,6 +203,17 @@ pub struct Channel {
     pub parent_id: Option<Snowflake>,
     /// Reihenfolge in der Liste, kleiner zuerst.
     pub position: i32,
+    /// Die Teilnehmer, wenn der Kanal keinen Server hat.
+    ///
+    /// Bei einem Server-Kanal ist die Liste **leer**. Das ist keine Luecke,
+    /// sondern die Aussage „dieser Kanal hat keine eigenen Teilnehmer — er
+    /// hat die Mitglieder seines Servers". Der Speicher fuellt sie darum nur
+    /// fuer Kanaele ohne Server.
+    ///
+    /// Verworfene Alternative: ein eigener Typ mit Kanalfeldern **und**
+    /// Teilnehmern. Das waere ein zweiter Typ fuer dieselbe Sache, bloss
+    /// damit ein Feld bei Server-Kanaelen nicht leer steht.
+    pub recipients: Vec<Snowflake>,
 }
 
 impl Channel {
@@ -205,10 +254,12 @@ pub struct Message {
     pub id: Snowflake,
     /// In welchem Kanal.
     pub channel_id: Snowflake,
-    /// Zu welcher Gilde der Kanal gehoert. Doppelt gehalten, weil das
-    /// Verteilen danach entscheidet und eine Nachricht ihr Ziel kennen soll,
-    /// ohne den Kanal nachzuladen.
-    pub guild_id: Snowflake,
+    /// Zu welcher Gilde der Kanal gehoert, oder `None`, wenn er keinen
+    /// Server hat. Doppelt gehalten, weil das Verteilen danach entscheidet
+    /// und eine Nachricht ihr Ziel kennen soll, ohne den Kanal nachzuladen —
+    /// und darum traegt sie auch das leere Feld: eine Nachricht in einer
+    /// Direktnachricht hat keinen Server.
+    pub guild_id: Option<Snowflake>,
     /// Wer sie geschrieben hat.
     pub author_id: Snowflake,
     /// Der Text.

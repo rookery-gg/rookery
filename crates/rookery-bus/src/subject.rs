@@ -108,7 +108,7 @@ mod tests {
         let m = Message {
             id: id(1),
             channel_id: id(2),
-            guild_id: id(3),
+            guild_id: Some(id(3)),
             author_id: id(4),
             content: "hallo".to_owned(),
             nonce: String::new(),
@@ -123,12 +123,13 @@ mod tests {
     fn struktur_geht_an_meta() {
         let c = Channel {
             id: id(2),
-            guild_id: id(3),
+            guild_id: Some(id(3)),
             kind: ChannelKind::Text,
             name: "allgemein".to_owned(),
             topic: String::new(),
             parent_id: None,
             position: 0,
+            recipients: Vec::new(),
         };
         assert_eq!(
             subject(&Envelope::to_guild(id(3), Event::ChannelCreate(c))),
@@ -162,6 +163,38 @@ mod tests {
             (channel(id(3), id(2)), Audience::Guild(id(3))),
         ] {
             assert_eq!(audience(&s), Some(erwartet), "{s}");
+        }
+    }
+
+    #[test]
+    fn eine_nachricht_ohne_server_ergibt_nie_ein_subject_mit_null() {
+        // Die Falle, auf die es bei Direktnachrichten ankommt: eine
+        // Server-ID, die stillschweigend auf 0 laeuft, und ein Subject
+        // `guild.0.channel.<id>`, das ein Knoten mit `guild.0.>` abonnieren
+        // koennte. Geprueft, nicht geglaubt.
+        let m = Message {
+            id: id(1),
+            channel_id: id(2),
+            guild_id: None,
+            author_id: id(4),
+            content: "hallo".to_owned(),
+            nonce: String::new(),
+        };
+        let s = subject(&Envelope::to_user(id(7), Event::MessageCreate(m)));
+        assert_eq!(s, format!("user.{}", id(7)));
+        assert_eq!(audience(&s), Some(Audience::User(id(7))));
+
+        // Und keine einzige ID in irgendeinem Subject ist 0. `guild.0.`
+        // wuerde die Form treffen, `.0` am Ende auch — beides ausgeschlossen.
+        for s in [
+            user(id(7)),
+            meta(id(3)),
+            channel(id(3), id(2)),
+            guild_pattern(id(3)),
+        ] {
+            for teil in s.split('.') {
+                assert_ne!(teil, "0", "{s}");
+            }
         }
     }
 
