@@ -141,6 +141,8 @@ impl Db {
             Arc::new(self.store.guilds()),
             Arc::new(self.store.channels()),
             Arc::new(self.store.messages()),
+            Arc::new(self.store.roles()),
+            Arc::new(self.store.overwrites()),
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
             // Derselbe Dateispeicher wie der Rest des Schemas: Logo und

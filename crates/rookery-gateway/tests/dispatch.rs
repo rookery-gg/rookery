@@ -27,7 +27,9 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, Publisher};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+};
 use rookery_chat::Chat;
 use rookery_gateway::resume::{Replay, ResumeBuffer as _};
 use rookery_gateway::{GatewayState, MemoryResumeBuffer};
@@ -98,6 +100,8 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
         Arc::clone(&guilds) as _,
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
+        Arc::new(MemoryRoleStore::new()),
+        Arc::new(MemoryOverwriteStore::new()),
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),

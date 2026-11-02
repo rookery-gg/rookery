@@ -4,6 +4,7 @@
 //! `password_hash`, und ein `derive(Serialize)` auf dem Speichertyp waere
 //! genau die Art Fehler, die niemand im Review sieht.
 
+use rookery_chat::Permissions;
 use rookery_id::Snowflake;
 use serde::{Deserialize, Serialize};
 
@@ -179,16 +180,205 @@ pub struct MemberBody {
     pub user_id: Snowflake,
     /// Beitritt in Millisekunden seit der Unix-Epoche.
     pub joined_at_ms: u64,
+    /// Seine Rollen, **ohne** `@everyone`.
+    ///
+    /// Die Standardrolle ist implizit: jedes Mitglied hat sie, und darum
+    /// steht sie nie in dieser Liste. Eine Liste, die sie manchmal traegt,
+    /// waere genau die Mehrdeutigkeit, die ein Client nicht aufloesen kann —
+    /// er wuesste nicht, ob sie fehlt oder nicht gilt.
+    pub role_ids: Vec<Snowflake>,
 }
 
-impl From<&rookery_chat::GuildMember> for MemberBody {
-    fn from(m: &rookery_chat::GuildMember) -> Self {
+impl MemberBody {
+    /// Die Antwortform einer Mitgliedschaft samt ihren Rollen.
+    #[must_use]
+    pub fn new(m: &rookery_chat::GuildMember, role_ids: Vec<Snowflake>) -> Self {
         Self {
             guild_id: m.guild_id,
             user_id: m.user_id,
             joined_at_ms: m.joined_at_ms,
+            role_ids,
         }
     }
+}
+
+/// Eine Rolle, wie sie die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleBody {
+    /// Snowflake, als Dezimalstring. Bei `@everyone` ist das die ID der
+    /// Gilde.
+    pub id: Snowflake,
+    /// Zu welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Angezeigter Name.
+    pub name: String,
+    /// `0xRRGGBB`. 0 heisst **keine** Farbe, nicht Schwarz.
+    pub color: u32,
+    /// Reihenfolge in der Liste. `@everyone` sitzt auf 0.
+    pub position: i32,
+    /// Die Rechte dieser Rolle, als Dezimalstring.
+    pub permissions: Permissions,
+    /// Zeitpunkt der Erstellung, aus der ID gelesen.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Role> for RoleBody {
+    fn from(r: &rookery_chat::Role) -> Self {
+        Self {
+            id: r.id,
+            guild_id: r.guild_id,
+            name: r.name.clone(),
+            color: r.color,
+            position: r.position,
+            permissions: r.permissions,
+            created_at_ms: r.created_at_ms(),
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/guilds/{id}/roles`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRoleBody {
+    /// Name der Rolle. `@everyone` ist nicht erlaubt.
+    pub name: String,
+    /// Farbe, `0xRRGGBB`; fehlt sie, hat die Rolle keine.
+    #[serde(default)]
+    pub color: u32,
+    /// Die Rechte; fehlen sie, hat die Rolle keine.
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
+    /// Die Position; fehlt sie, sitzt die Rolle direkt ueber `@everyone`.
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+/// Anfragekoerper von `PATCH /api/v1/guilds/{id}/roles/{role_id}`.
+///
+/// Jedes Feld ist einzeln auslassbar: `null` oder weggelassen heisst „nicht
+/// angefasst". Ohne das muesste ein Client, der nur die Farbe aendert, den
+/// Namen und die Rechte mitschicken — und ueberschriebe damit, was zwischen
+/// seinem Laden und seinem Speichern jemand anders geaendert hat.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PatchRoleBody {
+    /// Neuer Name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Neue Farbe, `0xRRGGBB`.
+    #[serde(default)]
+    pub color: Option<u32>,
+    /// Neue Rechte, als Dezimalstring.
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
+    /// Neue Position.
+    #[serde(default)]
+    pub position: Option<i32>,
+}
+
+/// Ein Eintrag im Koerper von `PATCH /api/v1/guilds/{id}/roles`.
+///
+/// Die Umsortierung kommt als ganze Liste und nicht als einzelne
+/// Verschiebung: einzeln waere es eine Folge von Zustaenden, in denen zwei
+/// Rollen dieselbe Position haben.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RolePositionBody {
+    /// Welche Rolle.
+    pub id: Snowflake,
+    /// Ihre neue Position.
+    pub position: i32,
+}
+
+/// Eine Kanal-Ueberschreibung, wie sie die API zeigt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverwriteBody {
+    /// In welchem Kanal.
+    pub channel_id: Snowflake,
+    /// `role` oder `member`.
+    ///
+    /// Ein Name und keine Zahl, wie bei [`ChannelBody::kind`] und aus
+    /// demselben Grund: die Zahl ist die Drahtkodierung von Protobuf, nicht
+    /// die der REST-API.
+    pub kind: String,
+    /// Die Rolle oder das Mitglied, fuer das sie gilt.
+    pub target_id: Snowflake,
+    /// Was sie ausdruecklich erlaubt, als Dezimalstring.
+    pub allow: Permissions,
+    /// Was sie ausdruecklich verbietet, als Dezimalstring.
+    pub deny: Permissions,
+}
+
+impl From<&rookery_chat::Overwrite> for OverwriteBody {
+    fn from(o: &rookery_chat::Overwrite) -> Self {
+        Self {
+            channel_id: o.channel_id,
+            kind: o.kind.as_name().to_owned(),
+            target_id: o.target_id,
+            allow: o.allow,
+            deny: o.deny,
+        }
+    }
+}
+
+/// Anfragekoerper von `PUT /api/v1/channels/{id}/permissions/{target_id}`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutOverwriteBody {
+    /// `role` oder `member`. Noetig, weil `target_id` allein nicht sagt, in
+    /// welcher Tabelle das Ziel steht.
+    pub kind: String,
+    /// Was erlaubt wird; fehlt es, ist die Menge leer.
+    #[serde(default)]
+    pub allow: Option<Permissions>,
+    /// Was verboten wird; fehlt es, ist die Menge leer.
+    #[serde(default)]
+    pub deny: Option<Permissions>,
+}
+
+/// Der Abfrageparameter von
+/// `DELETE /api/v1/channels/{id}/permissions/{target_id}`.
+///
+/// Die Art steht im Abfrageparameter und nicht im Koerper: ein `DELETE` mit
+/// Koerper geht durch manche Vermittler nicht hindurch.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OverwriteKindQuery {
+    /// `role` oder `member`.
+    pub kind: String,
+}
+
+/// Antwort von `GET /api/v1/guilds/{id}/permissions/@me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionsBody {
+    /// In welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Die wirksamen Rechte auf Gildenebene, als Dezimalstring.
+    pub permissions: Permissions,
+    /// Die Namen derselben Menge, damit ein Client sie nicht selbst
+    /// zerlegen muss.
+    ///
+    /// Zwei Formen derselben Sache, und das ist Absicht: die Bits sind die
+    /// verbindliche Form, die Namen sind die lesbare — wer eine Oberflaeche
+    /// baut, soll die Bitrechnung nicht nachbauen muessen, und wer ein Bit
+    /// prueft, soll nicht an einer Zeichenkette haengen.
+    pub names: Vec<String>,
+}
+
+/// Antwort von `GET /api/v1/guilds/{id}/roles/{role_id}/view`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleViewBody {
+    /// Welche Rolle vorgeschaut wird.
+    pub role_id: Snowflake,
+    /// Ihre Rechte auf Gildenebene.
+    pub permissions: Permissions,
+    /// Ihre Rechte in **jedem** Kanal der Gilde. Die leere Menge heisst
+    /// „sieht diesen Kanal nicht".
+    pub channels: Vec<ChannelPermissionsBody>,
+}
+
+/// Die Rechte in einem Kanal, als Teil von [`RoleViewBody`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelPermissionsBody {
+    /// Welcher Kanal.
+    pub channel_id: Snowflake,
+    /// Die wirksamen Rechte dort, als Dezimalstring.
+    pub permissions: Permissions,
 }
 
 /// Ein Kanal, wie ihn die API zeigt.

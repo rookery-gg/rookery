@@ -6,11 +6,15 @@
 use std::sync::Arc;
 
 use rookery_chat::model::normalize_channel_name;
-use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
+use rookery_chat::model::{
+    Page, RolePatch, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
+};
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+};
 use rookery_chat::{
     guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
-    RecordedEvents,
+    OverwriteKind, Permissions, RecordedEvents, Role,
 };
 use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -31,6 +35,8 @@ fn chat_mit_dateien() -> ((Chat, Arc<RecordedEvents>), Arc<MemoryFileStore>) {
         Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
+        Arc::new(MemoryRoleStore::new()),
+        Arc::new(MemoryOverwriteStore::new()),
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),
@@ -54,6 +60,30 @@ fn attrs(name: &str, position: i32) -> ChannelAttrs<'_> {
 /// Mitgliedschaft, nicht Identitaet.
 fn nutzer(n: u16) -> Snowflake {
     Snowflake::from_parts(1_767_225_600_000, 1, n).unwrap()
+}
+
+/// Legt eine Rolle an und gibt sie `wem` — immer vom Inhaber aus, der jedes
+/// Recht hat und jede Position ueberragt. Die Tests, die um Rechte gehen,
+/// sollen nicht an der Einrichtung scheitern.
+async fn rolle_fuer(
+    chat: &Chat,
+    gilde: Snowflake,
+    inhaber: Snowflake,
+    wem: Option<Snowflake>,
+    name: &str,
+    rechte: Permissions,
+    position: i32,
+) -> Role {
+    let rolle = chat
+        .create_role(gilde, inhaber, name, 0, rechte, position)
+        .await
+        .unwrap();
+    if let Some(wem) = wem {
+        chat.assign_role(gilde, inhaber, wem, rolle.id)
+            .await
+            .unwrap();
+    }
+    rolle
 }
 
 #[tokio::test]
@@ -510,6 +540,810 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
     let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::Guild(gilde.id));
     assert_eq!(e.event, Event::MessageCreate(m));
+}
+
+// ── Rollen und Rechte ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn eine_neue_gilde_hat_genau_eine_rolle_und_das_ist_everyone() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+
+    let rollen = chat.roles(gilde.id, a).await.unwrap();
+    assert_eq!(rollen.len(), 1);
+    assert!(rollen[0].is_everyone());
+    assert_eq!(rollen[0].id, gilde.id, "@everyone hat id == guild_id");
+    assert_eq!(rollen[0].position, 0);
+    assert_eq!(rollen[0].permissions, Permissions::EVERYONE_DEFAULT);
+
+    // Der Inhaber umgeht die Auswertung vollstaendig.
+    assert_eq!(
+        chat.permissions(gilde.id, a).await.unwrap(),
+        Permissions::ALL
+    );
+}
+
+#[tokio::test]
+async fn ein_nichtmitglied_bekommt_auf_jeden_rollenpfad_404() {
+    // 404 und nicht 403, wie bei der Gilde selbst — und zwar **bevor**
+    // gerechnet wird: fuer einen Fremden liefert die Rechnung die Rechte von
+    // @everyone, und das saehe wie eine Erlaubnis aus.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let fremd = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let rolle = rolle_fuer(&chat, gilde.id, a, None, "Wache", Permissions::NONE, 3).await;
+
+    for status in [
+        chat.roles(gilde.id, fremd).await.unwrap_err().status(),
+        chat.members(gilde.id, fremd).await.unwrap_err().status(),
+        chat.permissions(gilde.id, fremd)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.create_role(gilde.id, fremd, "x", 0, Permissions::NONE, 1)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.update_role(gilde.id, fremd, rolle.id, RolePatch::default())
+            .await
+            .unwrap_err()
+            .status(),
+        chat.delete_role(gilde.id, fremd, rolle.id)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.view_as_role(gilde.id, fremd, rolle.id)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.assign_role(gilde.id, fremd, a, rolle.id)
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
+}
+
+#[tokio::test]
+async fn ohne_manage_channels_laesst_sich_kein_kanal_anlegen() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+
+    // 403 und nicht 404: b sieht die Gilde, ihm fehlt nur das Recht. Dass es
+    // sie gibt, weiss er schon.
+    let err = chat
+        .create_channel(gilde.id, b, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Baumeister",
+        Permissions::MANAGE_CHANNELS,
+        3,
+    )
+    .await;
+    assert!(chat
+        .create_channel(gilde.id, b, "allgemein", ChannelKind::Text, 0)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn ein_kanal_ohne_view_channel_fehlt_in_der_liste_und_gibt_404() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let offen = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    let geheim = chat
+        .create_channel(gilde.id, a, "rat", ChannelKind::Text, 1)
+        .await
+        .unwrap();
+
+    chat.set_overwrite(
+        geheim.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL,
+    )
+    .await
+    .unwrap();
+
+    // Ohne diesen Filter waere die ganze Ueberschreibungsebene wirkungslos.
+    let sichtbar = chat.channels(gilde.id, b).await.unwrap();
+    assert_eq!(
+        sichtbar.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![offen.id]
+    );
+
+    // Und 404 und nicht 403: ein 403 verraete, dass es den Kanal gibt.
+    for status in [
+        chat.messages(geheim.id, b, Page::newest(10))
+            .await
+            .unwrap_err()
+            .status(),
+        chat.send_message(geheim.id, b, "hallo", "")
+            .await
+            .unwrap_err()
+            .status(),
+        chat.channel_overwrites(geheim.id, b)
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
+
+    // Der Inhaber umgeht auch das: sonst sperrte ihn ein falsch gesetztes
+    // deny aus seinem eigenen Server aus.
+    assert_eq!(chat.channels(gilde.id, a).await.unwrap().len(), 2);
+    assert!(chat.messages(geheim.id, a, Page::newest(10)).await.is_ok());
+}
+
+#[tokio::test]
+async fn ohne_send_messages_gibt_es_403_und_nicht_404() {
+    // Der Unterschied zum Test darueber ist der Punkt: wer den Kanal sehen
+    // darf, weiss, dass es ihn gibt — ihm das fehlende Recht zu verschweigen
+    // hilft niemandem.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "ankuendigungen", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::SEND_MESSAGES,
+    )
+    .await
+    .unwrap();
+
+    let err = chat
+        .send_message(kanal.id, b, "hallo", "")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+    assert!(chat.messages(kanal.id, b, Page::newest(10)).await.is_ok());
+    assert_eq!(chat.channels(gilde.id, b).await.unwrap().len(), 1);
+
+    // Eine Nutzer-Ueberschreibung schlaegt die Rollen-Ueberschreibung.
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Member,
+        b,
+        Permissions::SEND_MESSAGES,
+        Permissions::NONE,
+    )
+    .await
+    .unwrap();
+    assert!(chat.send_message(kanal.id, b, "hallo", "").await.is_ok());
+}
+
+#[tokio::test]
+async fn niemand_setzt_rechte_die_er_selbst_nicht_hat() {
+    // Die wichtigste Pruefung des ganzen Systems: ohne sie ist MANAGE_ROLES
+    // die Erlaubnis, sich ADMINISTRATOR zu geben.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Wache",
+        Permissions::MANAGE_ROLES,
+        5,
+    )
+    .await;
+
+    let err = chat
+        .create_role(gilde.id, b, "Allmacht", 0, Permissions::ADMINISTRATOR, 3)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Und auch nicht nachtraeglich an einer Rolle, die er anfassen darf.
+    let harmlos = rolle_fuer(&chat, gilde.id, a, None, "Farbe", Permissions::NONE, 2).await;
+    let err = chat
+        .update_role(
+            gilde.id,
+            b,
+            harmlos.id,
+            RolePatch {
+                permissions: Some(Permissions::BAN_MEMBERS),
+                ..RolePatch::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Und nicht ueber eine Kanal-Ueberschreibung — weder als allow noch als
+    // deny: ein Verbot auf ein Recht, das man nicht hat, ist dieselbe
+    // Verfuegung ueber etwas, das einem nicht zusteht.
+    for (allow, deny) in [
+        (Permissions::ADMINISTRATOR, Permissions::NONE),
+        (Permissions::NONE, Permissions::BAN_MEMBERS),
+    ] {
+        let err = chat
+            .set_overwrite(kanal.id, b, OverwriteKind::Role, harmlos.id, allow, deny)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 403, "{err}");
+    }
+
+    // Was er selbst hat, darf er weitergeben.
+    assert!(chat
+        .update_role(
+            gilde.id,
+            b,
+            harmlos.id,
+            RolePatch {
+                permissions: Some(Permissions::MANAGE_ROLES),
+                ..RolePatch::default()
+            },
+        )
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn die_hierarchie_entscheidet_bei_der_zuweisung() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let c = nutzer(3);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, c).await.unwrap();
+
+    rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Wache",
+        Permissions::MANAGE_ROLES,
+        5,
+    )
+    .await;
+    let hoch = rolle_fuer(&chat, gilde.id, a, None, "Rat", Permissions::NONE, 9).await;
+    let tief = rolle_fuer(&chat, gilde.id, a, None, "Gast", Permissions::NONE, 3).await;
+
+    // Eine Rolle ueber der eigenen gibt man sich nicht selbst.
+    let err = chat.assign_role(gilde.id, b, b, hoch.id).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Eine darunter schon, und an ein Mitglied ohne eigene Rolle.
+    assert_eq!(
+        chat.assign_role(gilde.id, b, c, tief.id).await.unwrap(),
+        vec![tief.id],
+    );
+
+    // Gleichstand verliert: zwei auf derselben Hoehe entmachten sich nicht
+    // gegenseitig.
+    let gleich = rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(c),
+        "Zweite Wache",
+        Permissions::NONE,
+        5,
+    )
+    .await;
+    let err = chat
+        .unassign_role(gilde.id, b, c, tief.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Der Inhaber darf immer, und gegen ihn niemand.
+    chat.unassign_role(gilde.id, a, c, gleich.id).await.unwrap();
+    assert_eq!(
+        chat.unassign_role(gilde.id, b, c, tief.id).await.unwrap(),
+        Vec::<Snowflake>::new(),
+    );
+    let err = chat.assign_role(gilde.id, b, a, tief.id).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+}
+
+#[tokio::test]
+async fn eine_zuweisung_ohne_rolle_oder_mitglied_ist_kein_serverfehler() {
+    // RoleStore::assign meldet beides als Verstoss gegen einen
+    // Fremdschluessel, also als 500. Fuer eine Eingabe, die ein Nutzer
+    // beheben kann, ist das die falsche Antwort.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let rolle = rolle_fuer(&chat, gilde.id, a, None, "Wache", Permissions::NONE, 3).await;
+
+    let err = chat
+        .assign_role(gilde.id, a, a, nutzer(99))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "unbekannte Rolle: {err}");
+
+    let err = chat
+        .assign_role(gilde.id, a, nutzer(98), rolle.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "Nichtmitglied: {err}");
+
+    // @everyone hat jedes Mitglied; eine Zeile dafuer waere ein Rest, den
+    // nichts liest.
+    let err = chat
+        .assign_role(gilde.id, a, a, gilde.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(err.to_problem().field.as_deref(), Some("role_id"));
+}
+
+#[tokio::test]
+async fn an_everyone_lassen_sich_nur_die_rechte_aendern() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+
+    // Der Inhaber darf die Untergrenze verschieben.
+    let neu = Permissions::EVERYONE_DEFAULT.union(Permissions::MANAGE_ROLES);
+    let rolle = chat
+        .update_role(
+            gilde.id,
+            a,
+            gilde.id,
+            RolePatch {
+                permissions: Some(neu),
+                ..RolePatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rolle.permissions, neu);
+
+    // Name, Farbe und Position nicht — auch nicht fuer ihn. Die
+    // Standardrolle sitzt definitionsgemaess auf 0, und ein umbenanntes
+    // @everyone wuerde in jeder Oberflaeche luegen.
+    for (feld, patch) in [
+        (
+            "name",
+            RolePatch {
+                name: Some("Alle".to_owned()),
+                ..RolePatch::default()
+            },
+        ),
+        (
+            "color",
+            RolePatch {
+                color: Some(0x00ff_00ff & 0x00ff_ffff),
+                ..RolePatch::default()
+            },
+        ),
+        (
+            "position",
+            RolePatch {
+                position: Some(4),
+                ..RolePatch::default()
+            },
+        ),
+    ] {
+        let err = chat
+            .update_role(gilde.id, a, gilde.id, patch)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{feld}");
+        assert_eq!(err.to_problem().field.as_deref(), Some(feld));
+    }
+
+    // Und loeschen gar nicht.
+    let err = chat.delete_role(gilde.id, a, gilde.id).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(err.to_problem().field.as_deref(), Some("role_id"));
+
+    // b hat jetzt MANAGE_ROLES — ueber @everyone, also ohne eigene Rolle.
+    // Damit ueberragt er die Position 0 nicht und kann die Untergrenze nicht
+    // verschieben. Sonst duerfte jedes Mitglied allen Mitgliedern Rechte
+    // geben.
+    assert!(chat
+        .permissions(gilde.id, b)
+        .await
+        .unwrap()
+        .contains(Permissions::MANAGE_ROLES));
+    let err = chat
+        .update_role(
+            gilde.id,
+            b,
+            gilde.id,
+            RolePatch {
+                permissions: Some(Permissions::EVERYONE_DEFAULT),
+                ..RolePatch::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+}
+
+#[tokio::test]
+async fn allow_und_deny_derselben_ueberschreibung_duerfen_sich_nicht_schneiden() {
+    // Die Auswertung loest es (allow gewinnt) — aber ein Client, der ein Bit
+    // in beide Mengen schreibt, meint etwas, das er nicht haben kann.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+
+    let err = chat
+        .set_overwrite(
+            kanal.id,
+            a,
+            OverwriteKind::Role,
+            gilde.id,
+            Permissions::SEND_MESSAGES.union(Permissions::ADD_REACTIONS),
+            Permissions::SEND_MESSAGES,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(err.to_problem().field.as_deref(), Some("allow"));
+}
+
+#[tokio::test]
+async fn ueberschreibungen_brauchen_ein_ziel_das_es_gibt() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+
+    for kind in [OverwriteKind::Role, OverwriteKind::Member] {
+        let err = chat
+            .set_overwrite(
+                kanal.id,
+                a,
+                kind,
+                nutzer(99),
+                Permissions::NONE,
+                Permissions::NONE,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 404, "{kind:?}: {err}");
+    }
+
+    // Und loeschen, was es nicht gibt, ist 404 und nicht stillschweigend ok.
+    let err = chat
+        .delete_overwrite(kanal.id, a, OverwriteKind::Role, gilde.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+}
+
+#[tokio::test]
+async fn eine_rolle_loeschen_raeumt_ihre_ueberschreibungen_weg() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    let rolle = rolle_fuer(&chat, gilde.id, a, Some(b), "Wache", Permissions::NONE, 3).await;
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Role,
+        rolle.id,
+        Permissions::MANAGE_MESSAGES,
+        Permissions::NONE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(chat.channel_overwrites(kanal.id, a).await.unwrap().len(), 1);
+
+    chat.delete_role(gilde.id, a, rolle.id).await.unwrap();
+
+    // Die Zuweisung geht mit der Rolle, die Ueberschreibung raeumt der
+    // Dienst: channel_overwrites.target_id kann keinen Fremdschluessel
+    // haben.
+    assert!(chat
+        .channel_overwrites(kanal.id, a)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(chat
+        .members(gilde.id, a)
+        .await
+        .unwrap()
+        .iter()
+        .all(|(_, rollen)| rollen.is_empty()));
+}
+
+#[tokio::test]
+async fn umsortieren_prueft_jede_alte_und_jede_neue_position() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let wache = rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Wache",
+        Permissions::MANAGE_ROLES,
+        5,
+    )
+    .await;
+    let tief = rolle_fuer(&chat, gilde.id, a, None, "Gast", Permissions::NONE, 2).await;
+    let hoch = rolle_fuer(&chat, gilde.id, a, None, "Rat", Permissions::NONE, 9).await;
+
+    // Ueber sich schieben geht nicht — sonst waere die Hierarchie eine
+    // Formalie, die man in einem Zug aushebelt.
+    let err = chat
+        .reorder_roles(gilde.id, b, &[(tief.id, 7)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Und eine Rolle ueber der eigenen bewegt man ueberhaupt nicht.
+    let err = chat
+        .reorder_roles(gilde.id, b, &[(hoch.id, 1)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // @everyone sitzt auf 0 und bleibt dort.
+    let err = chat
+        .reorder_roles(gilde.id, a, &[(gilde.id, 2)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+
+    // Unter @everyone geht auch nichts.
+    let err = chat
+        .reorder_roles(gilde.id, a, &[(tief.id, 0)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_problem().field.as_deref(), Some("position"), "{err}");
+
+    // Was darunter liegt, laesst sich umsortieren, und die Antwort ist die
+    // ganze Liste.
+    let liste = chat
+        .reorder_roles(gilde.id, b, &[(tief.id, 4)])
+        .await
+        .unwrap();
+    assert_eq!(
+        liste.iter().map(|r| (r.id, r.position)).collect::<Vec<_>>(),
+        vec![(gilde.id, 0), (tief.id, 4), (wache.id, 5), (hoch.id, 9)],
+        "aufsteigend nach Position",
+    );
+}
+
+#[tokio::test]
+async fn als_rolle_anzeigen_rechnet_auf_dem_server_und_schreibt_nichts() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let offen = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    let geheim = chat
+        .create_channel(gilde.id, a, "rat", ChannelKind::Text, 1)
+        .await
+        .unwrap();
+    let rolle = rolle_fuer(&chat, gilde.id, a, None, "Rat", Permissions::NONE, 3).await;
+
+    // Der Kanal ist fuer alle zu, fuer diese Rolle offen.
+    chat.set_overwrite(
+        geheim.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL,
+    )
+    .await
+    .unwrap();
+    chat.set_overwrite(
+        geheim.id,
+        a,
+        OverwriteKind::Role,
+        rolle.id,
+        Permissions::VIEW_CHANNEL,
+        Permissions::NONE,
+    )
+    .await
+    .unwrap();
+
+    let (gildenebene, kanaele) = chat.view_as_role(gilde.id, a, rolle.id).await.unwrap();
+    assert_eq!(
+        gildenebene,
+        Permissions::EVERYONE_DEFAULT,
+        "@everyone plus nichts"
+    );
+    assert_eq!(kanaele.len(), 2, "alle Kanaele, nicht nur die sichtbaren");
+    let je_kanal: std::collections::HashMap<_, _> = kanaele.into_iter().collect();
+    assert!(je_kanal[&offen.id].contains(Permissions::VIEW_CHANNEL));
+    assert!(je_kanal[&geheim.id].contains(Permissions::VIEW_CHANNEL));
+
+    // Ohne MANAGE_ROLES gibt es keine Vorschau.
+    let err = chat.view_as_role(gilde.id, b, rolle.id).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Und die Vorschau erbt nichts vom Betrachter: der Inhaber sieht die
+    // Rechte der Rolle und nicht seine eigenen.
+    assert_ne!(gildenebene, Permissions::ALL);
+}
+
+#[tokio::test]
+async fn die_mitgliederliste_traegt_die_rollen_ohne_everyone() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    let rolle = rolle_fuer(&chat, gilde.id, a, Some(b), "Wache", Permissions::NONE, 3).await;
+
+    let liste = chat.members(gilde.id, b).await.unwrap();
+    assert_eq!(liste.len(), 2);
+    for (mitglied, rollen) in liste {
+        assert!(
+            !rollen.contains(&gilde.id),
+            "@everyone ist implizit und steht nie in der Liste",
+        );
+        if mitglied.user_id == b {
+            assert_eq!(rollen, vec![rolle.id]);
+        } else {
+            assert!(rollen.is_empty(), "auch der Inhaber hat keine Rolle");
+        }
+    }
+}
+
+#[tokio::test]
+async fn jede_rollenaenderung_erzeugt_ihr_ereignis() {
+    let (chat, events) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    chat.join_guild(gilde.id, b).await.unwrap();
+    while events.next().is_some() {}
+
+    let rolle = chat
+        .create_role(gilde.id, a, "Wache", 0, Permissions::NONE, 3)
+        .await
+        .unwrap();
+    let e = events.next().unwrap();
+    assert_eq!(e.audience, Audience::Guild(gilde.id));
+    assert_eq!(e.event, Event::RoleCreate(rolle.clone()));
+
+    let geaendert = chat
+        .update_role(
+            gilde.id,
+            a,
+            rolle.id,
+            RolePatch {
+                name: Some("Rat".to_owned()),
+                ..RolePatch::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.next().unwrap().event, Event::RoleUpdate(geaendert));
+
+    chat.assign_role(gilde.id, a, b, rolle.id).await.unwrap();
+    assert_eq!(
+        events.next().unwrap().event,
+        Event::MemberRolesUpdate {
+            guild_id: gilde.id,
+            user_id: b,
+            role_ids: vec![rolle.id],
+        },
+    );
+
+    let regel = chat
+        .set_overwrite(
+            kanal.id,
+            a,
+            OverwriteKind::Role,
+            rolle.id,
+            Permissions::MANAGE_MESSAGES,
+            Permissions::NONE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        events.next().unwrap().event,
+        Event::ChannelOverwritesUpdate {
+            guild_id: gilde.id,
+            channel_id: kanal.id,
+            overwrites: vec![regel],
+        },
+    );
+
+    chat.delete_overwrite(kanal.id, a, OverwriteKind::Role, rolle.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.next().unwrap().event,
+        Event::ChannelOverwritesUpdate {
+            guild_id: gilde.id,
+            channel_id: kanal.id,
+            overwrites: Vec::new(),
+        },
+        "vollstaendig, auch wenn die Liste leer ist",
+    );
+
+    chat.unassign_role(gilde.id, a, b, rolle.id).await.unwrap();
+    assert_eq!(
+        events.next().unwrap().event,
+        Event::MemberRolesUpdate {
+            guild_id: gilde.id,
+            user_id: b,
+            role_ids: Vec::new(),
+        },
+    );
+
+    chat.delete_role(gilde.id, a, rolle.id).await.unwrap();
+    assert_eq!(
+        events.next().unwrap().event,
+        Event::RoleDelete {
+            guild_id: gilde.id,
+            role_id: rolle.id,
+        },
+    );
+
+    assert!(events.is_empty(), "kein Schreibvorgang verteilt doppelt");
 }
 
 #[tokio::test]

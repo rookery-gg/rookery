@@ -12,14 +12,14 @@
 //! eines Kanals — das wirksame Recht, und [`Rank`] beantwortet die davon
 //! getrennte Frage, wer wen anfassen darf.
 //!
+//! [`Chat`] zieht die Auswertung ein: Mitgliedschaft ist weiterhin die erste
+//! Pruefung — wer nicht Mitglied ist, bekommt `404`, **bevor** gerechnet wird,
+//! weil die Rechnung „nicht Mitglied" nicht ausdruecken kann —, und danach
+//! entscheidet das Recht. Ein fehlendes Recht ist `403`, ein fehlendes
+//! `VIEW_CHANNEL` ist `404`; das steht an genau einer Stelle im Dienst.
+//!
 //! Was hier noch **nicht** steht und wovon es abhaengt:
 //!
-//! - **Der Dienst prueft noch kein Recht.** Die Auswertung steht samt
-//!   Testmatrix, [`Chat`] benutzt sie aber nicht: Mitgliedschaft ist dort
-//!   weiterhin die einzige Pruefung, wer in einer Gilde ist, darf dort
-//!   alles. Das ist der naechste Schritt, und er ist einer fuer sich —
-//!   eine Rechnung, die niemand aufruft, ist nachpruefbar; eine Pruefung,
-//!   die halb eingezogen ist, nicht.
 //! - **Kein Rechte-Cache.** `02-datenmodell.md` §2.4 sieht Redis mit 300 s
 //!   TTL und gezielte Invalidierung ueber NATS vor. Beides ist nicht gebaut:
 //!   jede Pruefung wird den Speicher lesen. Ein Cache mit falscher
