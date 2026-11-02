@@ -29,6 +29,13 @@ pub fn subject(envelope: &Envelope) -> String {
         // Meta-Subject: Beschreibung, Kanalliste, Kategorien. Auch das
         // Loeschen eines Kanals -- wer ihn offen hat, erfaehrt es hier und
         // nicht auf dem Kanal-Subject, das es danach nicht mehr gibt.
+        //
+        // Rollen, Zuweisungen und Ueberschreibungen aendern die Struktur
+        // einer Gilde und nicht den Inhalt eines Kanals: §3.4 nennt fuer
+        // `meta` ausdruecklich „Kanaele, Rollen, Emojis, Member". Eine
+        // Kanal-Ueberschreibung gehoert dazu, obwohl sie einen Kanal nennt —
+        // sie entscheidet, wer den Kanal ueberhaupt sieht, und wer ihn nicht
+        // sieht, hoert sein feines Subject auch nicht.
         (
             Audience::Guild(id),
             Event::GuildCreate(_)
@@ -36,7 +43,12 @@ pub fn subject(envelope: &Envelope) -> String {
             | Event::GuildDelete(_)
             | Event::ChannelCreate(_)
             | Event::ChannelUpdate(_)
-            | Event::ChannelDelete(_),
+            | Event::ChannelDelete(_)
+            | Event::RoleCreate(_)
+            | Event::RoleUpdate(_)
+            | Event::RoleDelete { .. }
+            | Event::MemberRolesUpdate { .. }
+            | Event::ChannelOverwritesUpdate { .. },
         ) => meta(id),
     }
 }
@@ -95,7 +107,10 @@ pub fn audience(subject: &str) -> Option<Audience> {
 
 #[cfg(test)]
 mod tests {
-    use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
+    use rookery_chat::model::{
+        Channel, ChannelKind, Guild, Message, Overwrite, OverwriteKind, Role,
+    };
+    use rookery_chat::Permissions;
 
     use super::*;
 
@@ -134,6 +149,47 @@ mod tests {
             subject(&Envelope::to_guild(id(3), Event::ChannelCreate(c))),
             format!("guild.{}.meta", id(3))
         );
+    }
+
+    #[test]
+    fn rollen_und_rechte_gehen_an_meta() {
+        // Alle fuenf, weil hier der Uebersetzungsfehler sitzen wuerde: ein
+        // Ereignis auf dem falschen Subject kommt bei niemandem an, und das
+        // sieht man im Betrieb nur daran, dass eine Oberflaeche veraltet.
+        let rolle = Role::everyone(id(3));
+        let ereignisse = [
+            Event::RoleCreate(rolle.clone()),
+            Event::RoleUpdate(rolle),
+            Event::RoleDelete {
+                guild_id: id(3),
+                role_id: id(5),
+            },
+            Event::MemberRolesUpdate {
+                guild_id: id(3),
+                user_id: id(7),
+                role_ids: vec![id(5)],
+            },
+            Event::ChannelOverwritesUpdate {
+                guild_id: id(3),
+                channel_id: id(2),
+                overwrites: vec![Overwrite {
+                    channel_id: id(2),
+                    kind: OverwriteKind::Role,
+                    target_id: id(5),
+                    allow: Permissions::NONE,
+                    deny: Permissions::VIEW_CHANNEL,
+                }],
+            },
+        ];
+        for e in ereignisse {
+            let s = subject(&Envelope::to_guild(id(3), e.clone()));
+            assert_eq!(s, meta(id(3)), "{e:?}");
+            // Und das Gildenmuster muss es treffen, sonst sieht es niemand.
+            assert!(
+                s.starts_with(guild_pattern(id(3)).trim_end_matches('>')),
+                "{e:?}"
+            );
+        }
     }
 
     #[test]

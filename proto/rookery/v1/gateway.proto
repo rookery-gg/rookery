@@ -136,6 +136,18 @@ message Dispatch {
     GuildDelete guild_delete = 11;
     ChannelUpdate channel_update = 12;
     ChannelDelete channel_delete = 13;
+
+    // Schritt 3, Rollen und Rechte: Bereich 30-39, vergeben in
+    // 10-featureliste.md, "Feldnummern im Protobuf — reservierte Bereiche".
+    // Hinten angehaengt und nicht bei den verwandten Ereignissen
+    // eingeschoben: eine Feldnummer identifiziert das Feld, der Name tut es
+    // nicht, und die Bereiche 14-29 wie 40-59 gehoeren Schritten, an denen
+    // parallel gearbeitet wird. 35-39 bleiben fuer diesen Schritt frei.
+    Role role_create = 30;
+    Role role_update = 31;
+    RoleDelete role_delete = 32;
+    MemberRoles member_roles_update = 33;
+    ChannelOverwrites channel_overwrites_update = 34;
   }
 }
 
