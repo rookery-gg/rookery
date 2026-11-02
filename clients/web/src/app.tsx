@@ -31,6 +31,7 @@ import { Verfassen } from "./verfassen";
 // haengt, erscheint dann fuer die falschen Leute.
 const ROLLEN_VERWALTEN = BigInt(Permission.MANAGE_ROLES);
 const KANAELE_VERWALTEN = BigInt(Permission.MANAGE_CHANNELS);
+const SERVER_VERWALTEN = BigInt(Permission.MANAGE_GUILD);
 
 export function App() {
   const nutzer = useSpeicher((z) => z.nutzer);
@@ -333,13 +334,10 @@ function Kanalspalte() {
   const darfRollen = hat(rechte, ROLLEN_VERWALTEN);
   const darfKanaele = hat(rechte, KANAELE_VERWALTEN);
 
-  // Die Einstellungen haengen weiter am Besitzer und nicht an
-  // "Server verwalten": der Server laesst Logo und Banner heute nur ihn
-  // aendern, und ein Knopf, der mehr verspricht als die Route haelt, waere
-  // genau die Zusage ohne Deckung. Faellt weg, sobald `MANAGE_GUILD` dort
-  // greift -- dann steht hier `hat(rechte, SERVER_VERWALTEN)`.
-  const darfEinstellen =
-    gilde !== undefined && nutzer !== null && gilde.owner_id === nutzer.id;
+  // Die Einstellungen haengen am Recht und nicht mehr am Besitz: der
+  // Server prueft `MANAGE_GUILD` fuer Name, Beschreibung, Logo und Banner,
+  // und der Eigentuemer hat es ohnehin immer.
+  const darfEinstellen = gilde !== undefined && hat(rechte, SERVER_VERWALTEN);
 
   // Beim Wechsel des Servers schliesst die Flaeche: offen zu bleiben
   // hiesse, nach einem Klick in der Serverleiste die Einstellungen eines
@@ -455,7 +453,7 @@ function Kanalspalte() {
  * -- der Server kann es laengst (`PATCH /api/v1/guilds/{id}`), die
  * Oberflaeche noch nicht. Der Rahmen ist dafuer gebaut: ein weiteres Feld
  * kommt als Geschwister der beiden Bildfelder dazu, und die Flaeche weiss
- * schon, dass sie nur dem Besitzer gezeigt wird. Was es nicht gibt, steht
+ * schon, dass sie nur dem gezeigt wird, der "Server verwalten" hat. Was es nicht gibt, steht
  * hier auch nicht als graues Feld herum: ein Eingabefeld, das nichts
  * schickt, ist schlimmer als eine Zeile, die fehlt.
  */
