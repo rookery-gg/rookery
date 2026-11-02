@@ -1,56 +1,29 @@
 //! Ereignisse vom Schreibpfad zu den offenen WebSockets.
 //!
-//! # Hier ist Schluss
+//! Hier steht nur, **was** passiert ist und **wen** es betrifft. Wie es zu
+//! den Sockets kommt, steht in `rookery-bus`: innerhalb eines Prozesses im
+//! Arbeitsspeicher, zwischen beliebig vielen ueber NATS. Dieses Crate kennt
+//! den Unterschied nicht und soll ihn nicht kennen — es legt in eine
+//! [`EventSink`] und ist fertig.
 //!
-//! Diese Verteilung reicht genau so weit wie **ein Prozess**. Sie ist ein
-//! `tokio::sync::broadcast` im Arbeitsspeicher: die REST-API legt ein
-//! Ereignis hinein, jede Gateway-Verbindung desselben Prozesses liest es.
-//! Laufen API und Gateway in zwei Prozessen — und genau dafuer ist der
-//! Zustand in PostgreSQL —, dann sieht der zweite Prozess von diesen
-//! Ereignissen nichts.
-//!
-//! Dahinter gehoert NATS, mit den Subjects aus
-//! `rookery-docs/docs/03-gateway-protokoll.md`:
-//!
-//! ```text
-//! guild.<guild_id>.channel.<channel_id>   # Nachrichten, Typing, Reaktionen
-//! guild.<guild_id>.meta                   # Kanaele, Rollen, Mitglieder
-//! user.<user_id>                          # Direktnachrichten, Einstellungen
-//! ```
-//!
-//! Der Punkt dabei ist nicht die Zustellung selbst, sondern dass ein
-//! Gateway-Knoten ein Subject **einmal** abonniert, egal wie viele seiner
-//! Clients den Kanal offen haben, und lokal verteilt. Bei 50.000 Clients je
-//! Knoten ist das der Unterschied zwischen einer und 50.000 Zustellungen.
-//! Dafuer muss [`Audience`] zum Subject werden und die Entscheidung "wen
-//! betrifft das" vom Abonnement getragen werden, nicht vom Filter in jeder
-//! Verbindung. Das ist ein eigener Schritt, so wie Redis fuer den
-//! Resume-Puffer und die Ratelimits einer ist.
-//!
-//! Bis dahin gilt: ein Knoten, ein Prozess, eine Verteilung im
-//! Arbeitsspeicher — und die Grenze steht hier und nicht in einem Ticket.
+//! Aus [`Audience`] und [`Event`] leitet `rookery-bus` das Subject ab, unter
+//! dem verteilt wird; die Formen stehen in
+//! `rookery-docs/docs/03-gateway-protokoll.md`, §3.4. Dass die Zuordnung
+//! dort und nicht hier liegt, ist Absicht: ein Ereignis weiss, wen es
+//! angeht, aber nicht, wie der Transport heisst.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::Mutex;
 
+use async_trait::async_trait;
 use rookery_id::Snowflake;
-use tokio::sync::broadcast;
 
 use crate::model::{Channel, Guild, Message};
 
-/// So viele Ereignisse haelt die Verteilung vor, bevor langsame Empfaenger
-/// den Anschluss verlieren.
-///
-/// Verliert eine Verbindung ihn, meldet `broadcast` das als
-/// `RecvError::Lagged`. Nachspielen kann das Gateway nichts — der Ringpuffer
-/// dafuer liegt in Redis und ist noch nicht gebaut —, also bleibt nur
-/// `INVALID_SESSION` und ein Client, der neu identifiziert und per REST
-/// nachlaedt. Genau so steht es in der Protokollbeschreibung.
-pub const EVENT_BUFFER: usize = 1024;
-
 /// Wen ein Ereignis betrifft.
 ///
-/// Entspricht den NATS-Subjects, die hier spaeter stehen: eine Gilde oder ein
-/// einzelner Nutzer.
+/// Die beiden Faelle sind die beiden Subject-Familien: eine Gilde oder ein
+/// einzelner Nutzer auf allen seinen Geraeten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Audience {
     /// Alle Mitglieder dieser Gilde.
@@ -61,16 +34,18 @@ pub enum Audience {
 
 /// Was passiert ist.
 // Wie [`crate::ChannelKind`] ohne `#[non_exhaustive]`: ein neues Ereignis
-// soll das Gateway dazu zwingen, eine Drahtform dafuer zu nennen.
+// soll den Bus dazu zwingen, eine Drahtform und ein Subject dafuer zu
+// nennen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Eine Gilde ist fuer den Empfaenger neu: angelegt oder beigetreten.
     ///
     /// Das ist nicht nur Anzeige. Eine Gateway-Verbindung entscheidet anhand
-    /// ihrer Gildenliste, welche Ereignisse sie betreffen; ohne dieses
-    /// Ereignis bliebe die Liste auf dem Stand des `IDENTIFY`, und wer
-    /// waehrend einer offenen Verbindung beitritt, saehe in dieser Gilde
-    /// nichts bis zum naechsten Verbinden.
+    /// ihrer Gildenliste, welche Ereignisse sie betreffen, und ein Knoten
+    /// abonniert danach seine Subjects; ohne dieses Ereignis bliebe beides
+    /// auf dem Stand des `IDENTIFY`, und wer waehrend einer offenen
+    /// Verbindung beitritt, saehe in dieser Gilde nichts bis zum naechsten
+    /// Verbinden.
     GuildCreate(Guild),
     /// Ein Kanal ist entstanden.
     ChannelCreate(Channel),
@@ -107,52 +82,71 @@ impl Envelope {
     }
 }
 
-/// Die Verteilung innerhalb eines Prozesses.
+/// Wohin der Schreibpfad seine Ereignisse legt.
 ///
-/// Siehe den Kopf dieses Moduls: mehr als ein Prozess braucht NATS.
-#[derive(Debug, Clone)]
-pub struct LocalEvents {
-    tx: broadcast::Sender<Arc<Envelope>>,
+/// Kein Ergebnis und kein Fehler, und das ist eine Entscheidung: misslingt
+/// das Verteilen, ist der Schreibvorgang schon festgeschrieben. Die Anfrage
+/// daran scheitern zu lassen waere falsch — der Client wuerde sie
+/// wiederholen und die Nachricht doppelt anlegen. Dass gerade niemand
+/// zuhoert, ist ohnehin der Normalfall: ein Knoten ohne offene Sockets.
+///
+/// Die Zustellgarantie des Protokolls ist at-least-once, und zwar bewusst:
+/// was hier verloren geht, holt der Client per REST nach. Gemeldet wird es
+/// dort, wo es auffaellt — im Log der Verteilung, nicht im Schreibpfad.
+#[async_trait]
+pub trait EventSink: Send + Sync + 'static {
+    /// Legt ein Ereignis in die Verteilung.
+    async fn publish(&self, envelope: Envelope);
 }
 
-impl Default for LocalEvents {
-    fn default() -> Self {
-        Self::new()
-    }
+/// Eine Senke, die mitschreibt und nichts weiterreicht.
+///
+/// Fuer Tests und fuer Werkzeuge, die den Chat-Dienst ohne Verteilung
+/// brauchen. Im Server gibt es das nicht: ein Prozess, der schreibt, muss
+/// auch verteilen, sonst sieht kein Client, was er geschrieben hat.
+#[derive(Debug, Default)]
+pub struct RecordedEvents {
+    ereignisse: Mutex<VecDeque<Envelope>>,
 }
 
-impl LocalEvents {
-    /// Eine leere Verteilung mit [`EVENT_BUFFER`] Plaetzen.
+impl RecordedEvents {
+    /// Eine leere Mitschrift.
     #[must_use]
     pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(EVENT_BUFFER);
-        Self { tx }
+        Self::default()
     }
 
-    /// Legt ein Ereignis hinein.
+    /// Nimmt das naechste mitgeschriebene Ereignis heraus.
     ///
-    /// Kein Ergebnis und kein Fehler: dass gerade niemand zuhoert, ist der
-    /// Normalfall — ein Knoten ohne offene Sockets —, und ein `Result`, das
-    /// jeder Aufrufer wegwirft, verschleiert nur, dass es nichts zu
-    /// entscheiden gibt. Die Zustellgarantie des Protokolls ist
-    /// at-least-once, nachgeladen wird per REST.
-    pub fn publish(&self, envelope: Envelope) {
-        // Der Rueckgabewert ist die Zahl der Empfaenger; 0 ist in Ordnung.
-        let _ = self.tx.send(Arc::new(envelope));
+    /// In der Reihenfolge, in der es gelegt wurde — darum eine Schlange und
+    /// kein Stapel: die Reihenfolge ist in den Tests oft der Punkt.
+    #[must_use]
+    pub fn next(&self) -> Option<Envelope> {
+        self.lock().pop_front()
     }
 
-    /// Ein Abonnement fuer eine Verbindung.
-    ///
-    /// Jede Verbindung filtert selbst, was sie betrifft. Mit NATS wandert
-    /// dieser Filter in das Abonnement.
+    /// Wie viele noch da sind.
     #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Envelope>> {
-        self.tx.subscribe()
+    pub fn len(&self) -> usize {
+        self.lock().len()
     }
 
-    /// Wie viele Verbindungen gerade zuhoeren. Fuer Metriken und Tests.
+    /// Ob nichts mehr da ist.
     #[must_use]
-    pub fn listeners(&self) -> usize {
-        self.tx.receiver_count()
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Ein vergifteter Mutex waere ein Fehler in einem Test, kein Zustand,
+    /// den dieser Typ behandeln muss.
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Envelope>> {
+        self.ereignisse.lock().expect("Mitschrift vergiftet")
+    }
+}
+
+#[async_trait]
+impl EventSink for RecordedEvents {
+    async fn publish(&self, envelope: Envelope) {
+        self.lock().push_back(envelope);
     }
 }

@@ -1,0 +1,24 @@
+[package]
+name = "rookery-bus"
+description = "Ereignisverteilung zwischen Rookery-Knoten ueber NATS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-nats = { workspace = true }
+async-trait = { workspace = true }
+futures-util = { workspace = true }
+prost = { workspace = true }
+rookery-chat = { workspace = true }
+rookery-core = { workspace = true }
+rookery-id = { workspace = true }
+rookery-proto = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

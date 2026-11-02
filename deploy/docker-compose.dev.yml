@@ -36,6 +36,9 @@ services:
     volumes: ["redis:/data"]
 
   nats:
+    # -js ist fuer die spaeteren Konsumenten mit Persistenz
+    # (media-worker, search-indexer). Der Live-Pfad des Gateways benutzt
+    # Kern-NATS; auf den Dienstcontainern ist JetStream darum aus.
     image: nats:2.10-alpine
     command: ["-js", "-sd", "/data", "-m", "8222"]
     ports: ["4222:4222", "8222:8222"]

@@ -4,19 +4,20 @@
 //! sehen zwei Prozesse, auch auf zwei Maschinen, dieselben Nutzer,
 //! Sitzungen, Gilden, Kanaele und Nachrichten.
 //!
-//! Zusammen starten muessen die beiden Haelften trotzdem noch, und zwar aus
-//! genau einem Grund: die Ereignisverteilung zwischen Schreibpfad und
-//! offenen WebSockets liegt im Arbeitsspeicher dieses Prozesses. Ein
-//! Gateway-Prozess ohne die API daneben koennte sich anmelden und Kanaele
-//! lesen, bekaeme aber kein `DISPATCH`. Das aufzuloesen ist Sache von NATS,
-//! siehe `rookery_chat::events`.
+//! Mit `ROOKERY_NATS_URL` muessen die beiden Haelften auch nicht mehr
+//! zusammen starten: die Ereignisse laufen dann ueber NATS, und ein
+//! Gateway-Prozess hoert, was eine REST-API auf einer anderen Maschine
+//! schreibt. Ohne den Wert liegt die Verteilung im Arbeitsspeicher dieses
+//! Prozesses — ein Gateway allein koennte sich anmelden und Kanaele lesen,
+//! bekaeme aber kein `DISPATCH`.
 //!
-//! Ohne `ROOKERY_DATABASE_URL` laeuft alles im Arbeitsspeicher. Das ist zum
-//! Ausprobieren gedacht: beim Neustart ist der Zustand weg, und ein zweiter
-//! Prozess hat seinen eigenen. `ROOKERY_REDIS_URL` entscheidet dasselbe fuer
-//! den Resume-Puffer, und zwar unabhaengig davon — die beiden Ablagen haben
-//! nichts miteinander zu tun: in PostgreSQL liegt, was dauerhaft ist, in
-//! Redis, was Sekunden ueberbrueckt.
+//! Drei Werte, drei unabhaengige Entscheidungen, und sie haben nichts
+//! miteinander zu tun: in PostgreSQL liegt, was dauerhaft ist
+//! (`ROOKERY_DATABASE_URL`), in Redis, was Sekunden ueberbrueckt
+//! (`ROOKERY_REDIS_URL`), und ueber NATS laeuft, was gerade passiert
+//! (`ROOKERY_NATS_URL`). Fehlt einer, laeuft der Teil im Arbeitsspeicher:
+//! brauchbar zum Ausprobieren, beim Neustart weg, und ein zweiter Prozess
+//! hat seinen eigenen.
 
 #![forbid(unsafe_code)]
 
@@ -29,11 +30,12 @@ use futures_util::future::FutureExt as _;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, UserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
     ChannelStore, GuildStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
     MessageStore,
 };
-use rookery_chat::{Chat, LocalEvents};
+use rookery_chat::Chat;
 use rookery_core::{telemetry, Config};
 use rookery_gateway::{MemoryResumeBuffer, ResumeBuffer};
 use rookery_store::PgStore;
@@ -143,6 +145,26 @@ where
         }
     };
 
+    // Und die Ereignisverteilung, wieder nach demselben Muster. Dass hier
+    // drei Entscheidungen nebeneinander stehen und jede fuer sich faellt,
+    // ist Absicht: wer NATS hat, aber kein Redis, soll genau das bekommen
+    // und nicht eine Meinung dazu.
+    let bus: Arc<dyn EventBus> = match cfg.nats_url.as_deref() {
+        Some(url) => {
+            let bus = NatsBus::connect(url).await?;
+            tracing::info!("Ereignisse laufen ueber NATS");
+            Arc::new(bus)
+        }
+        None => {
+            tracing::warn!(
+                "ROOKERY_NATS_URL ist nicht gesetzt. Die Ereignisverteilung \
+                 reicht nur so weit wie dieser Prozess; API und Gateway \
+                 muessen zusammen laufen."
+            );
+            Arc::new(LocalBus::new())
+        }
+    };
+
     let auth = Arc::new(Auth::new(
         users,
         sessions,
@@ -152,12 +174,11 @@ where
         cfg.session_ttl,
     )?);
 
-    // Die Ereignisverteilung ist der Faden zwischen den beiden Haelften: die
-    // REST-API legt hinein, das Gateway liest heraus. Sie reicht genau so
-    // weit wie dieser Prozess — und damit ist sie der eine Grund, warum API
-    // und Gateway heute noch zusammen starten muessen, obwohl der Zustand in
-    // PostgreSQL liegt. Mit NATS an dieser Stelle fallen beide auseinander.
-    let events = LocalEvents::new();
+    // Die beiden Enden des Busses: die REST-API legt hinein, das Gateway
+    // liest heraus. Dass das derselbe Bus ist, ist in diesem Prozess
+    // selbstverstaendlich und ab hier nicht mehr noetig — mit NATS koennten
+    // die Haelften in zwei Prozessen stecken.
+    //
     // Ein Generator, zwei Dienste: zwei Generatoren mit derselben Knoten-ID
     // erzeugen in derselben Millisekunde dieselben IDs.
     let chat = Arc::new(Chat::new(
@@ -165,7 +186,7 @@ where
         channels,
         messages,
         auth.ids_shared(),
-        events.clone(),
+        Arc::new(Publisher::new(Arc::clone(&bus))),
     ));
 
     let api = rookery_api::router(rookery_api::AppState::new(
@@ -175,7 +196,7 @@ where
     let gateway = rookery_gateway::router(rookery_gateway::GatewayState::new(
         auth,
         guilds,
-        events,
+        bus,
         resume,
         cfg.heartbeat_interval,
         cfg.resume_window,

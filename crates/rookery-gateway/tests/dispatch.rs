@@ -8,10 +8,11 @@
 //! Dazu das Fortsetzen einer unterbrochenen Verbindung, das an derselben
 //! Sequenzzaehlung haengt und dieselbe Testwelt braucht.
 //!
-//! Was hier **nicht** geprueft wird und auch nicht geprueft werden kann:
-//! Auslieferung ueber mehr als einen Knoten. Die Verteilung liegt im
-//! Arbeitsspeicher dieses Prozesses; zwei Knoten brauchen NATS, siehe
-//! `rookery_chat::events`.
+//! Der Bus ist hier `LocalBus` und damit ein Prozess. Dass das trotzdem
+//! etwas prueft, liegt daran, dass er seine Abonnements wirklich fuehrt:
+//! vergaesse das Gateway, seine Gilden anzumelden, kaeme auch hier nichts
+//! an. Ueber mehr als einen Knoten laeuft die Pruefung in
+//! `rookery-bus/tests/nats.rs`, gegen ein echtes NATS.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,8 +26,9 @@ use prost::Message as _;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_bus::{EventBus, LocalBus, Publisher};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Chat, LocalEvents};
+use rookery_chat::Chat;
 use rookery_gateway::resume::{Replay, ResumeBuffer as _};
 use rookery_gateway::{GatewayState, MemoryResumeBuffer};
 use rookery_id::Snowflake;
@@ -81,17 +83,17 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
         .unwrap(),
     );
 
-    // Derselbe Gildenspeicher fuer Dienst und Gateway, dieselbe Verteilung
-    // fuer Schreibpfad und Sockets. Genau diese beiden Zeiger sind der Grund,
-    // warum API und Gateway heute noch in einem Prozess laufen muessen.
+    // Derselbe Gildenspeicher fuer Dienst und Gateway, derselbe Bus fuer
+    // Schreibpfad und Sockets. Mit NATS koennten das zwei Prozesse sein;
+    // hier ist es einer, weil der Test den Puffer mitlesen will.
     let guilds = Arc::new(MemoryGuildStore::new());
-    let events = LocalEvents::new();
+    let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
     let chat = Arc::new(Chat::new(
         Arc::clone(&guilds) as _,
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         auth.ids_shared(),
-        events.clone(),
+        Arc::new(Publisher::new(Arc::clone(&bus))),
     ));
 
     let puffer = Arc::new(MemoryResumeBuffer::new(fenster, laenge));
@@ -99,7 +101,7 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         guilds,
-        events,
+        bus,
         Arc::clone(&puffer) as _,
         BEAT,
         fenster,

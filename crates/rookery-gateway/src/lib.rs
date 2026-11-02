@@ -17,19 +17,22 @@
 //! Abbruch zwei Minuten Speicher — das ist der Preis dafuer, dass ein
 //! Netzwechsel keine Nachrichten verliert.
 //!
+//! Woher die `DISPATCH`-Rahmen kommen, steht in `rookery_bus`: ein Knoten
+//! abonniert `guild.<id>.>` einmal je Gilde und verteilt lokal. Welche
+//! Lieferung welchen Socket betrifft, entscheidet danach der Filter in der
+//! Verbindung. Die Reihenfolge beim Anmelden haengt daran — erst folgen,
+//! dann `READY` —, und zwar nicht aus Ordnungsliebe: dazwischen liegt
+//! sonst ein Zeitfenster, dessen Nachrichten weder im Abbild des Clients
+//! noch in seinem Ereignisstrom stehen.
+//!
 //! Was noch fehlt und wovon abhaengt:
 //!
-//! - **`DISPATCH`** braucht NATS. Bis dahin hat niemand etwas zu senden —
-//!   und bis dahin sieht eine nachklingende Sitzung nur, was *dieser*
-//!   Prozess verteilt. Das Schreibrecht traegt den Wechsel zwischen Knoten
-//!   schon: setzt der Client woanders fort, hoert der alte Nachklang beim
-//!   naechsten Ablegen auf. Nur die Ereignisse selbst kommen noch nicht
-//!   herum.
 //! - **Ein Neustart beendet jede Sitzung.** Nachklaenge sind Tasks, und
-//!   beim Herunterfahren verteilt auch niemand mehr; ein Puffer ohne
+//!   beim Herunterfahren hoert auch niemand mehr zu; ein Puffer ohne
 //!   Schreiber waere genau die stille Luecke. Nach einem Deploy
 //!   identifizieren Clients darum neu. Eine Uebergabe an einen anderen
-//!   Knoten braucht `RECONNECT` und NATS.
+//!   Knoten braucht `RECONNECT` — der Fanout dafuer steht jetzt, das
+//!   Schreibrecht traegt den Wechsel ohnehin schon.
 //! - **zstd** ist noch nicht eingebaut; `compress` wird gelesen und
 //!   abgelehnt, damit ein Client nicht stillschweigend Rohdaten bekommt, wo
 //!   er einen Strom erwartet.

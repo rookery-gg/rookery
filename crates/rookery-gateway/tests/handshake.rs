@@ -18,8 +18,9 @@ use prost::Message as _;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_bus::{EventBus, LocalBus, Publisher};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Chat, LocalEvents};
+use rookery_chat::Chat;
 use rookery_gateway::{close_code, GatewayState};
 use rookery_proto::v1;
 use tokio::net::TcpStream;
@@ -52,20 +53,20 @@ async fn welt() -> Welt {
     );
 
     let guilds = Arc::new(MemoryGuildStore::new());
-    let events = LocalEvents::new();
+    let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
     let chat = Arc::new(Chat::new(
         Arc::clone(&guilds) as _,
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         auth.ids_shared(),
-        events.clone(),
+        Arc::new(Publisher::new(Arc::clone(&bus))),
     ));
 
     let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         guilds,
-        events,
+        bus,
         Arc::new(rookery_gateway::MemoryResumeBuffer::new(
             Duration::from_secs(120),
             1000,

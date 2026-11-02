@@ -7,18 +7,18 @@ use std::sync::Arc;
 
 use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Audience, ChannelKind, Chat, Event, LocalEvents};
+use rookery_chat::{Audience, ChannelKind, Chat, Event, RecordedEvents};
 use rookery_id::{Generator, Snowflake};
 
-/// Ein Dienst mit frischem Speicher, dazu die Verteilung zum Mitlesen.
-fn chat() -> (Chat, LocalEvents) {
-    let events = LocalEvents::new();
+/// Ein Dienst mit frischem Speicher, dazu die Mitschrift seiner Ereignisse.
+fn chat() -> (Chat, Arc<RecordedEvents>) {
+    let events = Arc::new(RecordedEvents::new());
     let chat = Chat::new(
         Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         Arc::new(Generator::new(5).unwrap()),
-        events.clone(),
+        Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
     );
     (chat, events)
 }
@@ -394,7 +394,6 @@ async fn null_als_grenze_heisst_der_standard() {
 #[tokio::test]
 async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
     let (chat, events) = chat();
-    let mut rx = events.subscribe();
     let a = nutzer(1);
     let b = nutzer(2);
 
@@ -408,31 +407,39 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
 
     // Eine neue Gilde geht an ihren Besitzer; er hat zu diesem Zeitpunkt
     // noch keine Verbindung, die sie kennt.
-    let e = rx.recv().await.unwrap();
+    let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::User(a));
     assert_eq!(e.event, Event::GuildCreate(gilde.clone()));
 
     // Ein Kanal geht an die Gilde.
-    let e = rx.recv().await.unwrap();
+    let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::Guild(gilde.id));
     assert_eq!(e.event, Event::ChannelCreate(kanal.clone()));
 
     // Ein Beitritt geht an den Beigetretenen, damit seine offene Verbindung
     // die Gilde in ihren Filter aufnimmt.
-    let e = rx.recv().await.unwrap();
+    let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::User(b));
     assert_eq!(e.event, Event::GuildCreate(gilde.clone()));
 
-    let e = rx.recv().await.unwrap();
+    let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::Guild(gilde.id));
     assert_eq!(e.event, Event::MessageCreate(m));
 }
 
 #[tokio::test]
-async fn ohne_zuhoerer_laeuft_der_schreibpfad_weiter() {
-    // Ein Knoten ohne offene Sockets ist der Normalfall, nicht ein Fehler.
+async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {
+    // Die Gegenprobe zum Test darueber: die Mitschrift ist danach leer,
+    // und zwar genau dann, wenn kein Schreibvorgang doppelt verteilt.
     let (chat, events) = chat();
-    assert_eq!(events.listeners(), 0);
     let a = nutzer(1);
-    assert!(chat.create_guild(a, "Die Kraehen").await.is_ok());
+
+    let gilde = chat.create_guild(a, "Die Kraehen").await.unwrap();
+    chat.create_channel(gilde.id, a, "allgemein", ChannelKind::Text, 0)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.next().is_some());
+    assert!(events.next().is_some());
+    assert!(events.is_empty());
 }

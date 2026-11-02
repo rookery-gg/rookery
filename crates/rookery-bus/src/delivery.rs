@@ -1,0 +1,130 @@
+//! Was auf dem Bus liegt.
+
+use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
+use rookery_chat::{Audience, Event};
+use rookery_proto::v1;
+
+use crate::subject;
+
+/// Ein Ereignis, wie es einen Knoten erreicht.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delivery {
+    /// Wen es betrifft — aus dem Subject gelesen, nicht aus der Nutzlast.
+    pub audience: Audience,
+    /// Das Ereignis in Drahtform, ohne Sequenznummer.
+    pub dispatch: v1::Dispatch,
+}
+
+/// Baut die Lieferung aus Subject und Nutzlast.
+///
+/// Beide Busse gehen hier durch, auch der im Arbeitsspeicher, der nichts
+/// kodiert und nichts verschickt. Das ist Absicht und dieselbe Lehre wie
+/// beim Resume-Puffer: so treffen sie **dieselbe** Entscheidung und nicht
+/// zwei gleich gemeinte.
+#[must_use]
+pub fn delivery(subject: &str, dispatch: v1::Dispatch) -> Option<Delivery> {
+    Some(Delivery {
+        audience: subject::audience(subject)?,
+        dispatch,
+    })
+}
+
+/// Die Drahtform eines Ereignisses — ohne Sequenznummer.
+///
+/// Hier und nur hier treffen Domaenenmodell und Drahtform aufeinander. Die
+/// Felder, die das Schema schon hat und der Dienst noch nicht fuellt —
+/// Anhaenge, Embeds, Reaktionen, Erwaehnungen, `edited_at_ms` —, bleiben
+/// leer; jedes davon ist ein eigener Schritt.
+///
+/// Die Nummer ist je Sitzung eine andere und entsteht erst, wenn das
+/// Gateway den Rahmen fuer *seinen* Socket baut. Darum traegt der Bus
+/// `Dispatch` und nicht `Frame`: in Drahtform gebracht wird ein Ereignis
+/// einmal, beim Veroeffentlichen, und jede Sitzung setzt nur ihre Nummer
+/// davor.
+#[must_use]
+pub fn dispatch(event: &Event) -> v1::Dispatch {
+    let payload = match event {
+        Event::MessageCreate(m) => v1::dispatch::Event::MessageCreate(message(m)),
+        Event::GuildCreate(g) => v1::dispatch::Event::GuildCreate(guild(g)),
+        Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
+    };
+    v1::Dispatch {
+        event: Some(payload),
+    }
+}
+
+/// Eine Nachricht in der Drahtform.
+fn message(m: &Message) -> v1::Message {
+    v1::Message {
+        id: m.id.raw(),
+        channel_id: m.channel_id.raw(),
+        guild_id: m.guild_id.raw(),
+        author_id: m.author_id.raw(),
+        kind: v1::MessageKind::Default as i32,
+        content: m.content.clone(),
+        nonce: m.nonce.clone(),
+        ..v1::Message::default()
+    }
+}
+
+/// Eine Gilde in der Drahtform.
+fn guild(g: &Guild) -> v1::Guild {
+    v1::Guild {
+        id: g.id.raw(),
+        name: g.name.clone(),
+        owner_id: g.owner_id.raw(),
+    }
+}
+
+/// Ein Kanal in der Drahtform.
+fn channel(c: &Channel) -> v1::Channel {
+    v1::Channel {
+        id: c.id.raw(),
+        guild_id: c.guild_id.raw(),
+        kind: channel_kind(c.kind) as i32,
+        name: c.name.clone(),
+        position: c.position,
+    }
+}
+
+/// Die Kanalart in der Drahtform.
+///
+/// Die Zahlen sind auf beiden Seiten dieselben; die Umrechnung steht
+/// trotzdem ausgeschrieben da, damit ein neuer Wert in einem der beiden
+/// Enums einen Uebersetzungsfehler ergibt und nicht eine stille
+/// Falschabbildung.
+const fn channel_kind(kind: ChannelKind) -> v1::ChannelKind {
+    match kind {
+        ChannelKind::Text => v1::ChannelKind::Text,
+        ChannelKind::Voice => v1::ChannelKind::Voice,
+        ChannelKind::Category => v1::ChannelKind::Category,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rookery_id::Snowflake;
+
+    use super::*;
+
+    fn id(n: u16) -> Snowflake {
+        Snowflake::from_parts(1_767_225_600_000, 1, n).unwrap()
+    }
+
+    #[test]
+    fn eine_lieferung_nimmt_den_empfaengerkreis_aus_dem_subject() {
+        let d = dispatch(&Event::GuildCreate(Guild {
+            id: id(3),
+            name: "Die Kraehen".to_owned(),
+            owner_id: id(1),
+        }));
+        let geliefert = delivery(&subject::meta(id(3)), d.clone()).unwrap();
+        assert_eq!(geliefert.audience, Audience::Guild(id(3)));
+        assert_eq!(geliefert.dispatch, d);
+    }
+
+    #[test]
+    fn ein_fremdes_subject_ergibt_keine_lieferung() {
+        assert!(delivery("etwas.anderes", v1::Dispatch::default()).is_none());
+    }
+}

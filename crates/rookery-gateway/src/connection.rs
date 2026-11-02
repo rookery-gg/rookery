@@ -9,7 +9,8 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse as _, Response};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
-use rookery_chat::{Audience, Envelope, Event};
+use rookery_bus::{Delivery, Interest};
+use rookery_chat::Audience;
 use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
 use rookery_proto::v1;
@@ -58,12 +59,16 @@ where
     let beat_ms = u32::try_from(state.heartbeat_interval.as_millis()).unwrap_or(u32::MAX);
     let begruesst = send(&mut socket, &protocol::hello(beat_ms, &state.node)).await;
 
-    // Abonniert wird **vor** dem IDENTIFY, nicht danach. Zwischen dem Lesen
-    // der Gildenliste und dem ersten Lesen aus der Verteilung darf keine
-    // Luecke liegen: eine Nachricht, die genau dort entsteht, wuerde sonst
-    // weder in READY stehen noch je zugestellt werden, und der Client haette
-    // keinen Anlass, sie nachzuladen.
-    let mut events = state.events.subscribe();
+    // Gelesen wird **vor** dem IDENTIFY, nicht danach. Zwischen dem
+    // Abonnieren der Subjects und dem ersten Lesen aus dem Kanal des Knotens
+    // darf keine Luecke liegen: eine Nachricht, die genau dort entsteht,
+    // wuerde sonst weder in READY stehen noch je zugestellt werden, und der
+    // Client haette keinen Anlass, sie nachzuladen.
+    //
+    // Was dieser Knoten ueberhaupt hoert, entscheidet sich erst beim
+    // Anmelden — siehe [`Interest`]. Bis dahin liegt hier nichts an, und
+    // genau darum ist die Reihenfolge dort: erst folgen, dann READY.
+    let mut events = state.bus.deliveries();
 
     // Die Sitzung wird hier gehalten und nicht in `betrieb` verbraucht:
     // sie soll den Socket ueberleben. Darum borgt `betrieb` sie nur —
@@ -129,7 +134,7 @@ async fn betrieb<U, S, C>(
     socket: &mut WebSocket,
     state: &GatewayState<U, S, C>,
     sitzung: &mut Sitzung,
-    events: &mut Receiver<Arc<Envelope>>,
+    events: &mut Receiver<Arc<Delivery>>,
 ) -> Result<Closing, Closing>
 where
     U: UserStore,
@@ -178,8 +183,17 @@ where
                 }
             }
             ereignis = events.recv() => match ereignis {
-                Ok(envelope) => {
-                    if let Some(frame) = sitzung.annehmen(&envelope) {
+                Ok(geliefert) => {
+                    let angenommen = match sitzung.annehmen(&geliefert).await {
+                        Ok(angenommen) => angenommen,
+                        // Eine Gilde, die dieser Knoten nicht abonnieren
+                        // kann, ist das Ende dieser Sitzung und nicht nur
+                        // dieses Rahmens: der Nachklang legte danach
+                        // lueckenlose Nummern ab und unterschluege alles
+                        // aus dieser Gilde. Der Schliesscode wirft sie weg.
+                        Err(e) => return Err(verteilung_weg(e)),
+                    };
+                    if let Some(frame) = angenommen {
                         // Erst ablegen, dann senden. Die Reihenfolge ist
                         // kein Zufall: hat ein anderer Socket die Sitzung
                         // uebernommen, faellt das hier auf, *bevor* ein
@@ -347,7 +361,7 @@ const fn ausklang(code: u16) -> Ausklang {
 async fn nachklang<U, S, C>(
     state: &GatewayState<U, S, C>,
     mut sitzung: Sitzung,
-    mut events: Receiver<Arc<Envelope>>,
+    mut events: Receiver<Arc<Delivery>>,
     closing: &Closing,
 ) {
     match ausklang(closing.code) {
@@ -376,9 +390,20 @@ async fn nachklang<U, S, C>(
             break "Resume-Fenster abgelaufen";
         };
         match ereignis {
-            Ok(envelope) => {
-                let Some(frame) = sitzung.annehmen(&envelope) else {
-                    continue;
+            Ok(geliefert) => {
+                let frame = match sitzung.annehmen(&geliefert).await {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => continue,
+                    // Dasselbe wie im Betrieb: ab hier waere dieser
+                    // Nachklang unvollstaendig, und zwar unsichtbar.
+                    Err(e) => {
+                        tracing::warn!(
+                            fehler = %e,
+                            session = %sitzung.session,
+                            "Nachklang kann eine Gilde nicht abonnieren",
+                        );
+                        break "Gilde nicht abonnierbar";
+                    }
                 };
                 let roh = protocol::encode(&frame);
                 match state
@@ -472,40 +497,76 @@ struct Sitzung {
     /// diese Sitzung ist.
     lease: Lease,
     user_id: Snowflake,
-    /// Die Gilden dieses Nutzers. Der Filter, der entscheidet, welche
-    /// Ereignisse diese Verbindung betreffen.
+    /// Die Gilden dieses Nutzers: der Filter, der entscheidet, welche
+    /// Lieferungen des Knotens diese Verbindung betreffen.
     ///
-    /// Mit NATS traegt diese Entscheidung das Abonnement: ein Knoten
-    /// abonniert `guild.<id>.*` einmal und verteilt lokal. Bis dahin sieht
-    /// jede Verbindung jedes Ereignis des Prozesses und wirft weg, was sie
-    /// nicht angeht — bei einem Knoten und wenigen Sockets ist das
-    /// vertretbar, bei 50.000 nicht.
+    /// Die grobe Entscheidung traegt das Abonnement — ein Knoten hoert eine
+    /// Gilde einmal, egal wie viele seiner Sockets darin sind. Die feine
+    /// bleibt hier: welcher dieser Sockets. Beides zusammen ergibt eine
+    /// Zustellung je NATS-Gilde statt einer je Client.
     guilds: HashSet<Snowflake>,
+    /// Woran dieser Knoten fuer diese Sitzung interessiert ist.
+    ///
+    /// Haengt an der Sitzung und nicht am Socket: ein Nachklang liest
+    /// weiter, und erst wenn die Sitzung endet, fallen die Abonnements
+    /// zurueck. Dass das von selbst geschieht, ist der Grund fuer einen
+    /// Wert mit `Drop` und nicht fuer zwei Aufrufe, die man vergessen kann.
+    interest: Interest,
     /// Die Sequenznummer des letzten gesendeten `DISPATCH`.
     seq: u64,
 }
 
 impl Sitzung {
-    /// Prueft, ob ein Ereignis diese Verbindung betrifft, und baut den
+    /// Prueft, ob eine Lieferung diese Verbindung betrifft, und baut den
     /// Rahmen dafuer.
-    fn annehmen(&mut self, envelope: &Envelope) -> Option<v1::Frame> {
-        let betrifft = match envelope.audience {
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`], wenn eine neu dazugekommene Gilde nicht
+    /// abonniert werden konnte. Dann hoert diese Sitzung sie nie, und das
+    /// ist ein Grund, sie zu beenden — siehe
+    /// [`close_code::EVENTS_UNAVAILABLE`].
+    async fn annehmen(&mut self, geliefert: &Delivery) -> Result<Option<v1::Frame>, Error> {
+        let betrifft = match geliefert.audience {
             Audience::User(id) => id == self.user_id,
             Audience::Guild(id) => self.guilds.contains(&id),
         };
         if !betrifft {
-            return None;
+            return Ok(None);
         }
-        // Eine neue Gilde erweitert den Filter. Sonst waere die
-        // Gildenliste auf dem Stand des IDENTIFY, und wer waehrend einer
-        // offenen Verbindung beitritt, saehe dort nichts bis zum naechsten
-        // Verbinden.
-        if let Event::GuildCreate(ref guild) = envelope.event {
-            self.guilds.insert(guild.id);
+        // Eine neue Gilde erweitert beides: den Filter dieser Verbindung
+        // und die Abonnements dieses Knotens. Ohne das erste waere die
+        // Gildenliste auf dem Stand des IDENTIFY; ohne das zweite kaeme
+        // aus der neuen Gilde ueberhaupt nichts an, denn niemand hoert
+        // sie. Wer waehrend einer offenen Verbindung beitritt, saehe dort
+        // nichts bis zum naechsten Verbinden.
+        if let Some(v1::dispatch::Event::GuildCreate(ref guild)) = geliefert.dispatch.event {
+            let id = Snowflake::from_raw(guild.id);
+            if self.guilds.insert(id) {
+                self.interest.follow_guild(id).await?;
+            }
         }
         self.seq += 1;
-        Some(protocol::dispatch(self.seq, &envelope.event))
+        Ok(Some(protocol::dispatch(
+            self.seq,
+            geliefert.dispatch.clone(),
+        )))
     }
+}
+
+/// Der Schliessgrund, wenn dieser Knoten die Subjects einer Sitzung nicht
+/// abonnieren kann.
+///
+/// Geschlossen und nicht weitergelaufen: eine Verbindung, die ihre Gilden
+/// nicht hoert, zeigt nichts und weiss es nicht. Der Client merkt am
+/// Schliesscode, dass er neu anfangen muss, und das ist der einzige
+/// ehrliche Ausgang.
+fn verteilung_weg(e: Error) -> Closing {
+    tracing::error!(fehler = %e, "Ereignisverteilung nicht erreichbar");
+    Closing::new(
+        close_code::EVENTS_UNAVAILABLE,
+        "Ereignisverteilung nicht erreichbar",
+    )
 }
 
 /// Behandelt den ersten Rahmen: `IDENTIFY` oder `RESUME`.
@@ -590,6 +651,40 @@ where
             }
         })?;
 
+    // Abonniert wird **vor** der Uebernahme, und das ist eine Abwaegung.
+    //
+    // Mit der Uebernahme hoert der alte Schreiber auf; er erfaehrt es an
+    // seinem naechsten Ablegen. Laege das Abonnement danach, gaebe es ein
+    // Zeitfenster, in dem *niemand* ablegt — der alte darf nicht mehr, der
+    // neue hoert noch nicht. Was dort entsteht, bekaeme nie eine
+    // Sequenznummer und faellt deshalb keiner Pruefung auf: genau die
+    // stille Luecke.
+    //
+    // Der Preis ist die andere Seite dieses Fensters: ein Ereignis darin
+    // kann zweimal beim Client landen, einmal aus dem Puffer und einmal
+    // frisch. Doppelt ist zugesagt — die Zustellgarantie ist
+    // at-least-once — und am Snowflake erkennbar. Lautlos fehlen ist es
+    // nicht.
+    //
+    // Die Gildenliste wird dafuer frisch gelesen und nicht mitgepuffert:
+    // wer waehrend der Unterbrechung beigetreten ist, soll danach seine
+    // Gilde sehen und sein Knoten sie hoeren. Das `GuildCreate` dazu liegt
+    // im Puffer und erweitert den Filter beim Nachspielen ohnehin —
+    // doppelt gelesen ist hier billiger als eine Sitzung, die eine Gilde
+    // nicht kennt.
+    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
+        tracing::error!(fehler = %e, "Gildenliste fuer RESUME nicht lesbar");
+        Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+    })?;
+    let mut interest = Interest::new(Arc::clone(&state.bus));
+    interest
+        .follow_user(user.id)
+        .await
+        .map_err(verteilung_weg)?;
+    for id in &guilds {
+        interest.follow_guild(*id).await.map_err(verteilung_weg)?;
+    }
+
     // Pruefen und Uebernehmen in einem Schritt. Zwei Dinge haengen daran:
     //
     // Wem eine Sitzung gehoert, entscheidet der Puffer und nicht der
@@ -640,16 +735,6 @@ where
         return ablehnen(socket).await;
     }
 
-    // Die Gildenliste wird frisch gelesen und nicht mitgepuffert: wer
-    // waehrend der Unterbrechung beigetreten ist, soll danach seine Gilde
-    // sehen. Das GuildCreate dazu liegt im Puffer und erweitert den
-    // Filter beim Nachspielen ohnehin — doppelt gelesen ist hier
-    // billiger als eine Sitzung, die eine Gilde nicht kennt.
-    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
-        tracing::error!(fehler = %e, "Gildenliste fuer RESUME nicht lesbar");
-        Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
-    })?;
-
     let weiter = rahmen.last().map_or(wieder.seq, |(seq, _)| *seq);
     let nachgespielt = rahmen.len();
     for (_, roh) in rahmen {
@@ -667,6 +752,7 @@ where
         lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
+        interest,
         seq: weiter,
     })
 }
@@ -703,12 +789,35 @@ where
             }
         })?;
 
+    // Erst folgen, dann lesen, dann READY. Die Reihenfolge ist hier der
+    // ganze Punkt, und zwar zweimal:
+    //
+    // Das persoenliche Subject kommt **vor** die Gildenliste. Tritt der
+    // Nutzer zwischen beidem einer Gilde bei, steht sie nicht in READY —
+    // aber das `GuildCreate` dazu kommt an und nimmt sie in Filter und
+    // Abonnements auf. Umgekehrt waere dieser Beitritt lautlos verloren.
+    //
+    // Und READY kommt **nach** den Abonnements. Der Client holt sein
+    // Abbild per REST, nachdem er READY gesehen hat; liegt das Abonnement
+    // davor, schliesst der Ereignisstrom lueckenlos an das Abbild an.
+    // Davor gesendet, waere jede Nachricht aus dem Zeitfenster dazwischen
+    // weder im Abbild noch im Strom — und der Client haette keinen Anlass,
+    // sie nachzuladen.
+    let mut interest = Interest::new(Arc::clone(&state.bus));
+    interest
+        .follow_user(user.id)
+        .await
+        .map_err(verteilung_weg)?;
+
     // Die Gildenliste gehoert in READY: der Client soll nach einem Rahmen
     // wissen, was er anzeigen kann, ohne eine REST-Runde zu drehen.
     let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
         tracing::error!(fehler = %e, "Gildenliste fuer READY nicht lesbar");
         Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
     })?;
+    for id in &guilds {
+        interest.follow_guild(*id).await.map_err(verteilung_weg)?;
+    }
 
     // Die Gateway-Sitzung ist nicht die Anmeldesitzung: sie gilt nur fuer
     // diesen Socket und ist der Griff, an dem ein Resume ansetzt.
@@ -751,6 +860,7 @@ where
         lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
+        interest,
         seq: protocol::READY_SEQ,
     })
 }

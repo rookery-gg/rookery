@@ -17,6 +17,7 @@ authors = ["Rookery contributors"]
 [workspace.dependencies]
 rookery-api = { path = "crates/rookery-api" }
 rookery-auth = { path = "crates/rookery-auth" }
+rookery-bus = { path = "crates/rookery-bus" }
 rookery-cache = { path = "crates/rookery-cache" }
 rookery-chat = { path = "crates/rookery-chat" }
 rookery-core = { path = "crates/rookery-core" }
@@ -25,6 +26,12 @@ rookery-id = { path = "crates/rookery-id", features = ["serde"] }
 rookery-proto = { path = "crates/rookery-proto" }
 rookery-store = { path = "crates/rookery-store" }
 argon2 = { version = "0.5", features = ["std"] }
+# 0.51 verlangt rustc 1.89, 0.50 genau unsere 1.88. Die Fassung haengt
+# damit an rust-version und nicht am Geschmack; wer sie hebt, hebt beides.
+# Nur Kern-NATS: die Vorgabemerkmale ziehen JetStream, KV, Object-Store
+# und WebSockets mit, und davon braucht niemand von uns etwas. "ring"
+# bleibt, weil die TLS-Schicht einen Kryptoanbieter verlangt.
+async-nats = { version = "0.50", default-features = false, features = ["ring"] }
 axum = { version = "0.8", features = ["ws"] }
 async-trait = "0.1"
 base64 = "0.22"
@@ -36,9 +43,12 @@ getrandom = "0.2"
 password-hash = { version = "0.5", features = ["getrandom", "std"] }
 http = "1.1"
 prost = "0.13"
-# Nur das Noetige: connection-manager zieht aio und tokio-comp mit und
-# baut abgebrochene Verbindungen selbst wieder auf. Die Vorgabemerkmale
-# (acl, streams, geospatial, script) braucht niemand von uns.
+# Nur das Noetige. connection-manager baut abgebrochene Verbindungen
+# selbst wieder auf, zieht aber tokio-comp *nicht* mit -- ohne das
+# scheitert redis intern an einem nicht erschoepfenden match, und die
+# Meldung zeigt auf redis und nicht auf diese Zeile. "script" ist fuer die
+# Lua-Skripte des Resume-Puffers; die uebrigen Vorgabemerkmale (acl,
+# streams, geospatial) braucht niemand von uns.
 redis = { version = "1.8", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros"] }

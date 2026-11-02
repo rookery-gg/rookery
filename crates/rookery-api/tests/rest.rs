@@ -12,7 +12,7 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Chat, LocalEvents};
+use rookery_chat::{Chat, RecordedEvents};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -33,7 +33,7 @@ fn app() -> Router {
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         auth.ids_shared(),
-        LocalEvents::new(),
+        Arc::new(RecordedEvents::new()),
     ));
     rookery_api::router(AppState::new(auth, chat))
 }

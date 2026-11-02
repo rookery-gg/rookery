@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rookery_core::Error;
 use rookery_id::{Generator, Snowflake};
 
-use crate::events::{Envelope, Event, LocalEvents};
+use crate::events::{Envelope, Event, EventSink};
 use crate::model::{self, Channel, ChannelKind, Guild, GuildMember, Message, Page};
 use crate::store::{ChannelStore, GuildStore, MessageStore};
 
@@ -22,7 +22,7 @@ pub struct Chat {
     channels: Arc<dyn ChannelStore>,
     messages: Arc<dyn MessageStore>,
     ids: Arc<Generator>,
-    events: LocalEvents,
+    events: Arc<dyn EventSink>,
 }
 
 impl Chat {
@@ -37,7 +37,7 @@ impl Chat {
         channels: Arc<dyn ChannelStore>,
         messages: Arc<dyn MessageStore>,
         ids: Arc<Generator>,
-        events: LocalEvents,
+        events: Arc<dyn EventSink>,
     ) -> Self {
         Self {
             guilds,
@@ -46,12 +46,6 @@ impl Chat {
             ids,
             events,
         }
-    }
-
-    /// Die Ereignisverteilung dieses Dienstes, fuer das Gateway.
-    #[must_use]
-    pub const fn events(&self) -> &LocalEvents {
-        &self.events
     }
 
     /// Der Gildenspeicher, fuer die Gildenliste in `READY`.
@@ -83,10 +77,12 @@ impl Chat {
         self.guilds.add_member(guild.id, owner_id).await?;
 
         tracing::info!(guild_id = %guild.id, owner_id = %owner_id, "Gilde angelegt");
-        self.events.publish(Envelope::to_user(
-            owner_id,
-            Event::GuildCreate(guild.clone()),
-        ));
+        self.events
+            .publish(Envelope::to_user(
+                owner_id,
+                Event::GuildCreate(guild.clone()),
+            ))
+            .await;
         Ok(guild)
     }
 
@@ -115,7 +111,8 @@ impl Chat {
         let member = self.guilds.add_member(guild_id, user_id).await?;
         tracing::info!(%guild_id, %user_id, "Gilde betreten");
         self.events
-            .publish(Envelope::to_user(user_id, Event::GuildCreate(guild)));
+            .publish(Envelope::to_user(user_id, Event::GuildCreate(guild)))
+            .await;
         Ok(member)
     }
 
@@ -174,10 +171,12 @@ impl Chat {
         };
         self.channels.insert(channel.clone()).await?;
         tracing::info!(channel_id = %channel.id, %guild_id, "Kanal angelegt");
-        self.events.publish(Envelope::to_guild(
-            guild_id,
-            Event::ChannelCreate(channel.clone()),
-        ));
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::ChannelCreate(channel.clone()),
+            ))
+            .await;
         Ok(channel)
     }
 
@@ -241,10 +240,12 @@ impl Chat {
 
         // Erst schreiben, dann verteilen. Die andere Reihenfolge wuerde
         // Clients eine Nachricht zeigen, die ein Neuladen nicht mehr findet.
-        self.events.publish(Envelope::to_guild(
-            channel.guild_id,
-            Event::MessageCreate(gespeichert.clone()),
-        ));
+        self.events
+            .publish(Envelope::to_guild(
+                channel.guild_id,
+                Event::MessageCreate(gespeichert.clone()),
+            ))
+            .await;
         Ok(gespeichert)
     }
 

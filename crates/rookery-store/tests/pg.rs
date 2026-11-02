@@ -19,7 +19,7 @@ use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
 use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
-use rookery_chat::{Channel, ChannelKind, Chat, Guild, LocalEvents, Message};
+use rookery_chat::{Channel, ChannelKind, Chat, Guild, Message, RecordedEvents};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
     PgChannelStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
@@ -121,7 +121,7 @@ impl Db {
             Arc::new(self.store.channels()),
             Arc::new(self.store.messages()),
             Arc::new(ids()),
-            LocalEvents::new(),
+            Arc::new(RecordedEvents::new()),
         )
     }
 

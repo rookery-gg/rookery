@@ -13,6 +13,7 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 prost = { workspace = true }
 rookery-auth = { workspace = true }
+rookery-bus = { workspace = true }
 rookery-chat = { workspace = true }
 rookery-core = { workspace = true, features = ["axum"] }
 rookery-id = { workspace = true }

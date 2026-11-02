@@ -93,7 +93,10 @@ fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
         content: "hallo".to_owned(),
         nonce: "abc".to_owned(),
     };
-    let f = protocol::dispatch(7, &rookery_chat::Event::MessageCreate(message.clone()));
+    let f = protocol::dispatch(
+        7,
+        rookery_bus::dispatch(&rookery_chat::Event::MessageCreate(message.clone())),
+    );
 
     assert_eq!(f.op(), v1::Opcode::Dispatch);
     assert_eq!(f.seq, 7);

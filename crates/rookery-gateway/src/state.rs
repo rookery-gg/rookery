@@ -6,8 +6,8 @@ use std::time::Duration;
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::Auth;
+use rookery_bus::EventBus;
 use rookery_chat::store::GuildStore;
-use rookery_chat::LocalEvents;
 
 use crate::resume::ResumeBuffer;
 
@@ -24,9 +24,11 @@ pub struct GatewayState<U, S, C> {
     pub guilds: Arc<dyn GuildStore>,
     /// Woraus die `DISPATCH`-Rahmen kommen.
     ///
-    /// Reicht genau so weit wie ein Prozess; siehe
-    /// `rookery_chat::events`.
-    pub events: LocalEvents,
+    /// Zwei Dinge haengen daran, und beide gehen ueber "zustellen" hinaus:
+    /// woran dieser Knoten ueberhaupt interessiert ist (ein Abonnement je
+    /// Gilde, nicht je Client), und ob die Verteilung aus dem Prozess
+    /// herausreicht. `rookery_bus::NatsBus` tut es, `LocalBus` nicht.
+    pub bus: Arc<dyn EventBus>,
     /// Die Ablage, aus der ein `RESUME` nachspielt.
     ///
     /// Ohne geteilte Ablage gelingt ein Resume nur auf demselben Knoten —
@@ -54,7 +56,7 @@ where
     pub const fn new(
         auth: Arc<Auth<U, S, C>>,
         guilds: Arc<dyn GuildStore>,
-        events: LocalEvents,
+        bus: Arc<dyn EventBus>,
         resume: Arc<dyn ResumeBuffer>,
         heartbeat_interval: Duration,
         resume_window: Duration,
@@ -63,7 +65,7 @@ where
         Self {
             auth,
             guilds,
-            events,
+            bus,
             resume,
             heartbeat_interval,
             resume_window,
@@ -77,7 +79,7 @@ impl<U, S, C> Clone for GatewayState<U, S, C> {
         Self {
             auth: Arc::clone(&self.auth),
             guilds: Arc::clone(&self.guilds),
-            events: self.events.clone(),
+            bus: Arc::clone(&self.bus),
             resume: Arc::clone(&self.resume),
             heartbeat_interval: self.heartbeat_interval,
             resume_window: self.resume_window,

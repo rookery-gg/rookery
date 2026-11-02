@@ -4,8 +4,6 @@
 //! ist. Was einen Socket braucht, steht in `connection`.
 
 use prost::Message as _;
-use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
-use rookery_chat::Event;
 use rookery_core::Error;
 use rookery_id::Snowflake;
 use rookery_proto::v1;
@@ -46,6 +44,15 @@ pub mod close_code {
     /// hier nichts tun: er hat die Uebernahme selbst veranlasst, und wenn
     /// nicht, ist sein Token woanders im Einsatz.
     pub const SESSION_SUPERSEDED: u16 = 4012;
+    /// Dieser Knoten kann die Subjects dieser Sitzung nicht abonnieren.
+    ///
+    /// Eigene Nummer, weil der Fall eigen ist: die Verbindung steht, der
+    /// Client hat nichts falsch gemacht, und trotzdem wuerde sie nichts
+    /// zeigen und es nicht wissen. Sie offen zu lassen waere das
+    /// Schlimmste von beidem. Ein Resume darauf gelingt nicht — die
+    /// Sitzung wird weggeworfen, denn ein Nachklang, der eine Gilde nicht
+    /// hoert, legt lueckenlose Nummern ab und unterschlaegt den Rest.
+    pub const EVENTS_UNAVAILABLE: u16 = 4013;
 }
 
 /// Die einzige Protokollversion.
@@ -207,72 +214,18 @@ pub fn ready(
     }
 }
 
-/// Ein `DISPATCH` aus einem Ereignis des Chat-Dienstes.
+/// `DISPATCH`: ein Ereignis mit seiner Sequenznummer.
 ///
-/// Hier und nur hier treffen Domaenenmodell und Drahtform aufeinander. Die
-/// Felder, die das Schema schon hat und der Dienst noch nicht fuellt —
-/// Anhaenge, Embeds, Reaktionen, Erwaehnungen, `edited_at_ms` —, bleiben
-/// leer; jedes davon ist ein eigener Schritt.
+/// Das Ereignis kommt schon in Drahtform herein — gebracht hat es dorthin
+/// `rookery_bus`, einmal beim Veroeffentlichen. Hier kommt nur die Nummer
+/// dazu, und die ist je Sitzung eine andere: darum traegt der Bus
+/// `Dispatch` und nicht `Frame`.
 #[must_use]
-pub fn dispatch(seq: u64, event: &Event) -> v1::Frame {
-    let payload = match event {
-        Event::MessageCreate(m) => v1::dispatch::Event::MessageCreate(message(m)),
-        Event::GuildCreate(g) => v1::dispatch::Event::GuildCreate(guild(g)),
-        Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
-    };
+pub fn dispatch(seq: u64, dispatch: v1::Dispatch) -> v1::Frame {
     v1::Frame {
         op: v1::Opcode::Dispatch as i32,
         seq,
-        payload: Some(v1::frame::Payload::Dispatch(v1::Dispatch {
-            event: Some(payload),
-        })),
-    }
-}
-
-/// Eine Nachricht in der Drahtform.
-fn message(m: &Message) -> v1::Message {
-    v1::Message {
-        id: m.id.raw(),
-        channel_id: m.channel_id.raw(),
-        guild_id: m.guild_id.raw(),
-        author_id: m.author_id.raw(),
-        kind: v1::MessageKind::Default as i32,
-        content: m.content.clone(),
-        nonce: m.nonce.clone(),
-        ..v1::Message::default()
-    }
-}
-
-/// Eine Gilde in der Drahtform.
-fn guild(g: &Guild) -> v1::Guild {
-    v1::Guild {
-        id: g.id.raw(),
-        name: g.name.clone(),
-        owner_id: g.owner_id.raw(),
-    }
-}
-
-/// Ein Kanal in der Drahtform.
-fn channel(c: &Channel) -> v1::Channel {
-    v1::Channel {
-        id: c.id.raw(),
-        guild_id: c.guild_id.raw(),
-        kind: channel_kind(c.kind) as i32,
-        name: c.name.clone(),
-        position: c.position,
-    }
-}
-
-/// Die Kanalart in der Drahtform.
-///
-/// Die Zahlen sind auf beiden Seiten dieselben; die Umrechnung steht
-/// trotzdem ausgeschrieben da, damit ein neuer Wert in einem der beiden Enums
-/// einen Uebersetzungsfehler ergibt und nicht eine stille Falschabbildung.
-const fn channel_kind(kind: ChannelKind) -> v1::ChannelKind {
-    match kind {
-        ChannelKind::Text => v1::ChannelKind::Text,
-        ChannelKind::Voice => v1::ChannelKind::Voice,
-        ChannelKind::Category => v1::ChannelKind::Category,
+        payload: Some(v1::frame::Payload::Dispatch(dispatch)),
     }
 }
 

@@ -58,6 +58,15 @@ pub struct Config {
     /// hinter einem Lastverteiler landet der zweite Versuch mit einiger
     /// Wahrscheinlichkeit beim anderen und bekommt `INVALID_SESSION`.
     pub redis_url: Option<String>,
+    /// Verbindung zu NATS, zum Beispiel
+    /// `nats://rookery:geheim@bus.example.com:4222`.
+    ///
+    /// Fehlt der Wert, bleibt die Ereignisverteilung im Prozess. Dann
+    /// bekommt ein Gateway-Prozess ohne REST-API daneben kein einziges
+    /// `DISPATCH` — er kann sich anmelden und Kanaele lesen, aber nichts
+    /// von dem sehen, was gerade geschrieben wird. Mit dem Wert fallen die
+    /// beiden Haelften auseinander, und zwar auf beliebig viele Maschinen.
+    pub nats_url: Option<String>,
     /// So viele Rahmen haelt der Resume-Puffer je Sitzung vor.
     ///
     /// Die Zahl begrenzt, *wie viel* nachgeholt werden kann,
@@ -89,6 +98,7 @@ impl Default for Config {
             log_json: false,
             database_url: None,
             redis_url: None,
+            nats_url: None,
             resume_buffer: 1000,
             database_max_connections: 10,
         }
@@ -188,6 +198,7 @@ impl Config {
             log_json: parse_bool(&env, "LOG_JSON", fallback.log_json)?,
             database_url: env.get("DATABASE_URL").cloned(),
             redis_url: env.get("REDIS_URL").cloned(),
+            nats_url: env.get("NATS_URL").cloned(),
             resume_buffer: parse(&env, "RESUME_BUFFER", fallback.resume_buffer)?,
             database_max_connections: parse(
                 &env,

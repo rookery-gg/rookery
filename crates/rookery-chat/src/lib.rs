@@ -16,7 +16,12 @@
 //!   mit eigener Drahtform; `rookery.v1.Message` hat die Felder schon.
 //! - **Direktnachrichten.** Das sind Kanaele ohne Gilde, und daran haengen
 //!   `guild_id`-Felder in Modell und Datenbank, die heute nie leer sind.
-//! - **Mehr als ein Knoten.** Siehe [`events`].
+//! - **Presence, Typing, Voice-States.** Die Subjects dafuer stehen in
+//!   der Protokollbeschreibung, die Ereignisse hier noch nicht.
+//!
+//! Mehr als ein Knoten geht: [`events`] sagt nur, was passiert ist und
+//! wen es betrifft, und `rookery-bus` traegt es ueber NATS zu den
+//! anderen Prozessen.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -27,6 +32,6 @@ pub mod store;
 
 mod service;
 
-pub use events::{Audience, Envelope, Event, LocalEvents};
+pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{Channel, ChannelKind, Guild, GuildMember, Message, Page};
 pub use service::Chat;
