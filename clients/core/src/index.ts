@@ -13,8 +13,11 @@ export { ApiError, ClientError, istApiFehler, istClientFehler } from "./fehler";
 export type { Problem } from "./fehler";
 export {
   BILD_ARTEN,
+  direktbeschriftung,
   ersterKanal,
   istBetretbar,
+  istOhneServer,
+  kurzeId,
   MAX_BANNER_BYTES,
   MAX_ICON_BYTES,
   neueNonce,
@@ -22,13 +25,17 @@ export {
 } from "./rest";
 export type {
   Channel,
+  ChannelSettings,
   CreateChannel,
+  CreateGroupDm,
   CreateGuild,
   Guild,
   GuildTemplate,
   LoginResponse,
   Message,
   Page,
+  Relationship,
+  RelationshipState,
   RestOptions,
   Snowflake,
   TemplateCategory,
@@ -37,7 +44,7 @@ export type {
 export { closeCode, Gateway } from "./gateway";
 export type { GatewayOptions, GatewayStatus } from "./gateway";
 export { alsBigint, alsSnowflake, entstanden, ROOKERY_EPOCH_MS } from "./ids";
-export { erzeugeSpeicher, jungerAls } from "./speicher";
+export { erzeugeSpeicher, jungerAls, offenerKanal } from "./speicher";
 export type { GildeAenderung, Speicher, SpeicherZustand } from "./speicher";
 export { ohneAblage, Sitzung } from "./sitzung";
 export type { Ablage, SitzungOptions } from "./sitzung";

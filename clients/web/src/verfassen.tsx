@@ -6,22 +6,41 @@
 // schickt, Shift+Enter bricht die Zeile um -- und eine ehrliche
 // Fehlermeldung, wenn der Server ablehnt.
 
-import { istApiFehler } from "@rookery/client-core";
+import {
+  direktbeschriftung,
+  istApiFehler,
+  istOhneServer,
+  offenerKanal,
+} from "@rookery/client-core";
 import { useState, type KeyboardEvent } from "react";
 
 import { sitzung, useSpeicher } from "./sitzung";
 
 export function Verfassen() {
   const kanal = useSpeicher((z) => z.offen.kanal);
-  const kanaele = useSpeicher((z) => z.kanaele);
-  const offen = useSpeicher((z) => z.offen.gilde);
+  const offener = useSpeicher(offenerKanal);
+  const leute = useSpeicher((z) => z.leute);
+  const ich = useSpeicher((z) => z.nutzer);
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
 
+  // Die Anrede nennt, wohin es geht. Ein Kanal ohne Server hat keinen
+  // Namen, der danebenstehen koennte -- darum derselbe Weg zur
+  // Beschriftung wie in der Spalte und im Kopf.
+  //
+  // Eine Erwaehnung schreibt man heute als `<@ID>`. Es gibt **keine**
+  // Auswahlliste dafuer, und das hat einen Grund: die braeuchte die
+  // Mitglieder des Servers, und dafuer gibt es keinen Weg in der API --
+  // `GET /guilds/{id}/members` ist noch nicht gebaut. Eine Liste, die nur
+  // in Direktnachrichten erscheint, waere ein Unterschied, der wie ein
+  // Fehler aussieht; also gibt es sie nirgends, bis es sie ueberall geben
+  // kann.
   const name =
-    offen === null || kanal === null
+    offener === undefined || ich === null
       ? null
-      : (kanaele[offen]?.find((k) => k.id === kanal)?.name ?? null);
+      : istOhneServer(offener)
+        ? direktbeschriftung(offener, ich.id, (id) => leute[id]?.display_name)
+        : `#${offener.name}`;
 
   async function schicken() {
     const inhalt = text.trim();
@@ -52,7 +71,7 @@ export function Verfassen() {
         rows={1}
         value={text}
         disabled={kanal === null}
-        placeholder={name === null ? "Kein Kanal offen" : `Nachricht an #${name}`}
+        placeholder={name === null ? "Kein Kanal offen" : `Nachricht an ${name}`}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={taste}
       />

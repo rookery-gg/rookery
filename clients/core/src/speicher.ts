@@ -14,7 +14,14 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { immer } from "zustand/middleware/immer";
 
 import type { GatewayStatus } from "./gateway";
-import type { Channel, Guild, Message, Snowflake, User } from "./rest";
+import type {
+  Channel,
+  Guild,
+  Message,
+  Relationship,
+  Snowflake,
+  User,
+} from "./rest";
 
 /**
  * Was ein `guildUpdate` am Eintrag einer Gilde aendert.
@@ -49,9 +56,53 @@ export interface SpeicherZustand {
    * Server, den es nicht gibt; siehe `kanalDazu`.
    */
   kanaele: Record<Snowflake, Channel[]>;
+  /**
+   * Kanaele **ohne** Server, je ID: Direktnachrichten und Gruppen.
+   *
+   * Eine eigene Ablage neben `kanaele` und kein Eintrag unter einem
+   * erfundenen Serverschluessel. Flach nach ID und nicht als Liste, weil
+   * `dmKanalDazu` aus einem Ereignis kommt und nur die ID kennt.
+   */
+  dmKanaele: Record<Snowflake, Channel>;
+  /** Anzeigereihenfolge der Kanaele ohne Server, aeltester zuerst. */
+  dmFolge: Snowflake[];
+  /**
+   * Meine Beziehungen, geschluesselt nach dem **anderen**.
+   *
+   * Nach `other_id` und nicht nach einer eigenen ID: zwischen zwei Nutzern
+   * gibt es genau eine Beziehung aus meiner Sicht, und jede Frage der
+   * Oberflaeche lautet "was ist zwischen mir und dem da". `user_id` ist in
+   * jeder Zeile hier dieselbe -- ich.
+   */
+  beziehungen: Record<Snowflake, Relationship>;
+  /**
+   * Nutzer, deren Namen bekannt sind: ich, Freunde, Teilnehmer meiner
+   * Gruppen, Autoren gelesener Nachrichten.
+   *
+   * Ein Vorrat und keine Zusage auf Vollstaendigkeit. Wer hier fehlt, wird
+   * mit gekuerzter ID angezeigt und nicht mit einem geratenen Namen.
+   */
+  leute: Record<Snowflake, User>;
+  /**
+   * Meine stummen Kanaele.
+   *
+   * Nur die stummen stehen darin, und der Wert ist immer `true` -- das ist
+   * die Form, in der der Server sie liefert (eine Liste von IDs), und ein
+   * `false` je lautem Kanal waere eine Zeile je Kanal der Welt.
+   */
+  stumm: Record<Snowflake, true>;
+  /** Die angepinnten Nachrichten je Kanal, neueste zuerst. */
+  pins: Record<Snowflake, Message[]>;
   /** Nachrichten je Kanal, aelteste zuerst. */
   nachrichten: Record<Snowflake, Message[]>;
-  /** Was gerade offen ist. */
+  /**
+   * Was gerade offen ist.
+   *
+   * `gilde === null` heisst: kein Server offen. Dann zeigt die Oberflaeche
+   * die Direktnachrichten, und `kanal` ist entweder einer von ihnen oder
+   * `null`. Ein eigenes Feld fuer "welche Ansicht" braucht es dafuer nicht
+   * -- es waere ein zweiter Zustand, der mit diesem auseinanderlaufen kann.
+   */
   offen: { gilde: Snowflake | null; kanal: Snowflake | null };
   status: GatewayStatus;
 
@@ -61,6 +112,19 @@ export interface SpeicherZustand {
   gildeAendern: (id: Snowflake, aenderung: GildeAenderung) => void;
   setKanaele: (guildId: Snowflake, kanaele: Channel[]) => void;
   kanalDazu: (kanal: Channel) => void;
+  setDmKanaele: (kanaele: Channel[]) => void;
+  /** Legt einen Kanal ohne Server an oder ersetzt ihn. */
+  dmKanalDazu: (kanal: Channel) => void;
+  dmKanalWeg: (channelId: Snowflake) => void;
+  setBeziehungen: (beziehungen: Relationship[]) => void;
+  beziehungDazu: (beziehung: Relationship) => void;
+  beziehungWeg: (otherId: Snowflake) => void;
+  leuteDazu: (leute: User[]) => void;
+  setStumm: (channelIds: Snowflake[]) => void;
+  stummSetzen: (channelId: Snowflake, muted: boolean) => void;
+  setPins: (channelId: Snowflake, pins: Message[]) => void;
+  /** Traegt einen Pin ein oder nimmt ihn heraus, in beiden Ablagen. */
+  pinSetzen: (channelId: Snowflake, messageId: Snowflake, pinned: boolean) => void;
   setNachrichten: (channelId: Snowflake, nachrichten: Message[]) => void;
   nachrichtDazu: (nachricht: Message) => void;
   oeffnen: (gilde: Snowflake | null, kanal: Snowflake | null) => void;
@@ -76,6 +140,12 @@ const LEER = {
   gilden: {},
   gildenFolge: [],
   kanaele: {},
+  dmKanaele: {},
+  dmFolge: [],
+  beziehungen: {},
+  leute: {},
+  stumm: {},
+  pins: {},
   nachrichten: {},
   offen: { gilde: null, kanal: null },
 } satisfies Omit<
@@ -87,6 +157,17 @@ const LEER = {
   | "gildeAendern"
   | "setKanaele"
   | "kanalDazu"
+  | "setDmKanaele"
+  | "dmKanalDazu"
+  | "dmKanalWeg"
+  | "setBeziehungen"
+  | "beziehungDazu"
+  | "beziehungWeg"
+  | "leuteDazu"
+  | "setStumm"
+  | "stummSetzen"
+  | "setPins"
+  | "pinSetzen"
   | "setNachrichten"
   | "nachrichtDazu"
   | "oeffnen"
@@ -158,25 +239,119 @@ export function erzeugeSpeicher(): Speicher {
           z.kanaele[guildId] = kanaele;
         }),
 
-      // Ein Kanal ohne Server wird hier **nicht** einsortiert, und das ist
-      // die sichtbare Luecke und kein `?? "0"`: `kanaele` ist nach Server
-      // geschluesselt, und ein Kanal ohne Server hat keinen. Unter `"0"`
-      // oder `"undefined"` stuende er in einer Kanalliste, die zu keinem
-      // Server gehoert -- und die Kanalspalte wuerde ihn dort anzeigen, wo
-      // er nicht hingehoert.
+      // Ein Kanal ohne Server wird hier **nicht** einsortiert und auch
+      // nicht unter `"0"` abgelegt: `kanaele` ist nach Server
+      // geschluesselt, und ein Kanal ohne Server hat keinen. Er gehoert
+      // nach `dmKanaele`, und dorthin bringt ihn `dmKanalDazu`.
       //
-      // Er gehoert in eine eigene Ablage neben `kanaele`, zusammen mit dem
-      // Weg, auf dem er entsteht (`POST /api/v1/users/@me/channels`) und
-      // dem Ereignis, das ihn ankuendigt (`DM_CHANNEL_CREATE`). Beides baut
-      // ein naechster Schritt; bis dahin kann es keinen solchen Kanal
-      // geben, und stillschweigend wegzuwerfen, was es nicht gibt, ist
-      // ehrlicher als ein Platz, auf dem er falsch liegt.
+      // Hier wird er weggelassen und nicht umgeleitet. Ein `kanalDazu`,
+      // das je nach Feld in die eine oder andere Ablage schreibt, waere
+      // bequem und genau die Stelle, an der ein Aufrufer nicht mehr weiss,
+      // was er eigentlich eintraegt. Die beiden Wege sind getrennt, weil
+      // die beiden Arten von Kanal getrennt sind.
       kanalDazu: (kanal) =>
         set((z) => {
           const server = kanal.guild_id;
           if (server === undefined) return;
           const liste = (z.kanaele[server] ??= []);
           if (!liste.some((k) => k.id === kanal.id)) liste.push(kanal);
+        }),
+
+      setDmKanaele: (kanaele) =>
+        set((z) => {
+          z.dmKanaele = {};
+          z.dmFolge = [];
+          for (const k of kanaele) {
+            z.dmKanaele[k.id] = k;
+            z.dmFolge.push(k.id);
+          }
+        }),
+
+      // Ein Kanal **mit** Server gehoert hier nicht herein und wird
+      // weggelassen statt stillschweigend einsortiert: die Ablage ist nach
+      // ihrer Bedeutung geschnitten, nicht nach ihrer Form, und ein
+      // Server-Kanal in `dmKanaele` stuende in der Liste der Gespraeche.
+      dmKanalDazu: (kanal) =>
+        set((z) => {
+          if (kanal.guild_id !== undefined) return;
+          const neu = z.dmKanaele[kanal.id] === undefined;
+          z.dmKanaele[kanal.id] = kanal;
+          if (neu) z.dmFolge.push(kanal.id);
+        }),
+
+      // Was dabei **nicht** passiert: der Verlauf unter `nachrichten`
+      // bleibt stehen. Ein verlassener Gruppenkanal verschwindet aus der
+      // Liste, aber wer ihn in diesem Moment offen hat, soll nicht auf
+      // einen leeren Bildschirm sehen; beim naechsten Laden ist er weg.
+      dmKanalWeg: (channelId) =>
+        set((z) => {
+          delete z.dmKanaele[channelId];
+          z.dmFolge = z.dmFolge.filter((id) => id !== channelId);
+        }),
+
+      setBeziehungen: (beziehungen) =>
+        set((z) => {
+          z.beziehungen = {};
+          for (const b of beziehungen) z.beziehungen[b.other_id] = b;
+        }),
+
+      beziehungDazu: (beziehung) =>
+        set((z) => {
+          z.beziehungen[beziehung.other_id] = beziehung;
+        }),
+
+      beziehungWeg: (otherId) =>
+        set((z) => {
+          delete z.beziehungen[otherId];
+        }),
+
+      leuteDazu: (leute) =>
+        set((z) => {
+          for (const n of leute) z.leute[n.id] = n;
+        }),
+
+      setStumm: (channelIds) =>
+        set((z) => {
+          z.stumm = {};
+          for (const id of channelIds) z.stumm[id] = true;
+        }),
+
+      // Laut ist die Abwesenheit des Eintrags und nicht `false`: so sagt
+      // `z.stumm[id] === true` dasselbe wie `id in z.stumm`, und es gibt
+      // keinen dritten Zustand, der aussieht wie ein vierter.
+      stummSetzen: (channelId, muted) =>
+        set((z) => {
+          if (muted) z.stumm[channelId] = true;
+          else delete z.stumm[channelId];
+        }),
+
+      setPins: (channelId, pins) =>
+        set((z) => {
+          z.pins[channelId] = pins;
+        }),
+
+      // Zwei Ablagen, ein Vorgang: die Pinnwand des Kanals und das Bit an
+      // der Nachricht im Verlauf. Beide zu fuehren ist kein Doppel --
+      // `pins` traegt auch Nachrichten, die im geladenen Verlauf gar nicht
+      // vorkommen, und der Verlauf zeigt die Nadel an einer Nachricht, die
+      // niemand in der Pinnwand aufgeschlagen hat.
+      pinSetzen: (channelId, messageId, pinned) =>
+        set((z) => {
+          const verlauf = z.nachrichten[channelId];
+          const nachricht = verlauf?.find((m) => m.id === messageId);
+          if (nachricht !== undefined) nachricht.pinned = pinned;
+
+          const liste = (z.pins[channelId] ??= []);
+          if (!pinned) {
+            z.pins[channelId] = liste.filter((m) => m.id !== messageId);
+            return;
+          }
+          if (liste.some((m) => m.id === messageId)) return;
+          // Nur eintragen, was wir haben: ohne die Nachricht waere es eine
+          // Zeile ohne Text. Fehlt sie, bleibt die Pinnwand unveraendert
+          // und wird beim Aufschlagen neu geholt.
+          if (nachricht === undefined) return;
+          liste.unshift({ ...nachricht, pinned: true });
         }),
 
       setNachrichten: (channelId, nachrichten) =>
@@ -226,6 +401,24 @@ export function erzeugeSpeicher(): Speicher {
         }),
     })),
   );
+}
+
+/**
+ * Der offene Kanal -- aus einem Server oder aus den Direktnachrichten.
+ *
+ * Eine Funktion und keine zweite Ablage: wo der Kanal liegt, sagt
+ * `offen.gilde`, und eine dritte Stelle, die "der offene Kanal" nennt,
+ * waere die, die nach einem `dmKanalWeg` noch auf ihn zeigt.
+ *
+ * `undefined`, wenn nichts offen ist -- und auch dann, wenn ein Kanal
+ * offen ist, den dieser Client noch nicht geladen hat. Das ist kein
+ * Fehler, sondern der Moment zwischen dem Klick und der Antwort.
+ */
+export function offenerKanal(z: SpeicherZustand): Channel | undefined {
+  const { gilde, kanal } = z.offen;
+  if (kanal === null) return undefined;
+  if (gilde === null) return z.dmKanaele[kanal];
+  return z.kanaele[gilde]?.find((k) => k.id === kanal);
 }
 
 /** Ob `a` spaeter entstanden ist als `b`. Beide sind Dezimalzahlen als Text. */
