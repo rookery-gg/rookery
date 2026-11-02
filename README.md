@@ -200,6 +200,46 @@ Meilisearch, LiveKit und coturn mit. Er ist nicht für den Produktivbetrieb
 gedacht: ein einzelner Scylla-Knoten, keine TLS-Terminierung, Secrets im
 Klartext.
 
+## Betrieb
+
+Es läuft eine Installation auf Proxmox-Containern, einer je Dienst:
+
+| Container | Name                    | Was darin läuft               |
+| --------- | ----------------------- | ----------------------------- |
+| 27083     | `rookery.crat.ch`       | nginx mit dem Web-Client      |
+| 27084     | `api.rookery.crat.ch`   | `rookery-server` (8080, 8081) |
+| 27085     | `db.rookery.crat.ch`    | PostgreSQL 17                 |
+| 27086     | `cache.rookery.crat.ch` | Redis                         |
+| 27087     | `bus.rookery.crat.ch`   | NATS                          |
+
+Nach aussen zeigt nur `rookery.crat.ch`; davor steht ein Nginx Proxy
+Manager mit dem Zertifikat. Die anderen vier bleiben im internen Netz —
+PostgreSQL, Redis und NATS haben dort nichts verloren, und die API ist
+über denselben Ursprung erreichbar.
+
+Das ist kein Nebenaspekt, sondern die Bedingung: `rookery-server` schickt
+keine CORS-Köpfe. Oberfläche, API und Gateway müssen deshalb unter
+**einem** Ursprung liegen. Der nginx auf 27083 leitet `/api` und
+`/gateway` nach 27084 weiter — genau so, wie es `clients/web/vite.config.ts`
+im Entwicklungsbetrieb tut. Läuft beides auseinander, zeigt sich der
+Fehler erst nach der Auslieferung.
+
+Den Web-Client liefert `deploy/webclient.sh` aus. Gebaut wird lokal, der
+Container braucht weder Node noch pnpm:
+
+```bash
+deploy/webclient.sh
+CTID=27083 NODE=root@192.168.27.10 deploy/webclient.sh   # oder woanders hin
+```
+
+Der Lauf ist wiederholbar, tauscht das Verzeichnis erst nach dem
+erfolgreichen Entpacken und prüft am Ende Oberfläche, SPA-Rückfall, API
+und WebSocket vom Container aus. Die nginx-Konfiguration steht daneben in
+`deploy/webclient.nginx.conf`.
+
+Für `rookery-server` gibt es das noch nicht — der wird auf 27084 von Hand
+gebaut und gestartet. Dass das in die CI gehört, ist bekannt und offen.
+
 ## IDs
 
 Jedes Objekt trägt eine Snowflake: 42 Bit Millisekunden seit dem
