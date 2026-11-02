@@ -9,6 +9,8 @@ use rookery_auth::Auth;
 use rookery_chat::store::GuildStore;
 use rookery_chat::LocalEvents;
 
+use crate::resume::ResumeBuffer;
+
 /// Was jede Verbindung zur Hand hat.
 pub struct GatewayState<U, S, C> {
     /// Der Anmeldedienst; prueft das Token aus `IDENTIFY`.
@@ -25,6 +27,14 @@ pub struct GatewayState<U, S, C> {
     /// Reicht genau so weit wie ein Prozess; siehe
     /// `rookery_chat::events`.
     pub events: LocalEvents,
+    /// Die Ablage, aus der ein `RESUME` nachspielt.
+    ///
+    /// Ohne geteilte Ablage gelingt ein Resume nur auf demselben Knoten —
+    /// `MemoryResumeBuffer` reicht fuer einen Prozess, die Redis-Fassung
+    /// fuer alle. Dass der Zustand nicht entscheidet, welche es ist,
+    /// gehoert zum Zweck: der Unterschied darf sich nirgends sonst
+    /// bemerkbar machen.
+    pub resume: Arc<dyn ResumeBuffer>,
     /// Abstand, den der Server dem Client in `HELLO` nennt.
     pub heartbeat_interval: Duration,
     /// Wie lange ein Resume moeglich waere. Steht in `READY`.
@@ -45,6 +55,7 @@ where
         auth: Arc<Auth<U, S, C>>,
         guilds: Arc<dyn GuildStore>,
         events: LocalEvents,
+        resume: Arc<dyn ResumeBuffer>,
         heartbeat_interval: Duration,
         resume_window: Duration,
         node: String,
@@ -53,6 +64,7 @@ where
             auth,
             guilds,
             events,
+            resume,
             heartbeat_interval,
             resume_window,
             node,
@@ -66,6 +78,7 @@ impl<U, S, C> Clone for GatewayState<U, S, C> {
             auth: Arc::clone(&self.auth),
             guilds: Arc::clone(&self.guilds),
             events: self.events.clone(),
+            resume: Arc::clone(&self.resume),
             heartbeat_interval: self.heartbeat_interval,
             resume_window: self.resume_window,
             node: self.node.clone(),

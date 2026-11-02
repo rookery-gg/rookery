@@ -50,6 +50,22 @@ pub struct Config {
     /// Arbeitsspeicher: brauchbar zum Ausprobieren, beim Neustart ist alles
     /// weg, und mehr als ein Prozess geht nicht.
     pub database_url: Option<String>,
+    /// Verbindung zu Redis, zum Beispiel
+    /// `redis://:geheim@cache.example.com:6379`.
+    ///
+    /// Fehlt der Wert, liegt der Resume-Puffer im Arbeitsspeicher. Dann
+    /// gelingt ein Resume nur gegen denselben Prozess — mit zwei Knoten
+    /// hinter einem Lastverteiler landet der zweite Versuch mit einiger
+    /// Wahrscheinlichkeit beim anderen und bekommt `INVALID_SESSION`.
+    pub redis_url: Option<String>,
+    /// So viele Rahmen haelt der Resume-Puffer je Sitzung vor.
+    ///
+    /// Die Zahl begrenzt, *wie viel* nachgeholt werden kann,
+    /// [`Config::resume_window`] begrenzt, *wie lange*. Beides muss
+    /// zusammenpassen: 1000 Rahmen in zwei Minuten sind ueber acht
+    /// Ereignisse je Sekunde fuer eine einzelne Verbindung, und wer darueber
+    /// liegt, laedt besser per REST nach als dass der Puffer waechst.
+    pub resume_buffer: usize,
     /// Obergrenze des Verbindungspools je Prozess.
     ///
     /// Die Zahl zaehlt pro Instanz, nicht pro Cluster: PostgreSQL vertraegt
@@ -72,6 +88,8 @@ impl Default for Config {
             log_filter: "info".to_owned(),
             log_json: false,
             database_url: None,
+            redis_url: None,
+            resume_buffer: 1000,
             database_max_connections: 10,
         }
     }
@@ -169,6 +187,8 @@ impl Config {
             log_filter: env.get("LOG").cloned().unwrap_or(fallback.log_filter),
             log_json: parse_bool(&env, "LOG_JSON", fallback.log_json)?,
             database_url: env.get("DATABASE_URL").cloned(),
+            redis_url: env.get("REDIS_URL").cloned(),
+            resume_buffer: parse(&env, "RESUME_BUFFER", fallback.resume_buffer)?,
             database_max_connections: parse(
                 &env,
                 "DATABASE_MAX_CONNECTIONS",
@@ -206,6 +226,18 @@ impl Config {
                     "mindestens das Doppelte des Heartbeat-Intervalls ({} s)",
                     (beat * 2).as_secs()
                 ),
+            });
+        }
+        // Die Untergrenze ist nicht Zierde: ein Puffer der Laenge 0 wuerde
+        // jedes Resume scheitern lassen, aber erst zur Laufzeit und ohne
+        // dass jemand den Zusammenhang sieht. Die Obergrenze haelt den
+        // Speicherverbrauch je Sitzung in Sicht — 10 000 Rahmen mal
+        // tausende Sitzungen sind Gigabytes in Redis.
+        if self.resume_buffer == 0 || self.resume_buffer > 10_000 {
+            return Err(ConfigError::OutOfRange {
+                key: "RESUME_BUFFER".to_owned(),
+                value: self.resume_buffer.to_string(),
+                allowed: "1..=10000".to_owned(),
             });
         }
         if self.database_max_connections == 0 || self.database_max_connections > 1000 {

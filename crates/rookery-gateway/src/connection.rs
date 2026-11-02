@@ -15,6 +15,7 @@ use rookery_proto::v1;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::protocol::{self, close_code, Closing, Params};
+use crate::resume::{gap_within, Replay};
 use crate::state::GatewayState;
 
 /// Nimmt die Verbindung an — oder lehnt sie ab, bevor der Socket steht.
@@ -91,7 +92,7 @@ where
     // sich nie identifiziert, kostet trotzdem einen Dateideskriptor, und das
     // ist der billigste Weg, einen Gateway-Knoten zu fuellen.
     let mut sitzung = match recv(socket, state.heartbeat_interval).await? {
-        Incoming::Frame(frame) => identify(socket, state, &frame).await?,
+        Incoming::Frame(frame) => anmelden(socket, state, &frame).await?,
         Incoming::Pong => {
             return Err(Closing::new(
                 close_code::NOT_AUTHENTICATED,
@@ -131,16 +132,38 @@ where
             ereignis = events.recv() => match ereignis {
                 Ok(envelope) => {
                     if let Some(frame) = sitzung.annehmen(&envelope) {
-                        send(socket, &frame).await?;
+                        // Erst ablegen, dann senden, und ein misslungenes
+                        // Ablegen hindert das Senden nicht: der Client
+                        // bekommt den Rahmen, nur fortsetzen laesst sich
+                        // die Sitzung ab hier nicht mehr lueckenlos. Dass
+                        // das Loch nicht stillschweigend durchgeht,
+                        // sichert `gap_within` beim Nachspielen — nicht
+                        // die Annahme, dass hier nichts schiefgeht.
+                        let roh = protocol::encode(&frame);
+                        if let Err(e) = state
+                            .resume
+                            .append(sitzung.session, sitzung.seq, &roh)
+                            .await
+                        {
+                            tracing::warn!(
+                                fehler = %e,
+                                session = %sitzung.session,
+                                seq = sitzung.seq,
+                                "Rahmen nicht im Resume-Puffer abgelegt",
+                            );
+                        }
+                        send_raw(socket, roh).await?;
                     }
                 }
                 Err(RecvError::Lagged(verpasst)) => {
-                    // Der Client hat zu langsam gelesen. Nachspielen koennte
-                    // nur der Resume-Puffer, und der liegt in Redis und ist
-                    // noch nicht gebaut. Ein ehrliches INVALID_SESSION ist
-                    // besser als eine Verbindung, die stillschweigend
-                    // Nachrichten unterschlaegt: danach identifiziert der
-                    // Client neu und laedt per REST nach.
+                    // Der Client hat zu langsam gelesen. Der Resume-Puffer
+                    // hilft hier nicht, und das ist kein Mangel: er haelt,
+                    // was diese Sitzung gesendet hat, und genau diese
+                    // Ereignisse hat sie nie gesendet. Verloren gingen sie
+                    // vor dem Ablegen, in der Verteilung. Ein ehrliches
+                    // INVALID_SESSION ist besser als eine Verbindung, die
+                    // stillschweigend Nachrichten unterschlaegt: danach
+                    // identifiziert der Client neu und laedt per REST nach.
                     tracing::warn!(
                         user_id = %sitzung.user_id,
                         verpasst,
@@ -172,15 +195,20 @@ async fn client_frame(socket: &mut WebSocket, frame: &v1::Frame) -> Result<(), C
             close_code::ALREADY_AUTHENTICATED,
             "schon identifiziert",
         )),
+        // Ein RESUME setzt eine *neue* Verbindung an eine alte Sitzung an.
+        // Auf einer, die schon identifiziert ist, gibt es nichts
+        // fortzusetzen.
+        v1::Opcode::Resume => Err(Closing::new(
+            close_code::ALREADY_AUTHENTICATED,
+            "RESUME gehoert auf eine neue Verbindung",
+        )),
         // Alles Weitere braucht Dinge, die es noch nicht gibt: SUBSCRIBE und
         // PRESENCE_UPDATE brauchen NATS und ein Presence-Register,
-        // VOICE_STATE_UPDATE das Rechtesystem und LiveKit, RESUME den
-        // Ringpuffer in Redis.
+        // VOICE_STATE_UPDATE das Rechtesystem und LiveKit.
         op @ (v1::Opcode::PresenceUpdate
         | v1::Opcode::VoiceStateUpdate
         | v1::Opcode::Subscribe
-        | v1::Opcode::RequestMembers
-        | v1::Opcode::Resume) => {
+        | v1::Opcode::RequestMembers) => {
             tracing::debug!(?op, "Opcode noch nicht gebaut");
             Err(Closing::new(
                 close_code::UNKNOWN_OPCODE,
@@ -197,6 +225,9 @@ async fn client_frame(socket: &mut WebSocket, frame: &v1::Frame) -> Result<(), C
 
 /// Was eine identifizierte Verbindung ueber sich weiss.
 struct Sitzung {
+    /// Die Kennung dieser Gateway-Sitzung — der Griff, an dem ein Resume
+    /// ansetzt, und der Schluessel des Puffers.
+    session: Snowflake,
     user_id: Snowflake,
     /// Die Gilden dieses Nutzers. Der Filter, der entscheidet, welche
     /// Ereignisse diese Verbindung betreffen.
@@ -234,8 +265,8 @@ impl Sitzung {
     }
 }
 
-/// Behandelt den ersten Rahmen und antwortet mit `READY`.
-async fn identify<U, S, C>(
+/// Behandelt den ersten Rahmen: `IDENTIFY` oder `RESUME`.
+async fn anmelden<U, S, C>(
     socket: &mut WebSocket,
     state: &GatewayState<U, S, C>,
     frame: &v1::Frame,
@@ -246,25 +277,154 @@ where
     C: Clock,
 {
     match frame.op() {
-        v1::Opcode::Identify => {}
-        v1::Opcode::Resume => {
-            // Der Ringpuffer der letzten Ereignisse liegt in Redis, und den
-            // gibt es noch nicht. Ein ehrliches INVALID_SESSION ist besser
-            // als ein READY, das vorgibt, nichts verpasst zu haben.
-            send(socket, &protocol::invalid_session(false)).await?;
-            return Err(Closing::new(
-                close_code::NOT_AUTHENTICATED,
-                "Resume ist noch nicht gebaut",
-            ));
+        v1::Opcode::Identify => identify(socket, state, frame).await,
+        v1::Opcode::Resume => resume(socket, state, frame).await,
+        op => Err(Closing::new(
+            close_code::NOT_AUTHENTICATED,
+            format!("IDENTIFY erwartet, {} bekommen", op.as_str_name()),
+        )),
+    }
+}
+
+/// Lehnt ein `RESUME` ab: `INVALID_SESSION` und schliessen.
+///
+/// Immer derselbe Grund, ohne Unterschied zwischen "gibt es nicht",
+/// "gehoert einem anderen", "zu alt" und "hat ein Loch". Der Client kann
+/// mit der Unterscheidung nichts anfangen — er identifiziert sich in
+/// jedem Fall neu und laedt per REST nach —, und wer fremde Kennungen
+/// durchprobiert, soll aus der Antwort nicht lernen, welche davon
+/// existieren.
+///
+/// `resumable` ist dabei `false`: ein spaeterer Versuch mit derselben
+/// Kennung aendert nichts, denn keiner dieser Gruende heilt von selbst.
+async fn ablehnen(socket: &mut WebSocket) -> Result<Sitzung, Closing> {
+    send(socket, &protocol::invalid_session(false)).await?;
+    Err(Closing::new(
+        close_code::NOT_AUTHENTICATED,
+        "Sitzung nicht fortsetzbar",
+    ))
+}
+
+/// Setzt eine Sitzung fort und spielt nach, was dem Client fehlt.
+///
+/// Es gibt kein `RESUMED` im Schema; dass es geklappt hat, erkennt der
+/// Client daran, dass statt `INVALID_SESSION` die fehlenden `DISPATCH`
+/// kommen — und wenn ihm nichts fehlt, am ersten `HEARTBEAT_ACK`. Das ist
+/// eine Schwaeche der Protokollbeschreibung, keine dieser Fassung.
+async fn resume<U, S, C>(
+    socket: &mut WebSocket,
+    state: &GatewayState<U, S, C>,
+    frame: &v1::Frame,
+) -> Result<Sitzung, Closing>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let Some(v1::frame::Payload::Resume(wieder)) = &frame.payload else {
+        return Err(Closing::new(
+            close_code::DECODE_ERROR,
+            "RESUME ohne Nutzlast",
+        ));
+    };
+    // Eine unlesbare Kennung ist kein Decodefehler des Rahmens, sondern
+    // eine Sitzung, die es nicht gibt.
+    let Ok(session) = wieder.session_id.parse::<u64>().map(Snowflake::from_raw) else {
+        return ablehnen(socket).await;
+    };
+
+    let (user, _) = state
+        .auth
+        .authenticate(&wieder.token)
+        .await
+        .map_err(|e| match e {
+            Error::Unauthenticated(_) => {
+                Closing::new(close_code::AUTHENTICATION_FAILED, "Token abgelehnt")
+            }
+            other => {
+                tracing::error!(fehler = %other, "RESUME an einem Serverfehler gescheitert");
+                Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+            }
+        })?;
+
+    // Wem eine Sitzung gehoert, entscheidet der Puffer und nicht der
+    // Client. Ohne diese Pruefung koennte jeder mit einem gueltigen Token
+    // eine fremde Sitzungskennung fortsetzen und deren Ereignisse
+    // mitlesen — die Kennung steht in READY, sie wandert durch Logs und
+    // ist kein Geheimnis. In der Protokollbeschreibung steht das nicht;
+    // es steht hier.
+    let besitzer = state.resume.owner(session).await.map_err(|e| {
+        tracing::error!(fehler = %e, "Resume-Puffer nicht lesbar");
+        Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+    })?;
+    if besitzer != Some(user.id) {
+        if besitzer.is_some() {
+            tracing::warn!(
+                user_id = %user.id,
+                session = %session,
+                "RESUME auf eine fremde Sitzung abgelehnt",
+            );
         }
-        op => {
-            return Err(Closing::new(
-                close_code::NOT_AUTHENTICATED,
-                format!("IDENTIFY erwartet, {} bekommen", op.as_str_name()),
-            ))
-        }
+        return ablehnen(socket).await;
     }
 
+    let Replay::Frames(rahmen) = state
+        .resume
+        .replay(session, wieder.seq)
+        .await
+        .map_err(|e| {
+            tracing::error!(fehler = %e, "Resume-Puffer nicht lesbar");
+            Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+        })?
+    else {
+        return ablehnen(socket).await;
+    };
+    if gap_within(&rahmen, wieder.seq) {
+        tracing::warn!(session = %session, seq = wieder.seq, "Loch im Resume-Puffer");
+        return ablehnen(socket).await;
+    }
+
+    // Die Gildenliste wird frisch gelesen und nicht mitgepuffert: wer
+    // waehrend der Unterbrechung beigetreten ist, soll danach seine Gilde
+    // sehen. Das GuildCreate dazu liegt im Puffer und erweitert den
+    // Filter beim Nachspielen ohnehin — doppelt gelesen ist hier
+    // billiger als eine Sitzung, die eine Gilde nicht kennt.
+    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
+        tracing::error!(fehler = %e, "Gildenliste fuer RESUME nicht lesbar");
+        Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
+    })?;
+
+    let weiter = rahmen.last().map_or(wieder.seq, |(seq, _)| *seq);
+    let nachgespielt = rahmen.len();
+    for (_, roh) in rahmen {
+        send_raw(socket, roh).await?;
+    }
+
+    tracing::info!(
+        user_id = %user.id,
+        session = %session,
+        nachgespielt,
+        "Gateway-Sitzung fortgesetzt",
+    );
+    Ok(Sitzung {
+        session,
+        user_id: user.id,
+        guilds: guilds.into_iter().collect(),
+        seq: weiter,
+    })
+}
+
+/// Behandelt ein `IDENTIFY` und antwortet mit `READY`.
+async fn identify<U, S, C>(
+    socket: &mut WebSocket,
+    state: &GatewayState<U, S, C>,
+    frame: &v1::Frame,
+) -> Result<Sitzung, Closing>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
     let Some(v1::frame::Payload::Identify(ident)) = &frame.payload else {
         return Err(Closing::new(
             close_code::DECODE_ERROR,
@@ -303,6 +463,19 @@ where
     )
     .await?;
 
+    // Nach dem READY, denn vorher gibt es die Kennung nicht. Misslingt es,
+    // laeuft die Verbindung trotzdem — sie ist dann nur nicht
+    // fortsetzbar, und das ist unendlich besser, als sie abzuweisen. Der
+    // Client merkt es erst, wenn er es versucht, und bekommt dann ein
+    // ehrliches INVALID_SESSION.
+    if let Err(e) = state.resume.open(gateway_session, user.id).await {
+        tracing::warn!(
+            fehler = %e,
+            session = %gateway_session,
+            "Resume-Puffer nicht eroeffnet, Sitzung ist nicht fortsetzbar",
+        );
+    }
+
     tracing::info!(
         user_id = %user.id,
         session = %gateway_session,
@@ -311,6 +484,7 @@ where
         "Gateway-Sitzung bereit",
     );
     Ok(Sitzung {
+        session: gateway_session,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
         seq: protocol::READY_SEQ,
@@ -363,8 +537,17 @@ async fn recv(socket: &mut WebSocket, within: Duration) -> Result<Incoming, Clos
 
 /// Schickt einen Rahmen.
 async fn send(socket: &mut WebSocket, frame: &v1::Frame) -> Result<(), Closing> {
+    send_raw(socket, protocol::encode(frame)).await
+}
+
+/// Schickt einen schon kodierten Rahmen.
+///
+/// Zwei Wege brauchen das: ein Rahmen, der auch in den Resume-Puffer
+/// geht, soll einmal kodiert werden und nicht zweimal, und was aus dem
+/// Puffer nachgespielt wird, liegt ueberhaupt nur in Drahtform vor.
+async fn send_raw(socket: &mut WebSocket, bytes: Vec<u8>) -> Result<(), Closing> {
     socket
-        .send(Message::Binary(protocol::encode(frame).into()))
+        .send(Message::Binary(bytes.into()))
         .await
         .map_err(|e| {
             tracing::debug!(fehler = %e, "Senden gescheitert");

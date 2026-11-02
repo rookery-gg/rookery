@@ -13,7 +13,10 @@
 //!
 //! Ohne `ROOKERY_DATABASE_URL` laeuft alles im Arbeitsspeicher. Das ist zum
 //! Ausprobieren gedacht: beim Neustart ist der Zustand weg, und ein zweiter
-//! Prozess hat seinen eigenen.
+//! Prozess hat seinen eigenen. `ROOKERY_REDIS_URL` entscheidet dasselbe fuer
+//! den Resume-Puffer, und zwar unabhaengig davon — die beiden Ablagen haben
+//! nichts miteinander zu tun: in PostgreSQL liegt, was dauerhaft ist, in
+//! Redis, was Sekunden ueberbrueckt.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +35,7 @@ use rookery_chat::store::{
 };
 use rookery_chat::{Chat, LocalEvents};
 use rookery_core::{telemetry, Config};
+use rookery_gateway::{MemoryResumeBuffer, ResumeBuffer};
 use rookery_store::PgStore;
 use sqlx::postgres::PgPoolOptions;
 
@@ -114,6 +118,31 @@ where
     U: UserStore,
     S: SessionStore,
 {
+    // Der Resume-Puffer entscheidet sich hier, wie der Speicher, und aus
+    // demselben Grund: alles dahinter kennt nur das Trait.
+    let resume: Arc<dyn ResumeBuffer> = match cfg.redis_url.as_deref() {
+        Some(url) => {
+            let puffer = rookery_cache::RedisResumeBuffer::connect(
+                url,
+                cfg.resume_window,
+                cfg.resume_buffer,
+            )
+            .await?;
+            tracing::info!(rahmen = cfg.resume_buffer, "Resume-Puffer liegt in Redis");
+            Arc::new(puffer)
+        }
+        None => {
+            tracing::warn!(
+                "ROOKERY_REDIS_URL ist nicht gesetzt. Der Resume-Puffer liegt im \
+                 Arbeitsspeicher; ein RESUME gelingt dann nur gegen diesen Prozess."
+            );
+            Arc::new(MemoryResumeBuffer::new(
+                cfg.resume_window,
+                cfg.resume_buffer,
+            ))
+        }
+    };
+
     let auth = Arc::new(Auth::new(
         users,
         sessions,
@@ -147,6 +176,7 @@ where
         auth,
         guilds,
         events,
+        resume,
         cfg.heartbeat_interval,
         cfg.resume_window,
         hostname(),

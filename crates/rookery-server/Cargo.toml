@@ -17,6 +17,7 @@ axum = { workspace = true }
 futures-util = { workspace = true }
 rookery-api = { workspace = true }
 rookery-auth = { workspace = true }
+rookery-cache = { workspace = true }
 rookery-chat = { workspace = true }
 rookery-core = { workspace = true }
 rookery-gateway = { workspace = true }

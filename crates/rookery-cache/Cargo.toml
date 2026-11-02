@@ -1,0 +1,19 @@
+[package]
+name = "rookery-cache"
+description = "Redis-Fassungen der fluechtigen Ablagen von Rookery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+redis = { workspace = true }
+rookery-core = { workspace = true }
+rookery-gateway = { workspace = true }
+rookery-id = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

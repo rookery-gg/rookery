@@ -24,6 +24,8 @@ fn werte_werden_uebernommen() {
         ("ROOKERY_GATEWAY_BIND", "[::1]:9001"),
         ("ROOKERY_HEARTBEAT_INTERVAL_MS", "30000"),
         ("ROOKERY_RESUME_WINDOW_S", "90"),
+        ("ROOKERY_RESUME_BUFFER", "250"),
+        ("ROOKERY_REDIS_URL", "redis://cache.example.com:6379"),
         ("ROOKERY_SESSION_TTL_DAYS", "7"),
         ("ROOKERY_LOG", "rookery_gateway=debug,info"),
         ("ROOKERY_LOG_JSON", "1"),
@@ -35,6 +37,11 @@ fn werte_werden_uebernommen() {
     assert_eq!(c.gateway_bind, "[::1]:9001".parse::<SocketAddr>().unwrap());
     assert_eq!(c.heartbeat_interval, Duration::from_secs(30));
     assert_eq!(c.resume_window, Duration::from_secs(90));
+    assert_eq!(c.resume_buffer, 250);
+    assert_eq!(
+        c.redis_url.as_deref(),
+        Some("redis://cache.example.com:6379")
+    );
     assert_eq!(c.session_ttl, Duration::from_secs(7 * 86_400));
     assert_eq!(c.log_filter, "rookery_gateway=debug,info");
     assert!(c.log_json);
@@ -111,6 +118,21 @@ fn resume_fenster_muss_zwei_schlaege_ueberdauern() {
         ("ROOKERY_RESUME_WINDOW_S", "60"),
     ])
     .is_ok());
+}
+
+#[test]
+fn ein_puffer_der_laenge_null_wird_abgelehnt() {
+    // Laenge 0 wuerde jedes Resume scheitern lassen, und zwar erst zur
+    // Laufzeit — besser hier, wo der Schluessel im Fehler steht.
+    let err = cfg(&[("ROOKERY_RESUME_BUFFER", "0")]).unwrap_err();
+    let ConfigError::OutOfRange { key, .. } = &err else {
+        panic!("falsche Fehlerart: {err:?}");
+    };
+    assert_eq!(key, "RESUME_BUFFER");
+
+    let err = cfg(&[("ROOKERY_RESUME_BUFFER", "10001")]).unwrap_err();
+    assert!(matches!(err, ConfigError::OutOfRange { .. }), "{err:?}");
+    assert!(cfg(&[("ROOKERY_RESUME_BUFFER", "10000")]).is_ok());
 }
 
 #[test]

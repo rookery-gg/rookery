@@ -66,6 +66,10 @@ async fn welt() -> Welt {
         auth,
         guilds,
         events,
+        Arc::new(rookery_gateway::MemoryResumeBuffer::new(
+            Duration::from_secs(120),
+            1000,
+        )),
         BEAT,
         Duration::from_secs(120),
         "test-knoten".to_owned(),
@@ -308,7 +312,15 @@ async fn zweites_identify_schliesst() {
 }
 
 #[tokio::test]
-async fn resume_sagt_ehrlich_dass_es_nicht_geht() {
+async fn resume_prueft_das_token_vor_der_sitzung() {
+    // Die Reihenfolge ist keine Geschmacksfrage. Wuerde der Server erst
+    // nachsehen, ob es die Sitzung gibt, koennte jeder ohne Anmeldung
+    // Kennungen durchprobieren und an der Antwort ablesen, welche
+    // existieren. Also erst anmelden, dann fragen, wem sie gehoert.
+    //
+    // Deshalb kommt hier auch kein INVALID_SESSION: das Token ist das
+    // Problem. Was ein angemeldeter Client auf eine fremde oder zu alte
+    // Sitzung bekommt, steht in `dispatch.rs` — dort gibt es echte Nutzer.
     let w = welt().await;
     let mut socket = w.connect().await;
     frame(&mut socket).await;
@@ -326,15 +338,27 @@ async fn resume_sagt_ehrlich_dass_es_nicht_geht() {
     )
     .await;
 
-    // Erst INVALID_SESSION, damit der Client weiss, dass er neu
-    // identifizieren muss, und nicht auf ein Nachspielen wartet.
-    let antwort = frame(&mut socket).await;
-    assert_eq!(antwort.op(), v1::Opcode::InvalidSession);
-    let Some(v1::frame::Payload::InvalidSession(i)) = antwort.payload else {
-        panic!("INVALID_SESSION ohne Nutzlast");
-    };
-    assert!(!i.resumable);
-    assert_eq!(close_code(&mut socket).await, close_code::NOT_AUTHENTICATED);
+    assert_eq!(
+        close_code(&mut socket).await,
+        close_code::AUTHENTICATION_FAILED
+    );
+}
+
+#[tokio::test]
+async fn resume_ohne_nutzlast_ist_ein_decodefehler() {
+    let w = welt().await;
+    let mut socket = w.connect().await;
+    frame(&mut socket).await;
+    send(
+        &mut socket,
+        &v1::Frame {
+            op: v1::Opcode::Resume as i32,
+            seq: 0,
+            payload: None,
+        },
+    )
+    .await;
+    assert_eq!(close_code(&mut socket).await, close_code::DECODE_ERROR);
 }
 
 #[tokio::test]

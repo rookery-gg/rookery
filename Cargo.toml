@@ -17,6 +17,7 @@ authors = ["Rookery contributors"]
 [workspace.dependencies]
 rookery-api = { path = "crates/rookery-api" }
 rookery-auth = { path = "crates/rookery-auth" }
+rookery-cache = { path = "crates/rookery-cache" }
 rookery-chat = { path = "crates/rookery-chat" }
 rookery-core = { path = "crates/rookery-core" }
 rookery-gateway = { path = "crates/rookery-gateway" }
@@ -35,6 +36,10 @@ getrandom = "0.2"
 password-hash = { version = "0.5", features = ["getrandom", "std"] }
 http = "1.1"
 prost = "0.13"
+# Nur das Noetige: connection-manager zieht aio und tokio-comp mit und
+# baut abgebrochene Verbindungen selbst wieder auf. Die Vorgabemerkmale
+# (acl, streams, geospatial, script) braucht niemand von uns.
+redis = { version = "1.8", default-features = false, features = ["connection-manager", "tokio-comp"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros"] }
 subtle = "2.6"

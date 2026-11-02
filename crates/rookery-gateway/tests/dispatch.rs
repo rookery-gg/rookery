@@ -5,6 +5,9 @@
 //! einem echten Port — denn genau dort sitzen die Fehler, die ein Test gegen
 //! den Router allein nicht findet.
 //!
+//! Dazu das Fortsetzen einer unterbrochenen Verbindung, das an derselben
+//! Sequenzzaehlung haengt und dieselbe Testwelt braucht.
+//!
 //! Was hier **nicht** geprueft wird und auch nicht geprueft werden kann:
 //! Auslieferung ueber mehr als einen Knoten. Die Verteilung liegt im
 //! Arbeitsspeicher dieses Prozesses; zwei Knoten brauchen NATS, siehe
@@ -43,6 +46,15 @@ struct Welt {
 }
 
 async fn welt() -> Welt {
+    welt_mit_puffer(1000).await
+}
+
+/// Wie [`welt`], aber mit einer bestimmten Pufferlaenge.
+///
+/// Eigener Einstieg, weil nur die Resume-Tests sich fuer die Laenge
+/// interessieren — und einer von ihnen braucht sie kurz, um die Luecke
+/// ueberhaupt erreichen zu koennen.
+async fn welt_mit_puffer(laenge: usize) -> Welt {
     let auth = Arc::new(
         Auth::new(
             Arc::new(MemoryUserStore::new()),
@@ -73,6 +85,10 @@ async fn welt() -> Welt {
         auth,
         guilds,
         events,
+        Arc::new(rookery_gateway::MemoryResumeBuffer::new(
+            Duration::from_secs(120),
+            laenge,
+        )),
         BEAT,
         Duration::from_secs(120),
         "test-knoten".to_owned(),
@@ -196,6 +212,18 @@ fn identify(token: &str) -> v1::Frame {
             client_version: "0".to_owned(),
             os: "linux".to_owned(),
             compression_dict: 0,
+        })),
+    }
+}
+
+fn resume_frame(token: &str, session_id: &str, seq: u64) -> v1::Frame {
+    v1::Frame {
+        op: v1::Opcode::Resume as i32,
+        seq: 0,
+        payload: Some(v1::frame::Payload::Resume(v1::Resume {
+            token: token.to_owned(),
+            session_id: session_id.to_owned(),
+            seq,
         })),
     }
 }
@@ -509,4 +537,192 @@ async fn herzschlaege_laufen_neben_dem_dispatch_weiter() {
     .await;
     let (seq, m) = message(&mut socket).await;
     assert_eq!((seq, m.content.as_str()), (3, "zwei"));
+}
+
+// ---------------------------------------------------------------------------
+// Fortsetzen
+// ---------------------------------------------------------------------------
+
+impl Welt {
+    /// Verbindet sich und liest das `HELLO`, ohne sich zu identifizieren.
+    async fn begruessen(&self) -> Socket {
+        let url = format!("{}?v=1&encoding=proto", self.ws_base);
+        let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let hallo = frame(&mut socket).await;
+        assert_eq!(hallo.op(), v1::Opcode::Hello);
+        socket
+    }
+}
+
+/// Erwartet ein `INVALID_SESSION` und danach das Schliessen.
+///
+/// Immer mit `resumable = false`: keiner der Gruende, ein Resume
+/// abzulehnen, heilt von selbst, und ein zweiter Versuch mit derselben
+/// Kennung waere nur eine weitere Runde.
+async fn abgelehnt(socket: &mut Socket) {
+    let f = frame(socket).await;
+    assert_eq!(f.op(), v1::Opcode::InvalidSession, "{f:?}");
+    let Some(v1::frame::Payload::InvalidSession(i)) = f.payload else {
+        panic!("INVALID_SESSION ohne Nutzlast");
+    };
+    assert!(
+        !i.resumable,
+        "nicht erneut versuchen, sondern identifizieren"
+    );
+}
+
+/// Erwartet das Schliessen mit einem bestimmten Code.
+async fn geschlossen_mit(socket: &mut Socket, code: u16) {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("Frist beim Lesen")
+            .expect("Socket beendet")
+            .expect("Socket-Fehler");
+        match msg {
+            WsMessage::Close(Some(c)) => {
+                assert_eq!(u16::from(c.code), code, "Grund: {}", c.reason);
+                return;
+            }
+            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+            other => panic!("erwartete das Schliessen, bekam {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn eine_unterbrochene_verbindung_setzt_fort_und_zaehlt_weiter() {
+    // Der Fall, den Resume wirklich abdeckt: der Server hat gesendet, beim
+    // Client ist es nicht angekommen, und er weiss das, weil seine
+    // Sequenz hinterherhaengt. Genau so verliert ein Mobilfunkwechsel
+    // Rahmen — geschrieben in den Socket, nie gelesen.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    let (status, _) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+            Some(&b),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (mut sa, _) = w.verbinden(&a).await;
+    let (mut sb, ready_b) = w.verbinden(&b).await;
+
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "erste"}),
+    )
+    .await;
+    // Beide lesen sie, damit der Test nicht an einer Frist haengt. Dass b
+    // sie *gelesen* hat, ist fuer den Server nicht erkennbar — gleich tut
+    // b, als waere sie nie angekommen, und das ist der Punkt.
+    assert_eq!(message(&mut sa).await.0, 2);
+    assert_eq!(message(&mut sb).await.0, 2);
+
+    drop(sb);
+
+    // Neue Verbindung, altes Sitzungsgedaechtnis: Stand 1, also fehlt 2.
+    let mut sb = w.begruessen().await;
+    send(&mut sb, &resume_frame(&b, &ready_b.session_id, 1)).await;
+
+    let (seq, m) = message(&mut sb).await;
+    assert_eq!(seq, 2, "der fehlende Rahmen, mit seiner alten Nummer");
+    assert_eq!(m.content, "erste");
+    // Und nichts darueber hinaus: kein zweites READY, keine Dublette.
+    nichts_anliegend(&mut sb).await;
+
+    // Die Zaehlung laeuft weiter, wo sie war — nicht wieder bei 2.
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "zweite"}),
+    )
+    .await;
+    let (seq, m) = message(&mut sb).await;
+    assert_eq!(seq, 3, "die fortgesetzte Sitzung zaehlt weiter");
+    assert_eq!(m.content, "zweite");
+}
+
+#[tokio::test]
+async fn wer_nichts_verpasst_hat_bekommt_beim_fortsetzen_nichts() {
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let (_, ready) = w.verbinden(&a).await;
+
+    let mut s = w.begruessen().await;
+    send(&mut s, &resume_frame(&a, &ready.session_id, 1)).await;
+    nichts_anliegend(&mut s).await;
+}
+
+#[tokio::test]
+async fn resume_auf_eine_fremde_sitzung_wird_abgelehnt() {
+    // Die Sitzungskennung steht in READY und ist kein Geheimnis. Ohne
+    // Besitzpruefung koennte jeder mit einem gueltigen Token eine fremde
+    // Sitzung fortsetzen und deren Ereignisse mitlesen. In der
+    // Protokollbeschreibung steht diese Pruefung nicht — deshalb steht sie
+    // hier im Test.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (_sa, ready_a) = w.verbinden(&a).await;
+
+    let mut sb = w.begruessen().await;
+    send(&mut sb, &resume_frame(&b, &ready_a.session_id, 1)).await;
+    abgelehnt(&mut sb).await;
+}
+
+#[tokio::test]
+async fn resume_auf_eine_unbekannte_sitzung_wird_abgelehnt() {
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+
+    for kennung in ["7", "keine-zahl", ""] {
+        let mut s = w.begruessen().await;
+        send(&mut s, &resume_frame(&a, kennung, 1)).await;
+        abgelehnt(&mut s).await;
+    }
+}
+
+#[tokio::test]
+async fn ein_falsches_token_beim_fortsetzen_wird_abgelehnt() {
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let (_sa, ready) = w.verbinden(&a).await;
+
+    let mut s = w.begruessen().await;
+    send(&mut s, &resume_frame("unsinn", &ready.session_id, 1)).await;
+    // Hier kein INVALID_SESSION: nicht die Sitzung ist das Problem,
+    // sondern das Token. Der Client soll sich nicht neu identifizieren,
+    // sondern neu anmelden — und dafuer gibt es einen eigenen Code.
+    geschlossen_mit(&mut s, 4004).await;
+}
+
+#[tokio::test]
+async fn wer_zu_weit_zurueck_liegt_bekommt_invalid_session() {
+    // Der Puffer haelt zwei Rahmen. Nach drei Nachrichten ist der Stand 1
+    // nicht mehr erreichbar, und ein READY, das die Luecke verschweigt,
+    // waere schlimmer als ein ehrliches Neuanmelden.
+    let w = welt_mit_puffer(2).await;
+    let a = w.nutzer("kraehe").await;
+    let (_, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    let (mut sa, ready) = w.verbinden(&a).await;
+
+    for n in 1..=3 {
+        w.post(
+            &format!("/api/v1/channels/{kanal_id}/messages"),
+            Some(&a),
+            json!({"content": format!("nummer {n}")}),
+        )
+        .await;
+        assert_eq!(message(&mut sa).await.0, n + 1);
+    }
+
+    let mut s = w.begruessen().await;
+    send(&mut s, &resume_frame(&a, &ready.session_id, 1)).await;
+    abgelehnt(&mut s).await;
 }
