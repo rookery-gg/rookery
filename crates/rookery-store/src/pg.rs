@@ -10,6 +10,7 @@ use sqlx::postgres::PgPool;
 use sqlx::Row as _;
 
 use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore};
+use crate::files::PgFileStore;
 use crate::id::{from_db, to_db};
 
 /// SQLSTATE fuer die Verletzung einer Eindeutigkeitsbedingung.
@@ -82,6 +83,12 @@ impl PgStore {
     #[must_use]
     pub fn messages(&self) -> PgMessageStore {
         PgMessageStore::new(self.pool.clone())
+    }
+
+    /// Der Dateispeicher.
+    #[must_use]
+    pub fn files(&self) -> PgFileStore {
+        PgFileStore::new(self.pool.clone())
     }
 
     /// Der Pool, zum Beispiel fuer [`migrate`].

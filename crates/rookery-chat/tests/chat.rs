@@ -5,22 +5,37 @@
 
 use std::sync::Arc;
 
+use rookery_chat::model::normalize_channel_name;
 use rookery_chat::model::{Page, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Audience, ChannelAttrs, ChannelKind, Chat, Event, RecordedEvents};
+use rookery_chat::{
+    guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
+    RecordedEvents,
+};
+use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
 
 /// Ein Dienst mit frischem Speicher, dazu die Mitschrift seiner Ereignisse.
 fn chat() -> (Chat, Arc<RecordedEvents>) {
+    chat_mit_dateien().0
+}
+
+/// Wie [`chat`], gibt aber auch den Dateispeicher heraus.
+///
+/// Den brauchen die Tests zu Logo und Banner: ob eine abgewiesene Anfrage
+/// eine Datei abgelegt hat, steht nicht am Fehler, sondern im Speicher.
+fn chat_mit_dateien() -> ((Chat, Arc<RecordedEvents>), Arc<MemoryFileStore>) {
     let events = Arc::new(RecordedEvents::new());
+    let dateispeicher = Arc::new(MemoryFileStore::new());
     let chat = Chat::new(
         Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
+        Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),
     );
-    (chat, events)
+    ((chat, events), dateispeicher)
 }
 
 /// Die Kanalfelder, die fast jeder Test braucht: Name und Position, kein
@@ -512,4 +527,474 @@ async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {
     assert!(events.next().is_some());
     assert!(events.next().is_some());
     assert!(events.is_empty());
+}
+
+/// Legt einen Server mit `vorlage` an und gibt dessen Kanalliste so
+/// zurueck, wie ein Client sie bekommt: flach und nach `position`
+/// sortiert.
+async fn kanaele(vorlage: Option<&str>) -> Vec<Channel> {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", vorlage)
+        .await
+        .unwrap();
+    chat.channels(gilde.id, a).await.unwrap()
+}
+
+/// Beschreibt eine Kanalliste als Pfade: eine Kategorie endet auf `/`, ein
+/// Kanal darunter steht hinter dem Namen seiner Kategorie. Damit steht die
+/// erwartete Struktur im Test und nicht eine Reihe von IDs.
+fn struktur(liste: &[Channel]) -> Vec<String> {
+    liste
+        .iter()
+        .map(|c| match (c.kind, c.parent_id) {
+            (ChannelKind::Category, _) => format!("{}/", c.name),
+            (_, Some(eltern)) => {
+                let kategorie = liste
+                    .iter()
+                    .find(|k| k.id == eltern)
+                    .expect("die Elternkategorie steht in derselben Liste");
+                format!("{}/{}", kategorie.name, c.name)
+            }
+            (_, None) => c.name.clone(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn die_vier_vorlagen_legen_ihre_kategorien_und_kanaele_an() {
+    assert_eq!(
+        struktur(&kanaele(Some("gaming")).await),
+        vec![
+            "allgemein",
+            "spiele/",
+            "spiele/spielsuche",
+            "spiele/tipps",
+            "spiele/neuigkeiten",
+            "organisation/",
+            "organisation/termine",
+            "organisation/turniere",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("schule")).await),
+        vec![
+            "allgemein",
+            "unterricht/",
+            "unterricht/mathe",
+            "unterricht/deutsch",
+            "unterricht/sprachen",
+            "unterricht/naturwissenschaften",
+            "lernen/",
+            "lernen/hausaufgaben",
+            "lernen/klausuren",
+            "lernen/lerngruppen",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("freunde")).await),
+        vec![
+            "allgemein",
+            "alltag/",
+            "alltag/plaudern",
+            "alltag/musik",
+            "alltag/essen",
+            "planung/",
+            "planung/termine",
+            "planung/unternehmungen",
+            "planung/urlaub",
+        ],
+    );
+
+    assert_eq!(
+        struktur(&kanaele(Some("clubs")).await),
+        vec![
+            "allgemein",
+            "mitglieder/",
+            "mitglieder/vorstellungen",
+            "mitglieder/ideen",
+            "termine/",
+            "termine/treffen",
+            "termine/veranstaltungen",
+            "organisation/",
+            "organisation/aufgaben",
+            "organisation/protokolle",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn vorlagenkanaele_haengen_unter_ihrer_kategorie() {
+    for vorlage in guild_templates() {
+        let liste = kanaele(Some(vorlage.name)).await;
+
+        for kategorie in vorlage.categories {
+            let eltern = liste
+                .iter()
+                .find(|c| c.kind == ChannelKind::Category && c.name == kategorie.name)
+                .unwrap_or_else(|| {
+                    panic!("{}: die Kategorie {} fehlt", vorlage.name, kategorie.name)
+                });
+            let darunter: Vec<&str> = liste
+                .iter()
+                .filter(|c| c.parent_id == Some(eltern.id))
+                .map(|c| c.name.as_str())
+                .collect();
+            assert_eq!(darunter.as_slice(), kategorie.channels, "{}", vorlage.name);
+        }
+
+        // Die Gegenrichtung: was eine `parent_id` hat, haengt an einem
+        // Kanal der Art `Category`. Ein Textkanal unter einem Textkanal
+        // waere eine Verschachtelung, die es im Modell nicht gibt --
+        // `create_channel` lehnt sie ab, und eine Vorlage, die den Speicher
+        // direkt belegt, darf sie erst recht nicht erzeugen.
+        for kanal in &liste {
+            if let Some(eltern) = kanal.parent_id {
+                let kategorie = liste.iter().find(|c| c.id == eltern).unwrap_or_else(|| {
+                    panic!("{}: Eltern von {} fehlen", vorlage.name, kanal.name)
+                });
+                assert_eq!(
+                    kategorie.kind,
+                    ChannelKind::Category,
+                    "{}: {} haengt an {}",
+                    vorlage.name,
+                    kanal.name,
+                    kategorie.name,
+                );
+            }
+        }
+
+        // `position` zaehlt in Anzeigereihenfolge hoch, ueber Kategorien und
+        // ihre Kanaele hinweg: so liest auch ein Client die Liste richtig,
+        // der noch nicht nach `parent_id` gruppiert.
+        for (idx, kanal) in liste.iter().enumerate() {
+            assert_eq!(
+                kanal.position,
+                i32::try_from(idx).unwrap(),
+                "{}: {}",
+                vorlage.name,
+                kanal.name,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn keine_vorlage_legt_einen_sprachkanal_an() {
+    // `create_channel` lehnt `Voice` ab, solange es keine
+    // Sprachuebertragung gibt. Eine Vorlage, die den Speicher direkt
+    // belegt, geht an dieser Pruefung vorbei -- gerade die Gaming-Vorlage,
+    // in der man zuerst einen Sprachkanal erwartet, darf darum keinen
+    // mitbringen.
+    for vorlage in guild_templates() {
+        for kanal in kanaele(Some(vorlage.name)).await {
+            assert_ne!(
+                kanal.kind,
+                ChannelKind::Voice,
+                "{}: {}",
+                vorlage.name,
+                kanal.name,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn die_vorlage_leer_legt_keinen_kanal_an() {
+    // Ohne Vorlage entsteht `allgemein`. `leer` ist damit der einzige Weg
+    // zu einem Server ohne jeden Kanal -- und wer die Struktur selbst baut,
+    // will genau den.
+    assert!(kanaele(Some("leer")).await.is_empty());
+}
+
+#[tokio::test]
+async fn ohne_vorlage_entsteht_allgemein() {
+    let liste = kanaele(None).await;
+    assert_eq!(struktur(&liste), vec!["allgemein"]);
+    assert_eq!(liste[0].kind, ChannelKind::Text);
+    assert_eq!(liste[0].parent_id, None, "in keiner Kategorie");
+    assert_eq!(liste[0].position, 0);
+}
+
+#[tokio::test]
+async fn eine_unbekannte_vorlage_nennt_das_feld_template() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+
+    // `gemeinschaft` und `projekt` waren Vorlagen und sind keine mehr; wer
+    // sie wieder einbaut, soll an diesem Test vorbeimuessen.
+    for name in ["gilde", "gemeinschaft", "projekt", ""] {
+        let err = chat
+            .create_guild(a, "Die Kraehen", "", Some(name))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{name:?}");
+        assert_eq!(
+            err.to_problem().field.as_deref(),
+            Some("template"),
+            "{name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn die_vorlagenliste_ist_die_auswahl_des_clients() {
+    let namen: Vec<&str> = guild_templates().iter().map(|t| t.name).collect();
+    assert_eq!(namen, vec!["gaming", "schule", "freunde", "clubs", "leer"]);
+
+    for vorlage in guild_templates() {
+        assert!(!vorlage.title.is_empty(), "{}", vorlage.name);
+        for kategorie in vorlage.categories {
+            assert!(
+                !kategorie.channels.is_empty(),
+                "{}: die Kategorie {} ist leer",
+                vorlage.name,
+                kategorie.name,
+            );
+        }
+
+        // Jeder Name einer Vorlage muss die Kanalnamenspruefung bestehen:
+        // `create_guild` belegt den Speicher direkt, ein zu langer oder
+        // leerer Name faellt also erst dem Nutzer auf.
+        let alle = vorlage
+            .channels
+            .iter()
+            .chain(vorlage.categories.iter().map(|k| &k.name))
+            .chain(vorlage.categories.iter().flat_map(|k| k.channels.iter()));
+        for name in alle {
+            assert_eq!(
+                normalize_channel_name(name).unwrap(),
+                *name,
+                "{}",
+                vorlage.name
+            );
+        }
+    }
+}
+
+// ── Serverlogo und Serverbanner ─────────────────────────────────────────
+
+/// Ein kurzes, gueltiges PNG. Mehr braucht es nicht: `sniff` prueft die
+/// Kennung und nicht, ob ein Dekoder daraus ein Bild macht — so steht es im
+/// Kommentar dort und in `rookery-files/tests/files.rs`.
+fn png() -> Vec<u8> {
+    let mut b = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(b"IHDR");
+    b
+}
+
+/// Ein PNG von `n` Bytes — gueltige Kennung, danach Fuellung.
+fn png_mit_groesse(n: usize) -> Vec<u8> {
+    let mut b = png();
+    b.resize(n, 0);
+    b
+}
+
+/// Nimmt das naechste Ereignis und verlangt, dass es ein `GuildUpdate` an
+/// diese Gilde ist. Gibt die Gilde daraus zurueck.
+fn naechstes_guild_update(events: &RecordedEvents, gilde_id: Snowflake) -> Guild {
+    match events.next().expect("ein Ereignis erwartet") {
+        Envelope {
+            audience: Audience::Guild(id),
+            event: Event::GuildUpdate(g),
+        } => {
+            assert_eq!(id, gilde_id, "das Ereignis geht an die falsche Gilde");
+            g
+        }
+        anderes => panic!("GuildUpdate erwartet, bekommen: {anderes:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ein_logo_setzen_gibt_den_schluessel_und_ein_guild_update() {
+    let ((chat, events), _) = chat_mit_dateien();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    assert!(gilde.icon.is_none(), "eine neue Gilde hat kein Logo");
+    // Das GuildCreate des Anlegens abraeumen, damit danach genau ein
+    // Ereignis uebrig ist.
+    assert!(events.next().is_some());
+
+    let mit_logo = chat.set_guild_icon(gilde.id, a, png()).await.unwrap();
+    // Der Schluessel ist der Inhalt — nicht irgendeine neue ID.
+    assert_eq!(mit_logo.icon, Some(FileKey::from_content(&png())));
+    assert!(mit_logo.banner.is_none(), "das Banner bleibt unberuehrt");
+
+    // Genau ein Ereignis, und es traegt das neue Logo. Kein eigenes
+    // GuildBrandingUpdate: GuildUpdate traegt die ganze Gilde.
+    let verteilt = naechstes_guild_update(&events, gilde.id);
+    assert_eq!(verteilt.icon, mit_logo.icon);
+    assert!(events.is_empty(), "genau ein Ereignis, nicht zwei");
+
+    // Und es steht danach auch im Speicher und nicht nur in der Antwort.
+    assert_eq!(chat.guild(gilde.id, a).await.unwrap(), mit_logo);
+}
+
+#[tokio::test]
+async fn ein_logo_entfernen_setzt_es_auf_none() {
+    let ((chat, events), _) = chat_mit_dateien();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.set_guild_icon(gilde.id, a, png()).await.unwrap();
+    while events.next().is_some() {}
+
+    let ohne = chat.clear_guild_icon(gilde.id, a).await.unwrap();
+    assert!(ohne.icon.is_none());
+    assert_eq!(naechstes_guild_update(&events, gilde.id).icon, None);
+    assert_eq!(chat.guild(gilde.id, a).await.unwrap().icon, None);
+}
+
+#[tokio::test]
+async fn ein_banner_laeuft_genauso_und_unabhaengig_vom_logo() {
+    let ((chat, events), _) = chat_mit_dateien();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.set_guild_icon(gilde.id, a, png()).await.unwrap();
+    while events.next().is_some() {}
+
+    // Dieselben Bytes fuer beides: der Schluessel ist der Inhalt, also ist
+    // es dieselbe Datei — und trotzdem zwei Verweise, die einzeln gesetzt
+    // und einzeln entfernt werden. Genau dafuer gibt es zwei Methoden.
+    let mit_banner = chat.set_guild_banner(gilde.id, a, png()).await.unwrap();
+    assert_eq!(mit_banner.banner, Some(FileKey::from_content(&png())));
+    assert_eq!(mit_banner.icon, mit_banner.banner);
+    assert_eq!(
+        naechstes_guild_update(&events, gilde.id).banner,
+        mit_banner.banner
+    );
+
+    // Das Banner entfernen laesst das Logo stehen.
+    let ohne_banner = chat.clear_guild_banner(gilde.id, a).await.unwrap();
+    assert!(ohne_banner.banner.is_none());
+    assert_eq!(ohne_banner.icon, mit_banner.icon);
+}
+
+#[tokio::test]
+async fn wer_nicht_besitzer_ist_bekommt_404_und_legt_keine_datei_ab() {
+    // Der Kern der Reihenfolge in `set_guild_*`: zuerst wird geprueft, wer
+    // fragt, danach wird die Datei angenommen. Umgekehrt koennte ein
+    // Fremder die Tabelle `files` fuellen, obwohl er den Server nie
+    // aendern darf — und aufgeraeumt wird heute nichts.
+    let ((chat, _), dateien) = chat_mit_dateien();
+    let a = nutzer(1);
+    let mitglied = nutzer(2);
+    let fremd = nutzer(3);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.join_guild(gilde.id, mitglied).await.unwrap();
+
+    // Mitgliedschaft genuegt hier nicht, anders als bei den Kanaelen: Logo
+    // und Banner sind Servereinstellungen und gehoeren zu Name und
+    // Beschreibung.
+    for wer in [mitglied, fremd] {
+        for status in [
+            chat.set_guild_icon(gilde.id, wer, png())
+                .await
+                .unwrap_err()
+                .status(),
+            chat.set_guild_banner(gilde.id, wer, png())
+                .await
+                .unwrap_err()
+                .status(),
+            chat.clear_guild_icon(gilde.id, wer)
+                .await
+                .unwrap_err()
+                .status(),
+            chat.clear_guild_banner(gilde.id, wer)
+                .await
+                .unwrap_err()
+                .status(),
+        ] {
+            // 404 und nicht 403: ein 403 auf einen Server, den es gibt,
+            // verraet, dass es ihn gibt.
+            assert_eq!(status.as_u16(), 404, "{wer}");
+        }
+    }
+
+    // Und das ist der Punkt: keine der acht Anfragen hat etwas abgelegt.
+    assert!(
+        dateien
+            .by_key(&FileKey::from_content(&png()))
+            .await
+            .unwrap()
+            .is_none(),
+        "eine abgewiesene Anfrage darf keine Datei hinterlassen",
+    );
+
+    // Der Server selbst ist unveraendert.
+    let unberuehrt = chat.guild(gilde.id, a).await.unwrap();
+    assert!(unberuehrt.icon.is_none() && unberuehrt.banner.is_none());
+}
+
+#[tokio::test]
+async fn ein_zu_grosses_bild_gibt_413_und_etwas_anderes_als_bild_gibt_400() {
+    let ((chat, _), dateien) = chat_mit_dateien();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    let zu_gross = png_mit_groesse(FilePurpose::Banner.max_bytes() + 1);
+    for err in [
+        chat.set_guild_icon(gilde.id, a, zu_gross.clone())
+            .await
+            .unwrap_err(),
+        chat.set_guild_banner(gilde.id, a, zu_gross.clone())
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.status().as_u16(), 413, "{err}");
+    }
+
+    // Kein erlaubtes Bildformat: das Feld heisst `file`, damit ein Client
+    // weiss, worauf sich die Ablehnung bezieht.
+    for err in [
+        chat.set_guild_icon(gilde.id, a, b"<svg/>".to_vec())
+            .await
+            .unwrap_err(),
+        chat.set_guild_banner(gilde.id, a, b"<svg/>".to_vec())
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.status().as_u16(), 400, "{err}");
+        assert_eq!(err.to_problem().field.as_deref(), Some("file"), "{err}");
+    }
+
+    // Auch hier bleibt der Speicher leer — abgelehnt heisst nicht abgelegt.
+    for roh in [zu_gross.as_slice(), &b"<svg/>"[..]] {
+        assert!(dateien
+            .by_key(&FileKey::from_content(roh))
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn ein_banner_darf_groesser_sein_als_ein_logo() {
+    // Die Grenze haengt am Zweck und nicht an der Art: ein Banner ist
+    // breiter als ein Logo und darf darum mehr wiegen. Eine Datei
+    // zwischen den beiden Grenzen zeigt das am deutlichsten.
+    let ((chat, _), _) = chat_mit_dateien();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    let dazwischen = png_mit_groesse(FilePurpose::Icon.max_bytes() + 1);
+    assert!(dazwischen.len() <= FilePurpose::Banner.max_bytes());
+
+    let err = chat
+        .set_guild_icon(gilde.id, a, dazwischen.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 413, "als Logo zu gross");
+
+    let mit_banner = chat
+        .set_guild_banner(gilde.id, a, dazwischen.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        mit_banner.banner,
+        Some(FileKey::from_content(&dazwischen)),
+        "als Banner geht dieselbe Datei durch"
+    );
 }

@@ -13,10 +13,20 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
 use rookery_chat::{Chat, RecordedEvents};
+use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 fn app() -> Router {
+    app_mit_dateien().0
+}
+
+/// Wie [`app`], gibt aber den Dateidienst mit heraus.
+///
+/// Wer nur das Ausliefern pruefen will, legt die Datei damit direkt durch
+/// den Dienst ab und holt sie ueber HTTP — ohne den Weg ueber eine
+/// Hochlade-Route und deren Rechtepruefung.
+fn app_mit_dateien() -> (Router, Arc<Files>) {
     let auth = Arc::new(
         Auth::new(
             Arc::new(MemoryUserStore::new()),
@@ -28,14 +38,23 @@ fn app() -> Router {
         )
         .unwrap(),
     );
+    // Ein Dateidienst fuer beide: der Chat-Dienst legt Logo und Banner
+    // darueber ab, die REST-API liefert sie darueber aus. Zwei waeren der
+    // Fehler, den dieser Aufbau unmoeglich machen soll — die Routen wuerden
+    // dann in einen Speicher schreiben und aus einem anderen lesen.
+    let files = Arc::new(Files::new(Arc::new(MemoryFileStore::new())));
     let chat = Arc::new(Chat::new(
         Arc::new(MemoryGuildStore::new()),
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
+        Arc::clone(&files),
     ));
-    rookery_api::router(AppState::new(auth, chat))
+    (
+        rookery_api::router(AppState::new(auth, chat, Arc::clone(&files))),
+        files,
+    )
 }
 
 async fn anfrage(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -812,4 +831,370 @@ async fn die_oeffentliche_auskunft_zeigt_keine_adresse() {
     assert_eq!(body["username"], "kraehe");
     // Die Adresse gehoert nicht in eine Auskunft an Dritte.
     assert!(body["email"].is_null(), "{body}");
+}
+
+// ── Dateien ──────────────────────────────────────────────────────────────
+
+/// Ein kurzes, gueltiges PNG — nur die Kennung, mehr prueft der Server
+/// nicht.
+fn png() -> Vec<u8> {
+    let mut b = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(b"IHDR");
+    b
+}
+
+/// Holt einen Pfad ohne Token und gibt Status, Koepfe und Rumpf zurueck.
+async fn get_roh(
+    app: &Router,
+    pfad: &str,
+    if_none_match: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().method("GET").uri(pfad);
+    if let Some(wert) = if_none_match {
+        req = req.header("if-none-match", wert);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let koepfe = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, koepfe, bytes)
+}
+
+#[tokio::test]
+async fn eine_abgelegte_datei_kommt_mit_den_schutzkoepfen_zurueck() {
+    let (app, files) = app_mit_dateien();
+    let datei = files.store(FilePurpose::Icon, png()).await.unwrap();
+
+    // Ohne Token: ein <img> schickt keinen Authorization-Kopf.
+    let (status, koepfe, rumpf) =
+        get_roh(&app, &format!("/api/v1/files/{}", datei.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rumpf, png());
+
+    let kopf = |name: &str| {
+        koepfe
+            .get(name)
+            .unwrap_or_else(|| panic!("Kopf {name} fehlt"))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Der selbst erkannte Typ, nicht der behauptete.
+    assert_eq!(kopf("content-type"), "image/png");
+    assert_eq!(kopf("x-content-type-options"), "nosniff");
+    assert_eq!(
+        kopf("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(kopf("content-disposition"), "inline");
+    assert_eq!(kopf("cache-control"), "public, max-age=31536000, immutable");
+    // Der ETag ist der Schluessel, in Anfuehrungszeichen.
+    assert_eq!(kopf("etag"), format!("\"{}\"", datei.key));
+}
+
+#[tokio::test]
+async fn ein_unbrauchbarer_und_ein_unbekannter_schluessel_geben_404() {
+    let (app, _) = app_mit_dateien();
+
+    // Der Pfadversuch, gegen den FileKey::parse steht; dann 63 Zeichen,
+    // Grossbuchstaben, und ein formal richtiger Schluessel, zu dem es
+    // nichts gibt. Alles vier ist dieselbe Antwort: 404. Ein 400 fuer die
+    // ersten drei wuerde verraten, welche Form die richtige ist.
+    for pfad in [
+        "/api/v1/files/..%2F..%2Fetc%2Fpasswd",
+        &format!("/api/v1/files/{}", "a".repeat(63)),
+        &format!("/api/v1/files/{}", "A".repeat(64)),
+        &format!("/api/v1/files/{}", FileKey::from_content(b"nie abgelegt")),
+    ] {
+        let (status, koepfe, rumpf) = get_roh(&app, pfad, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pfad}");
+        assert_eq!(
+            koepfe.get("content-type").unwrap(),
+            "application/problem+json",
+            "{pfad}",
+        );
+        let problem: Value = serde_json::from_slice(&rumpf).unwrap();
+        assert_eq!(problem["type"], "urn:rookery:error:not-found", "{pfad}");
+        assert_eq!(problem["status"], 404, "{pfad}");
+    }
+}
+
+#[tokio::test]
+async fn ein_passendes_if_none_match_ergibt_304_ohne_rumpf() {
+    let (app, files) = app_mit_dateien();
+    let datei = files.store(FilePurpose::Banner, png()).await.unwrap();
+    let pfad = format!("/api/v1/files/{}", datei.key);
+    let etag = format!("\"{}\"", datei.key);
+
+    for kandidat in [
+        etag.clone(),
+        // Schwach verglichen, so steht es in RFC 9110.
+        format!("W/{etag}"),
+        // In einer Liste, wie ein Browser sie schickt.
+        format!("\"etwas anderes\", {etag}"),
+        "*".to_owned(),
+    ] {
+        let (status, koepfe, rumpf) = get_roh(&app, &pfad, Some(&kandidat)).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{kandidat}");
+        assert!(rumpf.is_empty(), "{kandidat}: 304 traegt keinen Rumpf");
+        // Cache-Control und ETag bleiben dabei, damit der Zwischenspeicher
+        // seine Frist erneuert.
+        assert_eq!(koepfe.get("etag").unwrap(), etag.as_str(), "{kandidat}");
+        assert!(koepfe.get("cache-control").is_some(), "{kandidat}");
+    }
+
+    // Ein ETag, der nicht passt, liefert die Datei.
+    let (status, _, rumpf) = get_roh(&app, &pfad, Some("\"etwas anderes\"")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rumpf, png());
+}
+
+// ── Serverlogo, Serverbanner und die Vorlagen ────────────────────────────
+
+/// `PUT` mit Token und rohem Rumpf.
+///
+/// Ohne `Content-Type`: die Route ignoriert ihn ohnehin, die Art kommt aus
+/// den ersten Bytes. Dass das so ist, haelt dieser Helfer schon durch seine
+/// Form fest.
+async fn put_bytes_mit_token(
+    app: &Router,
+    pfad: &str,
+    token: &str,
+    bytes: Vec<u8>,
+) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("PUT")
+            .uri(pfad)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(bytes))
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn logo_und_banner_setzen_und_entfernen() {
+    let (app, _) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+    let schluessel = FileKey::from_content(&png()).to_string();
+
+    for weg in ["icon", "banner"] {
+        // Setzen: 200 und der ganze Server, nicht 204. Der Aufrufer braucht
+        // den neuen Schluessel, sonst muesste er gleich wieder fragen.
+        let (status, body) = put_bytes_mit_token(
+            &app,
+            &format!("/api/v1/guilds/{gilde_id}/{weg}"),
+            &token,
+            png(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{weg}: {body}");
+        // Der Schluessel, keine fertige Adresse: der Client baut
+        // /api/v1/files/{key} selbst.
+        assert_eq!(body[weg], schluessel, "{weg}: {body}");
+        assert!(
+            !body[weg].as_str().unwrap().contains('/'),
+            "{weg}: der Wert ist ein Schluessel und keine URL",
+        );
+
+        // Und die Datei liegt danach unter genau dieser Adresse.
+        let (status, _, rumpf) = get_roh(&app, &format!("/api/v1/files/{schluessel}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{weg}");
+        assert_eq!(rumpf, png(), "{weg}");
+
+        // Auch die Auskunft ueber den Server zeigt ihn.
+        let (_, gezeigt) = get_mit_token(
+            &app,
+            &format!("/api/v1/guilds/{gilde_id}"),
+            &format!("Bearer {token}"),
+        )
+        .await;
+        assert_eq!(gezeigt[weg], schluessel, "{weg}: {gezeigt}");
+
+        // Entfernen: wieder 200 mit dem Server, und das Feld ist weg —
+        // skip_serializing_if, also kein `null`.
+        let (status, body) =
+            delete_mit_token(&app, &format!("/api/v1/guilds/{gilde_id}/{weg}"), &token).await;
+        assert_eq!(status, StatusCode::OK, "{weg}: {body}");
+        assert!(body[weg].is_null(), "{weg}: {body}");
+        assert!(!body.to_string().contains(weg), "{weg}: {body}");
+
+        // Die Bytes bleiben liegen: entfernt wird nur der Verweis. Warum,
+        // steht im Modulkommentar von rookery_files::store.
+        let (status, _, _) = get_roh(&app, &format!("/api/v1/files/{schluessel}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{weg}");
+    }
+}
+
+#[tokio::test]
+async fn ein_nichtbesitzer_bekommt_404_auf_logo_und_banner() {
+    let (app, _) = app_mit_dateien();
+    let besitzer = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &besitzer).await;
+    let fremd = zweites_token(&app).await;
+
+    for weg in ["icon", "banner"] {
+        let (status, problem) = put_bytes_mit_token(
+            &app,
+            &format!("/api/v1/guilds/{gilde_id}/{weg}"),
+            &fremd,
+            png(),
+        )
+        .await;
+        // 404 und nicht 403: ein 403 auf einen Server, den es gibt,
+        // verraet, dass es ihn gibt.
+        assert_eq!(status, StatusCode::NOT_FOUND, "{weg}: {problem}");
+        assert_eq!(problem["type"], "urn:rookery:error:not-found", "{weg}");
+
+        let (status, _) =
+            delete_mit_token(&app, &format!("/api/v1/guilds/{gilde_id}/{weg}"), &fremd).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{weg}");
+    }
+
+    // Und der Server hat danach weder Logo noch Banner.
+    let (_, gezeigt) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {besitzer}"),
+    )
+    .await;
+    assert!(gezeigt["icon"].is_null(), "{gezeigt}");
+    assert!(gezeigt["banner"].is_null(), "{gezeigt}");
+}
+
+#[tokio::test]
+async fn die_groessengrenze_haengt_an_der_route_und_nicht_an_der_ebene() {
+    // Das ist der Punkt der Aufteilung: ein Banner darf 8 MiB wiegen, ein
+    // Logo nur 2 MiB, und jeder andere Pfad behaelt axums Vorgabe von
+    // 2 MiB. Eine Grenze an der /api/v1-Ebene haette alle drei auf 8 MiB
+    // gehoben.
+    let (app, _) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+
+    let mut dazwischen = png();
+    dazwischen.resize(FilePurpose::Icon.max_bytes() + 1, 0);
+    assert!(dazwischen.len() <= FilePurpose::Banner.max_bytes());
+
+    // Als Logo lehnt schon der Router ab, bevor etwas gelesen wird. Dieser
+    // 413 kommt damit von axum und nicht von ApiError, ist also kein
+    // problem+json — eine bewusste Luecke, die der Kommentar an der Route
+    // begruendet. Der Test haelt sie fest, damit sie niemand fuer ein
+    // Versehen haelt und niemand sie still schliesst.
+    let (status, rumpf) = put_bytes_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/icon"),
+        &token,
+        dazwischen.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(rumpf.is_null(), "noch kein problem+json: {rumpf}");
+
+    // Als Banner geht dieselbe Datei durch.
+    let (status, body) = put_bytes_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/banner"),
+        &token,
+        dazwischen.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["banner"],
+        FileKey::from_content(&dazwischen).to_string()
+    );
+}
+
+#[tokio::test]
+async fn etwas_das_kein_bild_ist_wird_abgelehnt_und_nennt_das_feld() {
+    let (app, _) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, problem) = put_bytes_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/icon"),
+        &token,
+        br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "file", "{problem}");
+}
+
+#[tokio::test]
+async fn der_content_type_der_anfrage_entscheidet_nichts() {
+    // Die Art kommt aus den ersten Bytes. Ein Kopf, der etwas anderes
+    // behauptet, aendert daran nichts — und ein Kopf, der ein PNG
+    // verschweigt, auch nicht.
+    let (app, _) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+
+    for behauptet in ["text/html", "application/json", "image/gif"] {
+        let (status, body) = anfrage(
+            &app,
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/guilds/{gilde_id}/icon"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", behauptet)
+                .body(Body::from(png()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{behauptet}: {body}");
+        assert_eq!(body["icon"], FileKey::from_content(&png()).to_string());
+    }
+
+    // Ausgeliefert wird der selbst erkannte Typ und nicht der behauptete.
+    let (_, koepfe, _) = get_roh(
+        &app,
+        &format!("/api/v1/files/{}", FileKey::from_content(&png())),
+        None,
+    )
+    .await;
+    assert_eq!(koepfe.get("content-type").unwrap(), "image/png");
+}
+
+#[tokio::test]
+async fn die_vorlagenliste_kommt_ueber_rest() {
+    let (app, _) = app_mit_dateien();
+    let token = mit_token(&app).await;
+
+    let (status, liste) =
+        get_mit_token(&app, "/api/v1/guild-templates", &format!("Bearer {token}")).await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+
+    let namen: Vec<&str> = liste
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(namen, vec!["gaming", "schule", "freunde", "clubs", "leer"]);
+
+    // Titel, Kanaele und Kategorien sind dabei — sonst muesste der Client
+    // die Namen doppeln.
+    assert_eq!(liste[0]["title"], "Gaming");
+    assert_eq!(liste[0]["channels"][0], "allgemein");
+    assert_eq!(liste[0]["categories"][0]["name"], "spiele");
+    assert_eq!(liste[0]["categories"][0]["channels"][0], "spielsuche");
+
+    // Und `leer` ist wirklich leer; genau das ist seine Aufgabe.
+    assert_eq!(liste[4]["name"], "leer");
+    assert!(liste[4]["channels"].as_array().unwrap().is_empty());
+    assert!(liste[4]["categories"].as_array().unwrap().is_empty());
+
+    // Ohne Anmeldung gibt es sie nicht.
+    let (status, _, _) = get_roh(&app, "/api/v1/guild-templates", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -21,6 +21,7 @@ rookery-bus = { workspace = true }
 rookery-cache = { workspace = true }
 rookery-chat = { workspace = true }
 rookery-core = { workspace = true }
+rookery-files = { workspace = true }
 rookery-gateway = { workspace = true }
 rookery-store = { workspace = true }
 sqlx = { workspace = true }

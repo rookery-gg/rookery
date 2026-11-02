@@ -1,6 +1,7 @@
 //! Gilde, Mitgliedschaft, Kanal, Nachricht — und die Pruefung der Eingaben.
 
 use rookery_core::Error;
+use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
 /// Kuerzester erlaubter Gildenname.
@@ -37,6 +38,15 @@ pub struct Guild {
     pub owner_id: Snowflake,
     /// Beschreibung der Gilde, frei formatiert.
     pub description: String,
+    /// Das Serverlogo, falls eines gesetzt ist: der Schluessel der Datei.
+    ///
+    /// Der echte Typ und nicht `Option<String>`. Ein Schluessel kommt aus
+    /// einem URL-Pfad, und [`FileKey`] ist der einzige Weg dorthin, der
+    /// durch eine Pruefung fuehrt — mit einer Zeichenkette koennte an
+    /// irgendeiner Stelle `../../etc/passwd` im Modell landen.
+    pub icon: Option<FileKey>,
+    /// Das Serverbanner, falls eines gesetzt ist. Wie [`Guild::icon`].
+    pub banner: Option<FileKey>,
 }
 
 impl Guild {

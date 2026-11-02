@@ -16,6 +16,25 @@ import { immer } from "zustand/middleware/immer";
 import type { GatewayStatus } from "./gateway";
 import type { Channel, Guild, Message, Snowflake, User } from "./rest";
 
+/**
+ * Was ein `guildUpdate` am Eintrag einer Gilde aendert.
+ *
+ * Alle vier Felder sind Pflicht, weil das Ereignis alle vier traegt -- es
+ * meldet laut Schema die ganze Gilde und nicht die geaenderten Felder. Ein
+ * `Partial` waere die Gelegenheit, ein mitgeschicktes Feld zu uebersehen
+ * und ein altes Bild stehen zu lassen.
+ *
+ * `undefined` bei `icon`/`banner` heisst "keins" und entfernt das Bild. Der
+ * Leerstring, den der Draht dafuer benutzt, wird vorher umgerechnet -- in
+ * `sitzung`, an derselben Stelle wie jede andere Umrechnung.
+ */
+export interface GildeAenderung {
+  name: string;
+  description: string;
+  icon: string | undefined;
+  banner: string | undefined;
+}
+
 export interface SpeicherZustand {
   /** Das eigene Konto, sobald angemeldet. */
   nutzer: User | null;
@@ -33,6 +52,7 @@ export interface SpeicherZustand {
   setNutzer: (nutzer: User | null) => void;
   setGilden: (gilden: Guild[]) => void;
   gildeDazu: (gilde: Guild) => void;
+  gildeAendern: (id: Snowflake, aenderung: GildeAenderung) => void;
   setKanaele: (guildId: Snowflake, kanaele: Channel[]) => void;
   kanalDazu: (kanal: Channel) => void;
   setNachrichten: (channelId: Snowflake, nachrichten: Message[]) => void;
@@ -58,6 +78,7 @@ const LEER = {
   | "setNutzer"
   | "setGilden"
   | "gildeDazu"
+  | "gildeAendern"
   | "setKanaele"
   | "kanalDazu"
   | "setNachrichten"
@@ -93,6 +114,37 @@ export function erzeugeSpeicher(): Speicher {
           const neu = z.gilden[gilde.id] === undefined;
           z.gilden[gilde.id] = gilde;
           if (neu) z.gildenFolge.push(gilde.id);
+        }),
+
+      // Warum das nicht `gildeDazu` tut: ein `guildUpdate` traegt weder
+      // `owner_id` noch den Zeitpunkt. Ein Eintrag, der den ganzen alten
+      // ersetzt, verliert damit genau das Feld, an dem die Oberflaeche den
+      // Besitzer erkennt -- die Servereinstellungen verschwaenden nach
+      // jeder Aenderung, die man in ihnen vornimmt. Die Alternative waere,
+      // `owner_id` ins Ereignis zu legen; das haette denselben Wert
+      // zweimal auf den Draht gelegt, nur damit der Client nicht nachsehen
+      // muss. Also aendert dies nur die Felder, die das Ereignis bringt.
+      //
+      // Die Kanalliste liegt ohnehin in einer eigenen Ablage und war von
+      // keinem der beiden Wege betroffen.
+      gildeAendern: (id, aenderung) =>
+        set((z) => {
+          const gilde = z.gilden[id];
+          // Eine unbekannte Gilde wird hier nicht erfunden: `owner_id` und
+          // den Zeitpunkt haette niemand, und ein Eintrag mit geratenen
+          // Feldern ist schlechter als keiner. Sie kommt mit dem
+          // Grundbestand beim naechsten frischen `READY`.
+          if (gilde === undefined) return;
+          gilde.name = aenderung.name;
+          gilde.description = aenderung.description;
+          // Weggenommen wird durch Loeschen und nicht durch `undefined`:
+          // `Guild.icon` ist ein Feld, das es gibt oder nicht gibt, und
+          // ein gesetztes `undefined` haette beim naechsten Vergleich
+          // dasselbe gesagt und beim naechsten `JSON.stringify` nicht.
+          if (aenderung.icon === undefined) delete gilde.icon;
+          else gilde.icon = aenderung.icon;
+          if (aenderung.banner === undefined) delete gilde.banner;
+          else gilde.banner = aenderung.banner;
         }),
 
       setKanaele: (guildId, kanaele) =>

@@ -11,6 +11,10 @@ authors.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 rookery-core = { workspace = true }
+# Fuer FileKey in Guild: Logo und Banner tragen den echten Typ und nicht
+# eine ungepruefte Zeichenkette. Kein Zyklus -- rookery-files kennt
+# rookery-chat nicht.
+rookery-files = { workspace = true }
 rookery-id = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }

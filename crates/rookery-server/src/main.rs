@@ -37,6 +37,8 @@ use rookery_chat::store::{
 };
 use rookery_chat::Chat;
 use rookery_core::{telemetry, Config};
+use rookery_files::store::{FileStore, MemoryFileStore};
+use rookery_files::Files;
 use rookery_gateway::{MemoryResumeBuffer, ResumeBuffer};
 use rookery_store::PgStore;
 use sqlx::postgres::PgPoolOptions;
@@ -87,6 +89,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(store.guilds()),
             Arc::new(store.channels()),
             Arc::new(store.messages()),
+            Arc::new(store.files()),
         )
         .await
     } else {
@@ -95,6 +98,14 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
              Arbeitsspeicher und ist beim Neustart weg; ein zweiter Prozess \
              hat seinen eigenen."
         );
+        // Dieselbe Warnung noch einmal eigens fuer die Dateien: dass die
+        // Bilder beim Neustart weg sind, merkt man anders als bei
+        // Nachrichten erst, wenn ein `<img>` leer bleibt — und ein zweiter
+        // Prozess liefert 404 fuer ein Bild, das der erste angenommen hat.
+        tracing::warn!(
+            "Hochgeladene Dateien liegen im Arbeitsspeicher. Beim Neustart \
+             sind die Bilder weg, und ein zweiter Prozess hat seine eigenen."
+        );
         serve(
             cfg,
             Arc::new(MemoryUserStore::new()),
@@ -102,6 +113,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(MemoryGuildStore::new()),
             Arc::new(MemoryChannelStore::new()),
             Arc::new(MemoryMessageStore::new()),
+            Arc::new(MemoryFileStore::new()),
         )
         .await
     }
@@ -115,6 +127,7 @@ async fn serve<U, S>(
     guilds: Arc<dyn GuildStore>,
     channels: Arc<dyn ChannelStore>,
     messages: Arc<dyn MessageStore>,
+    files: Arc<dyn FileStore>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     U: UserStore,
@@ -181,17 +194,25 @@ where
     //
     // Ein Generator, zwei Dienste: zwei Generatoren mit derselben Knoten-ID
     // erzeugen in derselben Millisekunde dieselben IDs.
+    // Ein Dateidienst, zwei Benutzer: der Chat-Dienst legt Serverlogo und
+    // -banner darueber ab, die REST-API liefert sie darueber aus. Ein
+    // zweiter um denselben Speicher waere heute gleichwertig und beim ersten
+    // Zwischenspeicher im Dienst nicht mehr.
+    let dateien = Arc::new(Files::new(files));
+
     let chat = Arc::new(Chat::new(
         Arc::clone(&guilds),
         channels,
         messages,
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
+        Arc::clone(&dateien),
     ));
 
     let api = rookery_api::router(rookery_api::AppState::new(
         Arc::clone(&auth),
         Arc::clone(&chat),
+        dateien,
     ));
     let gateway = rookery_gateway::router(rookery_gateway::GatewayState::new(
         auth,

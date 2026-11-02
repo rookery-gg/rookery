@@ -11,7 +11,7 @@
 
 import { Gateway, type GatewayStatus } from "./gateway";
 import { alsSnowflake, entstanden } from "./ids";
-import { Rest, type Message, type Snowflake } from "./rest";
+import { ersterKanal, Rest, type CreateGuild, type Message, type Snowflake } from "./rest";
 import { erzeugeSpeicher, type Speicher } from "./speicher";
 import type { Dispatch, Message as DrahtNachricht } from "@rookery/proto";
 
@@ -126,16 +126,21 @@ export class Sitzung {
    * Oeffnen gehoert dazu: wer gerade etwas angelegt hat, will hinein.
    * Es stehen zu lassen und auf einen zweiten Klick zu warten waere
    * eine Hoeflichkeit, die niemand bestellt hat.
+   *
+   * Hinein geht es aber nur, wenn es wohin gibt: die Vorlage `leer` legt
+   * ausdruecklich keinen Kanal an. Dann bleibt der Kanal `null`, und die
+   * Gilde ist trotzdem offen -- das ist der Zweig weiter unten und kein
+   * Sonderfall, den jemand vergessen durfte.
    */
-  async gildeAnlegen(name: string): Promise<void> {
-    const gilde = await this.rest.createGuild(name);
+  async gildeAnlegen(name: string, optionen: CreateGuild = {}): Promise<void> {
+    const gilde = await this.rest.createGuild(name, optionen);
     const z = this.speicher.getState();
     z.gildeDazu(gilde);
     // Das `GUILD_CREATE` kommt auch ueber das Gateway; die Kanaele holt
     // es aber nicht mit, und ohne Kanal ist eine Gilde nicht benutzbar.
     const kanaele = await this.rest.channels(gilde.id);
     this.speicher.getState().setKanaele(gilde.id, kanaele);
-    const erster = kanaele[0];
+    const erster = ersterKanal(kanaele);
     if (erster === undefined) {
       this.speicher.getState().oeffnen(gilde.id, null);
       return;
@@ -148,6 +153,38 @@ export class Sitzung {
     const kanal = await this.rest.createChannel(guildId, { name });
     this.speicher.getState().kanalDazu(kanal);
     await this.kanalOeffnen(guildId, kanal.id);
+  }
+
+  /**
+   * Setzt das Serverlogo.
+   *
+   * Die Antwort wird eingetragen, obwohl das `guildUpdate` gleich dasselbe
+   * bringt -- derselbe Grund wie bei `senden`: ist das Gateway gerade
+   * getrennt, saehe man vom eigenen Hochladen gar nichts, und niemand
+   * wuesste, ob es geklappt hat. Die Antwort ist die ganze Gilde, also
+   * traegt sie auch `owner_id`; `gildeDazu` genuegt hier.
+   */
+  async logoSetzen(guildId: Snowflake, datei: Blob): Promise<void> {
+    const gilde = await this.rest.setGuildIcon(guildId, datei);
+    this.speicher.getState().gildeDazu(gilde);
+  }
+
+  /** Nimmt das Serverlogo weg. */
+  async logoEntfernen(guildId: Snowflake): Promise<void> {
+    const gilde = await this.rest.removeGuildIcon(guildId);
+    this.speicher.getState().gildeDazu(gilde);
+  }
+
+  /** Setzt das Serverbanner. Wie `logoSetzen`. */
+  async bannerSetzen(guildId: Snowflake, datei: Blob): Promise<void> {
+    const gilde = await this.rest.setGuildBanner(guildId, datei);
+    this.speicher.getState().gildeDazu(gilde);
+  }
+
+  /** Nimmt das Serverbanner weg. */
+  async bannerEntfernen(guildId: Snowflake): Promise<void> {
+    const gilde = await this.rest.removeGuildBanner(guildId);
+    this.speicher.getState().gildeDazu(gilde);
   }
 
   async #anlaufen(): Promise<void> {
@@ -195,12 +232,12 @@ export class Sitzung {
     // weiss der Client noch nicht; das gehoert zu den Lesezustaenden.
     const ersteGilde = gilden[0];
     if (ersteGilde === undefined) return;
-    const ersterKanal = (z.kanaele[ersteGilde.id] ?? [])[0];
-    if (ersterKanal === undefined) {
+    const erster = ersterKanal(z.kanaele[ersteGilde.id] ?? []);
+    if (erster === undefined) {
       z.oeffnen(ersteGilde.id, null);
       return;
     }
-    await this.kanalOeffnen(ersteGilde.id, ersterKanal.id);
+    await this.kanalOeffnen(ersteGilde.id, erster.id);
   }
 
   #ereignis(ereignis: Dispatch): void {
@@ -216,8 +253,14 @@ export class Sitzung {
         z.gildeDazu({
           id,
           name: g.name,
+          description: g.description,
           owner_id: alsSnowflake(g.ownerId),
           created_at_ms: entstanden(id),
+          // Leerstring heisst auf dem Draht "keins" -- dieselbe Umrechnung
+          // wie bei `guildUpdate`, hier als weggelassenes Feld statt als
+          // `undefined`: `Guild.icon` gibt es oder gibt es nicht.
+          ...(g.icon.length > 0 ? { icon: g.icon } : {}),
+          ...(g.banner.length > 0 ? { banner: g.banner } : {}),
         });
         // Kanaele traegt das Ereignis nicht; sie kommen per REST nach.
         void this.rest
@@ -226,6 +269,16 @@ export class Sitzung {
           .catch(() => {
             /* beim naechsten READY noch einmal */
           });
+        return;
+      }
+      case "guildUpdate": {
+        const g = ereignis.event.value;
+        z.gildeAendern(alsSnowflake(g.id), {
+          name: g.name,
+          description: g.description,
+          icon: ohneLeerstring(g.icon),
+          banner: ohneLeerstring(g.banner),
+        });
         return;
       }
       case "channelCreate": {
@@ -248,6 +301,19 @@ export class Sitzung {
         return;
     }
   }
+}
+
+/**
+ * Ein Dateischluessel vom Draht: Leerstring heisst "keins".
+ *
+ * Protobuf kennt kein fehlendes `string`, also traegt der Draht den
+ * Leerstring. Als Leerstring in den Zustand uebernommen baute die
+ * Oberflaeche daraus die Adresse `/api/v1/files/` und holte ein Bild, das
+ * es nicht gibt -- im besten Fall ein kaputtes Symbol, im schlechteren eine
+ * Anfrage je Neuzeichnen. Darum endet er hier.
+ */
+function ohneLeerstring(wert: string): string | undefined {
+  return wert.length > 0 ? wert : undefined;
 }
 
 /** Aus der Drahtform in die Form des Zustands. */

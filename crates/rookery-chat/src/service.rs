@@ -1,75 +1,167 @@
 //! Gilden anlegen und betreten, Kanaele anlegen und auflisten, Nachrichten
 //! schreiben und lesen.
 //!
-//! Vorlagen fuer die Erstbelegung einer Gilde mit Kanaelen.
+//! Vorlagen fuer die Erstbelegung einer Gilde mit Kategorien und Kanaelen.
 
 use std::sync::Arc;
 
 use rookery_core::Error;
+use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{self, Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Page};
 use crate::store::{ChannelStore, GuildStore, MessageStore};
 
-/// Eine Vorlage definiert Kanaele, die bei der Gilde-Erstellung angelegt
-/// werden sollen. Die Felder enthalten nur den Namen — der Speicher setzt
-/// die anderen Werte (Art, Position).
-struct TemplateChannel {
-    name: &'static str,
-    kind: ChannelKind,
+/// Eine Kategorie einer Vorlage samt der Kanaele, die darin entstehen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateCategory {
+    /// Name der Kategorie, so wie sie angelegt wird.
+    pub name: &'static str,
+    /// Die Kanaele dieser Kategorie, in der Reihenfolge, in der sie
+    /// entstehen. Nie leer: eine Kategorie ohne Kanal ist eine Ueberschrift
+    /// ohne Inhalt.
+    pub channels: &'static [&'static str],
 }
 
-/// Eine Vorlage mit Namen und den Kanaelen, die sie anlegt.
-struct Template {
-    name: &'static str,
-    channels: &'static [TemplateChannel],
-}
-
-/// Die vordefinierten Vorlagen.
+/// Eine Vorlage fuer die Erstbelegung eines Servers mit Kanaelen.
 ///
-/// Eine Tabelle wuerde leer bleiben: niemand kann eigene Vorlagen anlegen,
-/// und der Server kennt die Auswahl fest.
-const TEMPLATES: &[Template] = &[
-    // Keine Vorlage: nur die Beschreibung wird uebernommen.
-    Template {
-        name: "leer",
-        channels: &[],
-    },
-    // Gemeinschaft: ein Kanal und ein Bereich fuer Off-Topic.
-    Template {
-        name: "gemeinschaft",
-        channels: &[
-            TemplateChannel {
-                name: "allgemein",
-                kind: ChannelKind::Text,
+/// Alles ist `&'static`: die Auswahl steht im Programm, nicht in der
+/// Datenbank. Eine Tabelle wuerde leer bleiben, weil niemand eigene
+/// Vorlagen anlegen kann, und [`guild_templates`] kostet damit weder
+/// Allokation noch Datenbankweg — ein Client kann die Liste bei jeder
+/// Anfrage ausliefern.
+///
+/// Es gibt kein Feld fuer die Kanalart: jeder Kanal jeder Vorlage ist ein
+/// Textkanal. Warum, steht an der Liste der Vorlagen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuildTemplate {
+    /// Der technische Name. Genau dieser Wert gehoert ins Feld `template`
+    /// der REST-Anfrage, die einen Server anlegt.
+    pub name: &'static str,
+    /// Der Titel fuer die Auswahl in der Oberflaeche, auf Deutsch.
+    pub title: &'static str,
+    /// Kanaele, die in keiner Kategorie stehen. Sie entstehen vor den
+    /// Kategorien und stehen damit auch in der Liste vor ihnen.
+    pub channels: &'static [&'static str],
+    /// Die Kategorien, in der Reihenfolge, in der sie entstehen.
+    pub categories: &'static [TemplateCategory],
+}
+
+/// Die vordefinierten Vorlagen, in der Reihenfolge, in der ein Client sie
+/// anbieten soll.
+///
+/// **Keine Sprachkanaele.** Jeder Kanal hier ist ein Textkanal, auch in
+/// `gaming`, wo man als erstes einen Sprachkanal erwartet.
+/// [`Chat::create_channel`] lehnt [`ChannelKind::Voice`] ab, solange es
+/// keine Sprachuebertragung gibt; eine Vorlage, die einen anlegt, haette
+/// genau das in die Welt gesetzt, was dort verhindert wird — einen Eintrag
+/// in der Kanalliste, der beim Anklicken nichts tut. Sobald es Sprache
+/// gibt, gehoeren sie hierher: in `gaming` unter `spiele`, in `freunde`
+/// unter `alltag`, in `clubs` unter `termine`.
+///
+/// **Und keine Kanaele fuer Bilder, Dateien oder Ankuendigungen**, aus
+/// demselben Grund: Anhaenge gibt es noch nicht, Rollen auch nicht. Ein
+/// Kanal `bilder` waere einer, in dem kein Bild liegen kann, und ein Kanal
+/// `vorstand` einer, den jedes Mitglied mitliest.
+///
+/// **`leer` bleibt.** Ohne Vorlage legt [`Chat::create_guild`] einen
+/// Textkanal `allgemein` an, damit der Server benutzbar ist — `leer` ist
+/// damit der einzige Weg zu einem Server ohne *jeden* Kanal, und wer die
+/// Struktur selbst baut, will genau den. Es steht am Ende der Liste, weil
+/// es die Auswahl fuer die ist, die keine Auswahl wollen.
+///
+/// `gemeinschaft` und `projekt` sind dagegen weggefallen: beide waren
+/// flache Kanallisten, die `freunde` und `clubs` besser abdecken, und kein
+/// Client hat sie je angeboten. Zu migrieren ist nichts — eine Vorlage
+/// wirkt nur beim Anlegen und wird nirgends gespeichert.
+const TEMPLATES: &[GuildTemplate] = &[
+    // `allgemein` steht in jeder Vorlage ausserhalb der Kategorien: es
+    // gehoert in keine, und es ist derselbe Kanal, den ein Server ohne
+    // Vorlage bekommt.
+    GuildTemplate {
+        name: "gaming",
+        title: "Gaming",
+        channels: &["allgemein"],
+        categories: &[
+            TemplateCategory {
+                name: "spiele",
+                channels: &["spielsuche", "tipps", "neuigkeiten"],
             },
-            TemplateChannel {
-                name: "offtopic",
-                kind: ChannelKind::Text,
+            TemplateCategory {
+                name: "organisation",
+                channels: &["termine", "turniere"],
             },
         ],
     },
-    // Projekt: ein Bereich fuer das Projekt, mit Kanalen fuer Planung,
-    // Arbeit und Ablage.
-    Template {
-        name: "projekt",
-        channels: &[
-            TemplateChannel {
+    // Die Faecher sind Beispiele und zum Umbenennen gedacht: welche eine
+    // Klasse hat, kann der Server nicht wissen. Darum vier gaengige und
+    // nicht ein Dutzend.
+    GuildTemplate {
+        name: "schule",
+        title: "Schule",
+        channels: &["allgemein"],
+        categories: &[
+            TemplateCategory {
+                name: "unterricht",
+                channels: &["mathe", "deutsch", "sprachen", "naturwissenschaften"],
+            },
+            TemplateCategory {
+                name: "lernen",
+                channels: &["hausaufgaben", "klausuren", "lerngruppen"],
+            },
+        ],
+    },
+    GuildTemplate {
+        name: "freunde",
+        title: "Freunde",
+        channels: &["allgemein"],
+        categories: &[
+            TemplateCategory {
+                name: "alltag",
+                channels: &["plaudern", "musik", "essen"],
+            },
+            TemplateCategory {
                 name: "planung",
-                kind: ChannelKind::Text,
-            },
-            TemplateChannel {
-                name: "arbeit",
-                kind: ChannelKind::Text,
-            },
-            TemplateChannel {
-                name: "ablage",
-                kind: ChannelKind::Text,
+                channels: &["termine", "unternehmungen", "urlaub"],
             },
         ],
+    },
+    GuildTemplate {
+        name: "clubs",
+        title: "Clubs",
+        channels: &["allgemein"],
+        categories: &[
+            TemplateCategory {
+                name: "mitglieder",
+                channels: &["vorstellungen", "ideen"],
+            },
+            TemplateCategory {
+                name: "termine",
+                channels: &["treffen", "veranstaltungen"],
+            },
+            TemplateCategory {
+                name: "organisation",
+                channels: &["aufgaben", "protokolle"],
+            },
+        ],
+    },
+    GuildTemplate {
+        name: "leer",
+        title: "Leer",
+        channels: &[],
+        categories: &[],
     },
 ];
+
+/// Die Vorlagen, die [`Chat::create_guild`] im Feld `template` annimmt.
+///
+/// Damit kann ein Client die Auswahl anzeigen, ohne die Namen zu doppeln —
+/// und `create_guild` liest dieselbe Liste, damit es nur eine Quelle gibt.
+#[must_use]
+pub const fn guild_templates() -> &'static [GuildTemplate] {
+    TEMPLATES
+}
 
 /// Der Dienst hinter den Gilden-, Kanal- und Nachrichtenpfaden.
 ///
@@ -84,6 +176,7 @@ pub struct Chat {
     messages: Arc<dyn MessageStore>,
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
+    files: Arc<Files>,
 }
 
 impl Chat {
@@ -92,6 +185,10 @@ impl Chat {
     /// `ids` ist derselbe Generator wie der des Anmeldedienstes, siehe
     /// `rookery_auth::Auth::ids_shared`. Zwei Generatoren mit derselben
     /// Knoten-ID in einem Prozess erzeugen doppelte Snowflakes.
+    ///
+    /// `files` ist derselbe Dateidienst, der auch in `AppState` steht. Ein
+    /// zweiter um denselben Speicher waere heute gleichwertig und beim
+    /// ersten Zwischenspeicher im Dienst nicht mehr.
     #[must_use]
     pub const fn new(
         guilds: Arc<dyn GuildStore>,
@@ -99,6 +196,7 @@ impl Chat {
         messages: Arc<dyn MessageStore>,
         ids: Arc<Generator>,
         events: Arc<dyn EventSink>,
+        files: Arc<Files>,
     ) -> Self {
         Self {
             guilds,
@@ -106,6 +204,7 @@ impl Chat {
             messages,
             ids,
             events,
+            files,
         }
     }
 
@@ -165,38 +264,78 @@ impl Chat {
             name,
             owner_id,
             description,
+            // Ohne Logo und ohne Banner. Beides wird nach dem Anlegen
+            // gesetzt — ein Bild reist nicht im JSON-Koerper, der den Server
+            // anlegt, sondern als Rumpf seiner eigenen Anfrage.
+            icon: None,
+            banner: None,
         };
         self.guilds.insert(guild.clone()).await?;
 
         // Besitzer wird Mitglied.
         self.guilds.add_member(guild.id, owner_id).await?;
 
-        // Vorlage anwenden: Kanaele anlegen.
-        // Ohne Vorlage: ein Textkanal "allgemein", damit die Gilde benutzbar ist.
-        let channels = match template {
-            Some(tn) => {
-                let tmpl = TEMPLATES.iter().find(|t| t.name == tn).ok_or_else(|| {
-                    Error::invalid("template", format!("unbekannte Vorlage '{tn}'"))
-                })?;
-                tmpl.channels
-            }
-            None => &[TemplateChannel {
-                name: "allgemein",
-                kind: ChannelKind::Text,
-            }],
-        };
+        // Vorlage anwenden. Ohne Vorlage: ein Textkanal "allgemein", damit
+        // die Gilde benutzbar ist; die Vorlage "leer" ist der
+        // ausdrueckliche Wunsch nach keinem einzigen Kanal.
+        let gewaehlt = template
+            .map(|tn| {
+                TEMPLATES
+                    .iter()
+                    .find(|t| t.name == tn)
+                    .ok_or_else(|| Error::invalid("template", format!("unbekannte Vorlage '{tn}'")))
+            })
+            .transpose()?;
 
-        for (idx, tc) in channels.iter().enumerate() {
-            let channel = Channel {
-                id: self.ids.next_id(),
-                guild_id: guild.id,
-                kind: tc.kind,
-                name: tc.name.to_owned(),
-                topic: String::new(),
-                parent_id: None,
-                position: idx as i32,
-            };
-            self.channels.insert(channel).await?;
+        // `position` zaehlt ueber die ganze Vorlage hinweg hoch, in der
+        // Reihenfolge, in der die Liste gelesen wird: erst die Kanaele ohne
+        // Kategorie, dann je Kategorie sie selbst und ihre Kanaele. Nicht je
+        // Elternteil wieder bei 0 wie bei Discord — die Kanalliste kommt
+        // heute flach und nach `position` sortiert beim Client an, und flach
+        // gelesen stuenden die Kanaele dann vor ihren Kategorien. Dieser
+        // Zaehler bleibt richtig, sobald ein Client nach `parent_id`
+        // gruppiert; umgekehrt gilt das nicht.
+        let mut position = 0;
+        match gewaehlt {
+            Some(t) => {
+                for name in t.channels {
+                    self.vorlagenkanal(guild.id, ChannelKind::Text, name, None, &mut position)
+                        .await?;
+                }
+                for kategorie in t.categories {
+                    // Die Kategorie zuerst: ihre Snowflake ist die
+                    // `parent_id` der Kanaele darunter.
+                    let eltern = self
+                        .vorlagenkanal(
+                            guild.id,
+                            ChannelKind::Category,
+                            kategorie.name,
+                            None,
+                            &mut position,
+                        )
+                        .await?;
+                    for name in kategorie.channels {
+                        self.vorlagenkanal(
+                            guild.id,
+                            ChannelKind::Text,
+                            name,
+                            Some(eltern),
+                            &mut position,
+                        )
+                        .await?;
+                    }
+                }
+            }
+            None => {
+                self.vorlagenkanal(
+                    guild.id,
+                    ChannelKind::Text,
+                    "allgemein",
+                    None,
+                    &mut position,
+                )
+                .await?;
+            }
         }
 
         tracing::info!(
@@ -212,6 +351,40 @@ impl Chat {
             ))
             .await;
         Ok(guild)
+    }
+
+    /// Legt einen Kanal einer Vorlage an und zaehlt `position` weiter.
+    ///
+    /// Geht bewusst nicht ueber [`Chat::create_channel`]: das prueft die
+    /// Mitgliedschaft noch einmal, liest die Elternkategorie zur Pruefung
+    /// aus dem Speicher zurueck und verteilt ein `ChannelCreate` an eine
+    /// Gilde, die in diesem Moment noch niemand abonniert hat. Die Namen
+    /// hier stehen im Programm und nicht in einer Anfrage, und das `READY`
+    /// des Besitzers bringt die Kanaele ohnehin mit.
+    ///
+    /// Gibt die Snowflake zurueck, damit eine Kategorie sie als `parent_id`
+    /// an ihre Kanaele weitergeben kann.
+    async fn vorlagenkanal(
+        &self,
+        guild_id: Snowflake,
+        kind: ChannelKind,
+        name: &str,
+        parent_id: Option<Snowflake>,
+        position: &mut i32,
+    ) -> Result<Snowflake, Error> {
+        let channel = Channel {
+            id: self.ids.next_id(),
+            guild_id,
+            kind,
+            name: name.to_owned(),
+            topic: String::new(),
+            parent_id,
+            position: *position,
+        };
+        *position += 1;
+        let id = channel.id;
+        self.channels.insert(channel).await?;
+        Ok(id)
     }
 
     /// Aktualisiert Name und Beschreibung einer Gilde.
@@ -251,6 +424,146 @@ impl Chat {
             ))
             .await;
         Ok(updated)
+    }
+
+    /// Setzt das Serverlogo aus den hochgeladenen Bytes.
+    ///
+    /// **Nur der Besitzer.** Hier muss spaeter das Recht „Server verwalten"
+    /// greifen; bis es Rollen gibt, ist die Besitzerpruefung die *ganze*
+    /// Pruefung. Ein eigenes Platzhalter-Recht an dieser Stelle waere ein
+    /// halbes Rechtesystem, und das ist schlechter als keines — zumal
+    /// [`Chat::update_guild`] daneben genau dasselbe prueft.
+    ///
+    /// Die Reihenfolge ist der Kern dieser Methode: **zuerst** wird
+    /// geprueft, wer fragt, **danach** wird die Datei angenommen. Umgekehrt
+    /// koennte ein Fremder die Tabelle `files` mit Bildern fuellen, obwohl
+    /// er diesen Server nie aendern darf — und weil heute nichts
+    /// aufgeraeumt wird, blieben sie liegen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Besitzer ist (und nicht [`Error::Forbidden`]);
+    /// [`Error::PayloadTooLarge`] bei einem zu grossen Bild;
+    /// [`Error::InvalidArgument`], wenn die Bytes kein erlaubtes Bildformat
+    /// sind; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn set_guild_icon(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        bytes: Vec<u8>,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let datei = self.files.store(FilePurpose::Icon, bytes).await?;
+        let updated = self.guilds.set_icon(guild_id, Some(&datei.key)).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverlogo gesetzt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Entfernt das Serverlogo.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung.
+    ///
+    /// Entfernt wird nur der **Verweis**, nicht die Bytes. Warum, steht im
+    /// Modulkommentar von `rookery_files::store`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Besitzer ist; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn clear_guild_icon(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let updated = self.guilds.set_icon(guild_id, None).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverlogo entfernt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Setzt das Serverbanner aus den hochgeladenen Bytes.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung. Und dieselbe
+    /// Reihenfolge: erst pruefen, dann annehmen.
+    ///
+    /// Ein Banner darf groesser sein als ein Logo; die Grenze steht an
+    /// [`FilePurpose`].
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::set_guild_icon`].
+    pub async fn set_guild_banner(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        bytes: Vec<u8>,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let datei = self.files.store(FilePurpose::Banner, bytes).await?;
+        let updated = self.guilds.set_banner(guild_id, Some(&datei.key)).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverbanner gesetzt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Entfernt das Serverbanner.
+    ///
+    /// **Nur der Besitzer** — dieselbe Pruefung und dieselbe Luecke wie bei
+    /// [`Chat::set_guild_icon`]: hier muss spaeter „Server verwalten"
+    /// greifen, heute ist der Besitzer die ganze Pruefung. Entfernt wird
+    /// nur der Verweis, nicht die Bytes.
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::clear_guild_icon`].
+    pub async fn clear_guild_banner(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Guild, Error> {
+        self.besitzer_von(guild_id, user_id).await?;
+        let updated = self.guilds.set_banner(guild_id, None).await?;
+        self.branding_verteilen(guild_id, &updated, "Serverbanner entfernt")
+            .await;
+        Ok(updated)
+    }
+
+    /// Prueft, dass der Aufrufer Besitzer ist, und gibt die Gilde zurueck.
+    ///
+    /// Ein Nichtbesitzer bekommt [`Error::NotFound`] und nicht
+    /// [`Error::Forbidden`], auch wenn er Mitglied ist: `403` auf einen
+    /// Server, den es gibt, verraet, dass es ihn gibt.
+    async fn besitzer_von(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Guild, Error> {
+        let Some(guild) = self.guilds.by_id(guild_id).await? else {
+            return Err(Error::not_found("Server"));
+        };
+        if guild.owner_id != user_id {
+            return Err(Error::not_found("Server"));
+        }
+        Ok(guild)
+    }
+
+    /// Verteilt die geaenderte Gilde an ihre Mitglieder.
+    ///
+    /// `GuildUpdate` und kein eigenes Ereignis fuer Logo und Banner: die
+    /// Begruendung steht an den neuen Feldern in `gateway.proto` — das
+    /// Ereignis traegt die ganze Gilde, und ein zweiter Weg fuer dieselbe
+    /// Tatsache muesste von jedem Client behandelt werden.
+    async fn branding_verteilen(&self, guild_id: Snowflake, guild: &Guild, was: &'static str) {
+        tracing::info!(%guild_id, "{was}");
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::GuildUpdate(guild.clone()),
+            ))
+            .await;
     }
 
     /// Loescht eine Gilde samt aller Kanaele, Nachrichten und Mitglieder.

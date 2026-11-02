@@ -88,16 +88,23 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
     // hier ist es einer, weil der Test den Puffer mitlesen will.
     let guilds = Arc::new(MemoryGuildStore::new());
     let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
+    // Der Dateidienst gehoert nicht zu diesem Test, aber zum Chat-Dienst
+    // und zum Zustand der REST-API; ein Speicher im Arbeitsspeicher
+    // genuegt. Beide bekommen denselben, so wie im Server.
+    let dateien = Arc::new(rookery_files::Files::new(Arc::new(
+        rookery_files::MemoryFileStore::new(),
+    )));
     let chat = Arc::new(Chat::new(
         Arc::clone(&guilds) as _,
         Arc::new(MemoryChannelStore::new()),
         Arc::new(MemoryMessageStore::new()),
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
+        Arc::clone(&dateien),
     ));
 
     let puffer = Arc::new(MemoryResumeBuffer::new(fenster, laenge));
-    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat));
+    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         guilds,

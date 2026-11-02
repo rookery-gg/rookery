@@ -18,8 +18,9 @@ mod routes;
 mod state;
 
 pub use dto::{
-    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody, LoginBody,
-    LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody, UserBody,
+    ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, GuildBody,
+    GuildTemplateBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, RegisterBody,
+    TemplateCategoryBody, UserBody,
 };
 pub use routes::router;
 pub use state::AppState;

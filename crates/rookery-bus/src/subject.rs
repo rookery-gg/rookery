@@ -145,6 +145,8 @@ mod tests {
             name: "Die Kraehen".to_owned(),
             owner_id: id(1),
             description: String::new(),
+            icon: None,
+            banner: None,
         };
         assert_eq!(
             subject(&Envelope::to_user(id(7), Event::GuildCreate(g))),

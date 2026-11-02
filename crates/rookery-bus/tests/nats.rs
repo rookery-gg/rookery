@@ -77,6 +77,8 @@ fn gilde(id: Snowflake) -> Event {
         name: "Die Kraehen".to_owned(),
         owner_id: kennung(),
         description: String::new(),
+        icon: None,
+        banner: None,
     })
 }
 

@@ -15,6 +15,9 @@ futures-util = { workspace = true }
 prost = { workspace = true }
 rookery-chat = { workspace = true }
 rookery-core = { workspace = true }
+# Nur fuer FileKey: Logo und Banner einer Gilde gehen als Schluessel auf
+# den Draht, und `delivery` ist die Stelle, die sie dorthin uebersetzt.
+rookery-files = { workspace = true }
 rookery-id = { workspace = true }
 rookery-proto = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt", "time"] }

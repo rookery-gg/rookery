@@ -102,6 +102,18 @@ pub struct Guild {
     /// Beschreibung der Gilde, frei formatiert.
     #[prost(string, tag="4")]
     pub description: ::prost::alloc::string::String,
+    /// Das Serverlogo: der Dateischluessel, also der SHA-256 des Inhalts.
+    /// Leerstring heisst "keins".
+    ///
+    /// Der Schluessel und keine fertige Adresse. Eine Basisadresse in jede
+    /// Nachricht zu backen bindet sie an eine Bereitstellung — hinter einem
+    /// anderen Namen oder einem CDN waere sie falsch. Der Client setzt
+    /// `/api/v1/files/{key}` selbst zusammen.
+    #[prost(string, tag="5")]
+    pub icon: ::prost::alloc::string::String,
+    /// Das Serverbanner, derselbe Aufbau wie `icon`.
+    #[prost(string, tag="6")]
+    pub banner: ::prost::alloc::string::String,
 }
 /// Die Mitgliedschaft eines Nutzers in einer Gilde.
 ///
@@ -624,7 +636,7 @@ pub struct ReactionUpdate {
     #[prost(bool, tag="5")]
     pub added: bool,
 }
-/// Die Gilde wurde aktualisiert: Name oder Beschreibung.
+/// Die Gilde wurde aktualisiert: Name, Beschreibung, Logo oder Banner.
 ///
 /// Traegt die ganze Gilde, nicht nur die geaenderten Felder.
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -636,6 +648,28 @@ pub struct GuildUpdate {
     pub name: ::prost::alloc::string::String,
     #[prost(string, tag="3")]
     pub description: ::prost::alloc::string::String,
+    /// Logo und Banner: der Dateischluessel, Leerstring heisst "keins".
+    ///
+    /// Sie reisen in *diesem* Ereignis und bekommen **kein** eigenes
+    /// `GuildBrandingUpdate` im Dispatch-Oneof. Das ist die Entscheidung, und
+    /// der Grund steht in der Zeile darueber: diese Nachricht traegt laut
+    /// ihrem eigenen Kommentar die ganze Gilde und nicht nur die geaenderten
+    /// Felder, und ein Logo ist eine Eigenschaft des Servers wie Name und
+    /// Beschreibung. Ein zweites Ereignis waere ein zweiter Weg fuer dieselbe
+    /// Tatsache: ein Client muesste beide behandeln und beide gegen denselben
+    /// Zustand zusammenfuehren, und wer eines vergisst, zeigt ein veraltetes
+    /// Bild, ohne dass etwas auffaellt.
+    ///
+    /// Die Feldnummern haengen darum hinten an, 4 und 5 — eine Feldnummer
+    /// identifiziert in Protobuf das Feld, der Name tut es nicht; die
+    /// Geschichte dazu steht im Dispatch-Oneof. Und weil es kein eigenes
+    /// Ereignis gibt, bleiben die Nummern 14-19 im Dispatch-Oneof unbenutzt
+    /// frei; sie waren fuer diesen Schritt reserviert und werden hier nicht
+    /// gebraucht.
+    #[prost(string, tag="4")]
+    pub icon: ::prost::alloc::string::String,
+    #[prost(string, tag="5")]
+    pub banner: ::prost::alloc::string::String,
 }
 /// Die Gilde wurde geloescht.
 #[allow(clippy::derive_partial_eq_without_eq)]

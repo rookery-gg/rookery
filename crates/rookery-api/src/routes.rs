@@ -4,22 +4,25 @@
 //! an der Gilde. Ein Kanal kennt seine Gilde, und ein zweites Mal `guild_id`
 //! im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
 
-use axum::extract::{Path, Query, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, get, patch, post};
+use axum::response::Response;
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{ChannelAttrs, ChannelKind, Page};
 use rookery_core::{ApiError, Error};
+use rookery_files::{FileKey, FilePurpose};
 use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
 use crate::dto::{
     ChannelBody, CreateChannelBody, CreateGuildBody, CreateMessageBody, DisplayNameBody, GuildBody,
-    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
-    SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
+    GuildTemplateBody, LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody,
+    RegisterBody, SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -67,6 +70,50 @@ where
             "/guilds/{guild_id}/members/@me",
             post(join_guild::<U, S, C>).delete(leave_guild::<U, S, C>),
         )
+        // Die Vorlagen, mit denen ein Server angelegt werden kann. Nur
+        // angemeldet und ohne weitere Pruefung: die Liste steht im Programm
+        // und haengt an keinem Server.
+        .route("/guild-templates", get(guild_templates::<U, S, C>))
+        // Serverlogo und Serverbanner.
+        //
+        // Der Rumpf ist **die Bildbytes roh**, kein `multipart/form-data`.
+        // Verworfen, obwohl multipart die uebliche Form eines Uploads ist:
+        // fuer genau eine Datei ohne Begleitfelder braeuchte es einen
+        // weiteren Parser und eine weitere Abhaengigkeit (`multer`, ueber
+        // das axum-Merkmal `multipart`), und im Browser ist
+        // `fetch(url, { method: "PUT", body: datei })` genau so kurz.
+        // Faellig wird multipart, sobald eine Anfrage mehrere Dateien
+        // **und** Felder tragen muss — also bei den Nachrichtenanhaengen.
+        //
+        // Die Groessengrenze steht **je Route** und nicht an der
+        // /api/v1-Ebene. An der Ebene haette sie auch /auth/register und
+        // jeden anderen JSON-Pfad von axums 2 MiB auf 8 MiB gehoben, und
+        // ein 8-MiB-JSON-Koerper in den Arbeitsspeicher zu lesen ist genau
+        // das, was eine Grenze verhindern soll. Hier greift sie mit der
+        // Grenze des jeweiligen Zwecks, bevor eine Zeile gelesen wird;
+        // `Files::store` prueft sie danach noch einmal gegen die wirkliche
+        // Laenge, weil ein Aufrufer ohne Router daran nicht vorbeikommen
+        // darf.
+        //
+        // Bewusste Luecke dabei: dieser 413 kommt von axum und nicht von
+        // `ApiError`, ist also **kein** `problem+json` — anders als der
+        // 413, den `Files::store` erzeugt, wenn der Koerper die Grenze
+        // seines Zwecks erst nach dem Lesen ueberschreitet. Beide zu
+        // vereinheitlichen braucht einen eigenen Extraktor, der die
+        // Ablehnung von `Bytes` abfaengt; das ist eine eigene Entscheidung
+        // und gehoert dorthin, wo noch mehr Routen Dateien annehmen.
+        .route(
+            "/guilds/{guild_id}/icon",
+            put(set_guild_icon::<U, S, C>)
+                .delete(clear_guild_icon::<U, S, C>)
+                .route_layer(DefaultBodyLimit::max(FilePurpose::Icon.max_bytes())),
+        )
+        .route(
+            "/guilds/{guild_id}/banner",
+            put(set_guild_banner::<U, S, C>)
+                .delete(clear_guild_banner::<U, S, C>)
+                .route_layer(DefaultBodyLimit::max(FilePurpose::Banner.max_bytes())),
+        )
         // Kanaele
         .route(
             "/guilds/{guild_id}/channels",
@@ -84,6 +131,9 @@ where
 
     // Oeffentliche Nutzerauskunft: sichtbar fuer Angemeldete.
     let v1 = v1.route("/users/{user_id}", get(user_info::<U, S, C>));
+
+    // Dateien ausliefern. Ohne Anmeldung; die Begruendung steht am Handler.
+    let v1 = v1.route("/files/{key}", get(file::<U, S, C>));
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -323,6 +373,116 @@ where
     let (user, _) = authenticate(&state, &headers).await?;
     let member = state.chat.join_guild(guild_id, user.id).await?;
     Ok((StatusCode::OK, Json(MemberBody::from(&member))))
+}
+
+/// Die Vorlagen, mit denen ein Server angelegt werden kann.
+///
+/// Angemeldet, aber ohne weitere Pruefung: die Liste steht im Programm und
+/// gehoert zu keinem Server. Damit kann ein Client die Auswahl anbieten,
+/// ohne die Namen zu doppeln — `POST /api/v1/guilds` liest dieselbe Liste.
+async fn guild_templates<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<GuildTemplateBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    authenticate(&state, &headers).await?;
+    Ok(Json(
+        rookery_chat::guild_templates()
+            .iter()
+            .map(GuildTemplateBody::from)
+            .collect(),
+    ))
+}
+
+// ── Serverlogo und Serverbanner ─────────────────────────────────────────
+
+/// Setzt das Serverlogo.
+///
+/// Der Rumpf sind die Bildbytes roh. Der `Content-Type` der Anfrage wird
+/// **ignoriert** — die Art kommt aus `rookery_files::sniff`, also aus den
+/// ersten Bytes: den Kopf setzt der Hochladende, und wer eine HTML-Datei
+/// als `image/png` ankuendigt, hat damit kein PNG gemacht.
+///
+/// Antwortet mit `200` und dem ganzen Server, nicht mit `204`: der Aufrufer
+/// braucht den neuen Schluessel, um das Bild anzuzeigen, und muesste sonst
+/// sofort wieder fragen.
+async fn set_guild_icon<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    bytes: Bytes,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .set_guild_icon(guild_id, user.id, bytes.to_vec())
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Entfernt das Serverlogo.
+///
+/// Entfernt nur den Verweis; die Bytes bleiben liegen. Der Grund steht im
+/// Modulkommentar von `rookery_files::store`.
+async fn clear_guild_icon<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state.chat.clear_guild_icon(guild_id, user.id).await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Setzt das Serverbanner. Wie [`set_guild_icon`], nur mit der groesseren
+/// Grenze.
+async fn set_guild_banner<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    bytes: Bytes,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .set_guild_banner(guild_id, user.id, bytes.to_vec())
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Entfernt das Serverbanner. Wie [`clear_guild_icon`].
+async fn clear_guild_banner<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state.chat.clear_guild_banner(guild_id, user.id).await?;
+    Ok(Json(GuildBody::from(&guild)))
 }
 
 // ── Kanaele ─────────────────────────────────────────────────────────────
@@ -589,4 +749,141 @@ where
     let (user, session) = authenticate(&state, &headers).await?;
     let beendet = state.auth.end_other_sessions(user.id, session.id).await?;
     Ok(Json(json!({ "endete_sitzungen": beendet })))
+}
+
+// ── Dateien ──────────────────────────────────────────────────────────────
+
+/// Liefert eine hochgeladene Datei aus.
+///
+/// **Ohne Anmeldung**, und das ist eine Entscheidung und kein Versehen: ein
+/// `<img src="...">` schickt keinen `Authorization`-Kopf, und ein Cookie gibt
+/// es nicht — Rookery authentifiziert mit Bearer-Token. Ein Logo hinter einer
+/// Anmeldung muesste der Client also selbst laden, in Bytes verwandeln und
+/// als `blob:`-Adresse einsetzen; das kostet den Zwischenspeicher des
+/// Browsers und bringt nichts ein.
+///
+/// Was Zugriff gibt, ist die Kenntnis des 256-Bit-Inhalts-Hashes — zu raten
+/// ist der nicht —, und ein Serverlogo sieht ohnehin jeder, der den Server
+/// sieht. Fuer Anhaenge, die wirklich privat sind, braucht es kurzlebig
+/// signierte Adressen und eine eigene Domaene, damit ein ausgeliefertes
+/// Dokument nicht im Ursprung der Anwendung landet
+/// (`rookery-docs/docs/08-sicherheit-recht.md`, §8.3). Das ist dann eine
+/// eigene Entscheidung und keine Verschaerfung dieser.
+async fn file<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    Path(raw): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    use axum::http::header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
+        X_CONTENT_TYPE_OPTIONS,
+    };
+    use axum::http::HeaderValue;
+
+    // Ein unbrauchbarer Schluessel gibt 404 und nicht 400. Beides heisst
+    // "diese Datei gibt es nicht", und 400 wuerde einem Suchenden sagen,
+    // dass seine Zeichenkette die richtige Form hatte.
+    let key = FileKey::parse(&raw).map_err(|_| Error::not_found("Datei"))?;
+    // Geholt wird immer, auch wenn gleich ein 304 herauskommt. Das ist eine
+    // bewusste Luecke: der ETag ist der Schluessel, man koennte also vor dem
+    // Holen antworten — dann aber auch fuer eine Datei, die es nicht mehr
+    // gibt, und dieser Unterschied soll nicht vom Zwischenspeicher des
+    // Clients abhaengen. Billiger wird es erst mit einer Abfrage, die nur
+    // die Existenz prueft; die gehoert ins Trait und lohnt sich bei
+    // Anhaengen, nicht bei einem Logo.
+    let datei = state
+        .files
+        .fetch(&key)
+        .await?
+        .ok_or_else(|| Error::not_found("Datei"))?;
+
+    // Der ETag **ist** der Schluessel, also der Hash des Inhalts. Ein
+    // schwacher ETag oder ein Zeitstempel waere hier schlechter: beides
+    // sagt weniger genau, ob sich etwas geaendert hat.
+    let etag = format!("\"{key}\"");
+    let etag_wert =
+        HeaderValue::from_str(&etag).map_err(|e| Error::internal(format!("ETag: {e}")))?;
+
+    let unveraendert = if_none_match_trifft(&headers, &etag);
+    let status = if unveraendert {
+        StatusCode::NOT_MODIFIED
+    } else {
+        StatusCode::OK
+    };
+
+    let mut res = Response::builder()
+        .status(status)
+        .body(if unveraendert {
+            // 304 traegt keinen Rumpf; genau das ist der Sinn.
+            axum::body::Body::empty()
+        } else {
+            axum::body::Body::from(datei.bytes)
+        })
+        .map_err(|e| Error::internal(format!("Antwort: {e}")))?;
+
+    let koepfe = res.headers_mut();
+
+    // Die Adresse ist der Inhalt: aendert sich das Bild, aendert sich die
+    // Adresse. Darum darf jeder Zwischenspeicher die Antwort unbegrenzt
+    // halten — ein Jahr ist das Hoechste, was RFC 9111 fuer `max-age`
+    // empfiehlt, `immutable` erspart zusaetzlich die Rueckfrage beim
+    // Neuladen der Seite.
+    koepfe.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    // Dazu der ETag, damit ein Client mit `If-None-Match` 304 bekommt, wenn
+    // sein Zwischenspeicher doch abgelaufen ist.
+    koepfe.insert(ETAG, etag_wert);
+
+    if unveraendert {
+        return Ok(res);
+    }
+
+    // Der **selbst erkannte** Medientyp, nie der vom Client behauptete: der
+    // kommt vom Hochladenden, und eine als `image/png` angekuendigte
+    // HTML-Datei waere damit ausfuehrbar.
+    koepfe.insert(CONTENT_TYPE, HeaderValue::from_static(datei.kind.as_mime()));
+    // Und der Browser soll auch nicht selbst raten: ohne `nosniff` darf er
+    // den Inhalt beschnueffeln und eine Datei als HTML behandeln, obwohl
+    // der Typ etwas anderes sagt.
+    koepfe.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // Auch wenn hier nur Bilder herauskommen: Pruefung und Ausliefern
+    // duerfen nicht voneinander abhaengen, damit eine Luecke in der einen
+    // nicht die andere mitreisst. `default-src 'none'` verbietet jedes
+    // Nachladen, `sandbox` nimmt dem Dokument Skripte, Formulare und den
+    // eigenen Ursprung — ein als Bild getarntes HTML kann damit nichts
+    // anfangen, selbst wenn es durch `sniff` gekommen waere.
+    koepfe.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    // `inline` und nicht `attachment`: ein Logo soll im `<img>` erscheinen
+    // und nicht im Download-Ordner landen. Ohne Dateinamen — der Schluessel
+    // ist keiner, und einen zu erfinden waere eine Angabe ohne Deckung.
+    koepfe.insert(CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
+
+    Ok(res)
+}
+
+/// Ob der `If-None-Match`-Kopf der Anfrage auf diesen ETag passt.
+///
+/// Verglichen wird schwach, so steht es in RFC 9110 §13.1.2: `W/"x"` trifft
+/// `"x"`. `*` heisst "jede vorhandene Darstellung" und trifft darum immer —
+/// an dieser Stelle ist die Darstellung schon gefunden.
+fn if_none_match_trifft(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(roh) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    roh.split(',').map(str::trim).any(|kandidat| {
+        kandidat == "*" || kandidat == etag || kandidat.strip_prefix("W/") == Some(etag)
+    })
 }

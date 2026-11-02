@@ -20,9 +20,12 @@ use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
 use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
 use rookery_chat::{Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents};
+use rookery_files::model::{FileKey, FileKind, StoredFile};
+use rookery_files::store::FileStore as _;
+use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
-    PgChannelStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
+    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
@@ -114,6 +117,10 @@ impl Db {
         self.store.messages()
     }
 
+    fn files(&self) -> PgFileStore {
+        self.store.files()
+    }
+
     /// Ein Chat-Dienst auf diesem Schema.
     fn chat(&self) -> Chat {
         Chat::new(
@@ -122,6 +129,9 @@ impl Db {
             Arc::new(self.store.messages()),
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
+            // Derselbe Dateispeicher wie der Rest des Schemas: Logo und
+            // Banner liegen in derselben Datenbank wie ihre Verweise.
+            Arc::new(Files::new(Arc::new(self.store.files()))),
         )
     }
 
@@ -548,6 +558,8 @@ async fn gilde_und_mitgliedschaft_ueberleben_die_datenbank() {
         name: "Die Kraehen".to_owned(),
         owner_id: besitzer,
         description: String::new(),
+        icon: None,
+        banner: None,
     };
     guilds.insert(gilde.clone()).await.unwrap();
     assert_eq!(guilds.by_id(gilde.id).await.unwrap(), Some(gilde.clone()));
@@ -594,6 +606,8 @@ async fn die_gildenliste_eines_nutzers_ist_nach_id_sortiert() {
             name: format!("Gilde {i}"),
             owner_id: nutzer_id,
             description: String::new(),
+            icon: None,
+            banner: None,
         };
         guilds.insert(gilde.clone()).await.unwrap();
         guilds.add_member(gilde.id, nutzer_id).await.unwrap();
@@ -616,6 +630,8 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
             name: "Die Kraehen".to_owned(),
             owner_id: besitzer,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -688,6 +704,8 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
             name: "Die Kraehen".to_owned(),
             owner_id: besitzer,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -738,6 +756,8 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -804,6 +824,8 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -904,6 +926,8 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -1026,6 +1050,8 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             name: "Die Kraehen".to_owned(),
             owner_id: autor,
             description: String::new(),
+            icon: None,
+            banner: None,
         })
         .await
         .unwrap();
@@ -1143,6 +1169,249 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
         assert_eq!(liste.len(), 2, "{leser}");
         assert_eq!(liste[1], kanal, "{leser}");
     }
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_datei_ueberlebt_den_weg_durch_die_bytea_spalte() {
+    let db = db!("dateien");
+    let store = db.files();
+
+    // Bytes mit 0x00 und mit allem ueber 0x7F: eine `bytea`-Spalte muss
+    // beides unveraendert zurueckgeben. Genau hier faellt eine Behandlung
+    // als Text auf.
+    let inhalt: Vec<u8> = (0u8..=255).chain(0u8..=255).collect();
+    let datei = StoredFile {
+        key: FileKey::from_content(&inhalt),
+        kind: FileKind::Png,
+        bytes: inhalt.clone(),
+    };
+
+    assert!(store.by_key(&datei.key).await.unwrap().is_none());
+    store.put(datei.clone()).await.unwrap();
+
+    let geholt = store.by_key(&datei.key).await.unwrap().expect("gefunden");
+    assert_eq!(geholt, datei);
+    // Die Art kommt aus content_type zurueck und nicht aus einer Zahl.
+    assert_eq!(geholt.kind.as_mime(), "image/png");
+    assert_eq!(geholt.bytes, inhalt);
+
+    // Ein Schluessel, den niemand abgelegt hat.
+    let unbekannt = FileKey::from_content(b"nie abgelegt");
+    assert!(store.by_key(&unbekannt).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn derselbe_inhalt_zweimal_ist_in_postgres_kein_konflikt() {
+    // Das ist die Zusage von put: der Schluessel ist der Inhalt, also ist
+    // ein zweites Hochladen dieselbe Datei und nicht 23505. Zwei Server
+    // duerfen dasselbe Logo haben, und ein Client, dessen Antwort im Netz
+    // verloren ging, wiederholt den Upload.
+    let db = db!("dateien_idempotent");
+    let store = db.files();
+
+    let datei = StoredFile {
+        key: FileKey::from_content(b"dieselben Bytes"),
+        kind: FileKind::Webp,
+        bytes: b"dieselben Bytes".to_vec(),
+    };
+    store.put(datei.clone()).await.unwrap();
+    store.put(datei.clone()).await.unwrap();
+    store.put(datei.clone()).await.unwrap();
+
+    assert_eq!(store.by_key(&datei.key).await.unwrap(), Some(datei.clone()));
+    let zeilen: i64 = sqlx::query_scalar("SELECT count(*) FROM files")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(zeilen, 1, "drei Uploads, eine Zeile");
+
+    // Und die Art der ersten Zeile steht noch: DO NOTHING schreibt nicht,
+    // DO UPDATE haette content_type und created_at fortgeschrieben.
+    let unveraendert: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM files WHERE content_type = 'image/webp' AND created_at <= now()",
+    )
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(unveraendert, 1);
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn loeschen_sagt_ob_es_die_datei_gab() {
+    // `delete` benutzt heute kein Aufrufer — der Durchlauf, der
+    // unreferenzierte Bytes aufraeumt, kommt mit den Anhaengen. Geprueft
+    // wird es trotzdem: ein Speicher, aus dem nichts herausgeht, ist
+    // unvollstaendig, und der erste Durchlauf ist die falsche Gelegenheit,
+    // das zu merken.
+    let db = db!("dateien_loeschen");
+    let store = db.files();
+
+    let datei = StoredFile {
+        key: FileKey::from_content(b"zum Loeschen"),
+        kind: FileKind::Gif,
+        bytes: b"zum Loeschen".to_vec(),
+    };
+    assert!(!store.delete(&datei.key).await.unwrap(), "gab es nie");
+
+    store.put(datei.clone()).await.unwrap();
+    assert!(store.delete(&datei.key).await.unwrap(), "gab es");
+    assert!(store.by_key(&datei.key).await.unwrap().is_none());
+    assert!(!store.delete(&datei.key).await.unwrap(), "schon weg");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn logo_und_banner_ueberleben_die_datenbank() {
+    let db = db!("gilde_branding");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+
+    let guilds = db.guilds();
+    let gilde = Guild {
+        id: g.next_id(),
+        name: "Die Kraehen".to_owned(),
+        owner_id: besitzer,
+        description: String::new(),
+        icon: None,
+        banner: None,
+    };
+    guilds.insert(gilde.clone()).await.unwrap();
+
+    let logo = FileKey::from_content(b"ein Logo");
+    let banner = FileKey::from_content(b"ein Banner");
+
+    // Setzen gibt die ganze Gilde zurueck, nicht nur den Schluessel: der
+    // Aufrufer braucht sie fuer das GuildUpdate-Ereignis.
+    let mit_logo = guilds.set_icon(gilde.id, Some(&logo)).await.unwrap();
+    assert_eq!(mit_logo.icon, Some(logo.clone()));
+    assert!(mit_logo.banner.is_none(), "das Banner bleibt unberuehrt");
+
+    let mit_beidem = guilds.set_banner(gilde.id, Some(&banner)).await.unwrap();
+    assert_eq!(mit_beidem.icon, Some(logo.clone()));
+    assert_eq!(mit_beidem.banner, Some(banner.clone()));
+
+    // Und sie kommen auch beim Lesen zurueck — guild_from_row liest beide
+    // Spalten und schickt sie durch FileKey::parse.
+    assert_eq!(guilds.by_id(gilde.id).await.unwrap(), Some(mit_beidem));
+
+    // None loescht die Spalte. NULL und nicht Leerstring: in der Spalte
+    // steht danach wirklich nichts.
+    let ohne_logo = guilds.set_icon(gilde.id, None).await.unwrap();
+    assert!(ohne_logo.icon.is_none());
+    assert_eq!(ohne_logo.banner, Some(banner.clone()));
+
+    let leere: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM guilds WHERE id = $1 AND icon_key IS NULL AND banner_key = $2",
+    )
+    .bind(rookery_store::to_db(gilde.id))
+    .bind(banner.as_str())
+    .fetch_one(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(leere, 1, "icon_key ist NULL, banner_key steht");
+
+    let ohne_beides = guilds.set_banner(gilde.id, None).await.unwrap();
+    assert!(ohne_beides.icon.is_none() && ohne_beides.banner.is_none());
+
+    // Eine Gilde, die es nicht gibt, ist not_found und kein Serverfehler.
+    let err = guilds.set_icon(g.next_id(), Some(&logo)).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_gilde_mit_logo_laesst_sich_einfuegen() {
+    // insert traegt icon_key und banner_key mit. Ohne das waere `insert`
+    // die eine Stelle, die ein gesetztes Feld des Modells stillschweigend
+    // verliert — ein Import oder ein Test bekaeme die Gilde ohne Logo
+    // zurueck, obwohl er sie mit angelegt hat.
+    let db = db!("gilde_branding_insert");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+
+    let gilde = Guild {
+        id: g.next_id(),
+        name: "Die Kraehen".to_owned(),
+        owner_id: besitzer,
+        description: "mit Bild".to_owned(),
+        icon: Some(FileKey::from_content(b"ein Logo")),
+        banner: Some(FileKey::from_content(b"ein Banner")),
+    };
+    db.guilds().insert(gilde.clone()).await.unwrap();
+    assert_eq!(db.guilds().by_id(gilde.id).await.unwrap(), Some(gilde));
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn der_dienst_setzt_das_logo_durch_bis_in_die_datenbank() {
+    // Derselbe Weg wie in rookery-chat/tests/chat.rs, aber ueber PgStore:
+    // dort geht es um die Regeln, hier um die Abfragen — und darum, dass
+    // der Dateidienst und der Gildenspeicher wirklich dieselbe Datenbank
+    // sehen.
+    let db = db!("gilde_branding_dienst");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let chat = db.chat();
+
+    let gilde = chat
+        .create_guild(besitzer, "Die Kraehen", "", None)
+        .await
+        .unwrap();
+
+    let mut bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.extend_from_slice(b"IHDR");
+
+    let mit_logo = chat
+        .set_guild_icon(gilde.id, besitzer, bytes.clone())
+        .await
+        .unwrap();
+    let schluessel = FileKey::from_content(&bytes);
+    assert_eq!(mit_logo.icon, Some(schluessel.clone()));
+
+    // Der Verweis steht in guilds, die Bytes in files.
+    assert_eq!(
+        db.guilds().by_id(gilde.id).await.unwrap().unwrap().icon,
+        Some(schluessel.clone()),
+    );
+    assert!(db.files().by_key(&schluessel).await.unwrap().is_some());
+
+    // Entfernen nimmt den Verweis und nicht die Bytes; der Grund steht im
+    // Modulkommentar von rookery_files::store.
+    let ohne = chat.clear_guild_icon(gilde.id, besitzer).await.unwrap();
+    assert!(ohne.icon.is_none());
+    assert!(
+        db.files().by_key(&schluessel).await.unwrap().is_some(),
+        "die Bytes bleiben liegen",
+    );
+
+    // Und ein Banner darf groesser sein als ein Logo — die Grenze haengt am
+    // Zweck, und `Files::store` prueft sie auch ohne Router.
+    let mut gross = bytes.clone();
+    gross.resize(FilePurpose::Icon.max_bytes() + 1, 0);
+    assert_eq!(
+        chat.set_guild_icon(gilde.id, besitzer, gross.clone())
+            .await
+            .unwrap_err()
+            .status()
+            .as_u16(),
+        413,
+    );
+    assert_eq!(
+        chat.set_guild_banner(gilde.id, besitzer, gross.clone())
+            .await
+            .unwrap()
+            .banner,
+        Some(FileKey::from_content(&gross)),
+    );
 
     db.aufraeumen().await;
 }

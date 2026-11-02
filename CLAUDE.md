@@ -118,9 +118,32 @@ nacherzählt. Deutsch. Keine Emoji.
 ## Was es noch nicht gibt
 
 Rollen und Rechte, Einladungen, Moderation, Bearbeiten und Löschen von
-Nachrichten, Reaktionen, Anhänge, Direktnachrichten, Suche, Ungelesen-
-Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
-Solange es keine Rollen gibt, ist Mitgliedschaft die einzige Prüfung: wer
-in einer Gilde ist, darf dort alles. Wer eines dieser Themen anfasst,
-prüft zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist
+Nachrichten, Reaktionen, Anhänge an Nachrichten, Direktnachrichten, Suche,
+Ungelesen-Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und
+Video. Solange es keine Rollen gibt, ist Mitgliedschaft die einzige
+Prüfung: wer in einer Gilde ist, darf dort alles — und wo etwas nur dem
+Inhaber offensteht (Name, Beschreibung, Logo, Banner), ist das die ganze
+Prüfung und kein Rechtesystem. Wer eines dieser Themen anfasst, prüft
+zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist
 begründet.
+
+## Datei-Uploads
+
+Es **gibt** sie seit dem Serverlogo, und die Entscheidungen dahinter gelten
+für jeden weiteren: `rookery-docs/docs/11-datei-uploads.md`. Kurz, damit
+niemand daneben etwas Zweites baut:
+
+- Alles läuft über `rookery_files::FileStore`. Die Bytes liegen heute in
+  PostgreSQL; S3/Garage kommt als zweite Umsetzung hinter derselben Naht,
+  wenn die Anhänge sie verlangen. **Nie** ein Verzeichnis auf der Platte
+  eines Knotens — das bricht „kein Zustand im Prozess".
+- Eine Datei heißt nach dem SHA-256 ihres Inhalts. Ein `FileKey` entsteht
+  nur durch eine Prüfung, auch auf dem Weg aus der Datenbank.
+- Geprüft wird an den **magischen Bytes**, nie an Endung oder
+  `Content-Type`. PNG, JPEG, WebP, GIF — **kein SVG**, das ist ein
+  Dokument mit Skript.
+- Jede Hochlade-Route setzt ihre Größengrenze selbst, nicht die Ebene.
+  Ausgeliefert wird mit `nosniff` und `Content-Security-Policy`, damit eine
+  Lücke in der Prüfung nicht die Auslieferung mitreißt.
+- Noch nicht da: Aufräumen unreferenzierter Bytes, Kontingent, Ratelimit,
+  Virenprüfung, Thumbnails.
