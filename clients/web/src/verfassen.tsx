@@ -30,11 +30,11 @@ export function Verfassen() {
   //
   // Eine Erwaehnung schreibt man heute als `<@ID>`. Es gibt **keine**
   // Auswahlliste dafuer, und das hat einen Grund: die braeuchte die
-  // Mitglieder des Servers, und dafuer gibt es keinen Weg in der API --
-  // `GET /guilds/{id}/members` ist noch nicht gebaut. Eine Liste, die nur
-  // in Direktnachrichten erscheint, waere ein Unterschied, der wie ein
-  // Fehler aussieht; also gibt es sie nirgends, bis es sie ueberall geben
-  // kann.
+  // Mitglieder eines Servers, und die Liste dazu gehoert dem Schritt mit
+  // den Rollen (`GET /api/v1/guilds/{id}/members`) -- in diesem Zweig gibt
+  // es sie nicht. Eine Auswahl, die nur in Direktnachrichten erschiene,
+  // waere ein Unterschied, der wie ein Fehler aussieht; also gibt es sie
+  // nirgends, bis es sie ueberall geben kann.
   const name =
     offener === undefined || ich === null
       ? null
