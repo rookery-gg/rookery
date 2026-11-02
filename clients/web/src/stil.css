@@ -1,0 +1,387 @@
+/* Farben als Variablen, damit ein Thema spaeter eine Datei ist und
+   nicht eine Suche. Hell und dunkel folgen dem System; eine Umschaltung
+   in den Einstellungen kommt, wenn es Einstellungen gibt. */
+:root {
+  --grund: #ffffff;
+  --grund-2: #f4f4f5;
+  --grund-3: #e8e8ea;
+  --linie: #d6d6da;
+  --text: #16161a;
+  --text-leise: #6b6b76;
+  --akzent: #4b5bd6;
+  --akzent-text: #ffffff;
+  --warnung: #b4232c;
+  --gut: #1f7a3d;
+
+  color-scheme: light dark;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --grund: #16161a;
+    --grund-2: #1d1d22;
+    --grund-3: #26262d;
+    --linie: #32323a;
+    --text: #ececf0;
+    --text-leise: #9a9aa6;
+    --akzent: #7b8af0;
+    --akzent-text: #10101a;
+    --warnung: #ff8a8a;
+    --gut: #7fd6a0;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--grund);
+  color: var(--text);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--linie);
+  background: var(--grund-2);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+button:hover {
+  background: var(--grund-3);
+}
+
+button[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.flach {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-leise);
+  padding: 0.35rem 0.5rem;
+}
+
+button.flach:hover {
+  background: var(--grund-3);
+  color: var(--text);
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--grund);
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+  width: 100%;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--akzent);
+  outline-offset: 1px;
+}
+
+.leise {
+  color: var(--text-leise);
+}
+
+.mitte {
+  text-align: center;
+}
+
+.fehler {
+  color: var(--warnung);
+  margin: 0;
+}
+
+/* --- Anmeldung ------------------------------------------------------ */
+
+.tor {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.karte {
+  width: min(22rem, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  border: 1px solid var(--linie);
+  border-radius: 14px;
+  background: var(--grund-2);
+}
+
+.karte h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+
+.karte p {
+  margin: 0;
+}
+
+.karte label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  color: var(--text-leise);
+}
+
+.karte button[type="submit"] {
+  background: var(--akzent);
+  color: var(--akzent-text);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* --- Huelle --------------------------------------------------------- */
+
+.huelle {
+  display: grid;
+  grid-template-columns: 4rem 15rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100dvh;
+}
+
+.gilden {
+  grid-row: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  background: var(--grund-3);
+  overflow-y: auto;
+}
+
+.gilde {
+  width: 3rem;
+  height: 3rem;
+  border-radius: 12px;
+  padding: 0;
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.gilde.offen {
+  background: var(--akzent);
+  color: var(--akzent-text);
+  border-color: transparent;
+}
+
+.gilde.neu {
+  color: var(--text-leise);
+  font-size: 1.25rem;
+}
+
+.spalte {
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  background: var(--grund-2);
+  border-right: 1px solid var(--linie);
+  min-height: 0;
+}
+
+.spalte > header {
+  font-weight: 600;
+  padding: 0.5rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spalte ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.spalte li button {
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-leise);
+}
+
+.spalte li button:hover {
+  background: var(--grund-3);
+  color: var(--text);
+}
+
+.spalte li button.offen {
+  background: var(--grund-3);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.raute {
+  color: var(--text-leise);
+  margin-right: 0.35rem;
+}
+
+.spalte > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-top: 1px solid var(--linie);
+  padding-top: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.spalte > footer span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Kanal ---------------------------------------------------------- */
+
+.kanal {
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.verlauf,
+.leer {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 1rem;
+  min-height: 0;
+}
+
+.leer {
+  display: grid;
+  place-items: center;
+}
+
+.nachricht {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 0 0.5rem;
+  padding: 0.3rem 0;
+}
+
+.nachricht .verfasser {
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+.nachricht time {
+  color: var(--text-leise);
+  font-size: 0.75rem;
+  align-self: center;
+}
+
+.nachricht p {
+  grid-column: 1 / -1;
+  margin: 0.1rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.verfassen {
+  border-top: 1px solid var(--linie);
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.verfassen textarea {
+  resize: vertical;
+  min-height: 2.6rem;
+  max-height: 10rem;
+}
+
+/* --- Zustandszeile -------------------------------------------------- */
+
+.zustand {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+  background: var(--grund-2);
+  border-top: 1px solid var(--linie);
+}
+
+.punkt {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--text-leise);
+  flex: 0 0 auto;
+}
+
+.zustand.bereit .punkt {
+  background: var(--gut);
+}
+
+.zustand.wartet .punkt,
+.zustand.verbindet .punkt {
+  background: var(--akzent);
+}
+
+.zustand.aufgegeben .punkt,
+.zustand.getrennt .punkt {
+  background: var(--warnung);
+}
+
+/* Schmaler Bildschirm: die Gildenleiste bleibt, die Kanalspalte wird
+   zur halben Breite. Eine echte mobile Ansicht mit Schubladen ist ein
+   eigener Schritt -- hier geht es nur darum, dass nichts verschwindet. */
+@media (max-width: 40rem) {
+  .huelle {
+    grid-template-columns: 3.25rem 9rem minmax(0, 1fr);
+  }
+
+  .gilde {
+    width: 2.25rem;
+    height: 2.25rem;
+    font-size: 0.75rem;
+  }
+}
+
+.namensfeld {
+  margin: 0;
+}
+
+.namensfeld input {
+  font-size: 0.85rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.gilden .namensfeld {
+  position: absolute;
+  left: 4.25rem;
+  width: 12rem;
+  z-index: 2;
+}

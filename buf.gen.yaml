@@ -5,7 +5,12 @@ managed:
 plugins:
   - remote: buf.build/community/neoeinstein-prost:v0.4.0
     out: crates/rookery-proto/src/gen
+  # Die erzeugten TypeScript-Typen liegen im Paket, das sie ausliefert:
+  # @rookery/proto. Sonst muessten Web, Desktop und Mobile je einen
+  # relativen Pfad in einen Ordner ausserhalb aller Pakete kennen.
+  # `clean: true` raeumt nur das Ausgabeverzeichnis -- die package.json
+  # eine Ebene darueber bleibt stehen.
   - remote: buf.build/bufbuild/es:v2.2.2
-    out: gen/ts
+    out: clients/proto/src/gen
     opt:
       - target=ts

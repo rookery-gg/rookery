@@ -8,6 +8,10 @@
   },
   "scripts": {
     "proto:lint": "buf lint",
-    "proto:format": "buf format -w"
+    "proto:format": "buf format -w",
+    "proto:gen": "buf generate",
+    "dev": "pnpm --filter @rookery/web dev",
+    "build": "pnpm --filter @rookery/web build",
+    "typecheck": "pnpm -r typecheck"
   }
 }

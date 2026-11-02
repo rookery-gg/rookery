@@ -137,13 +137,34 @@ jobs:
         run: buf lint
       - name: Format
         run: buf format --diff --exit-code
-      - name: Erzeugter Rust-Code ist aktuell
-        # crates/rookery-proto/src/gen ist eingecheckt, damit cargo build
-        # ohne protoc und ohne Netz auskommt. Dieser Schritt stellt sicher,
-        # dass die eingecheckte Fassung zum Schema passt.
+      - name: Erzeugter Code ist aktuell
+        # Beide Ausgaben sind eingecheckt -- crates/rookery-proto/src/gen
+        # fuer Rust, clients/proto/src/gen fuer TypeScript --, damit ein
+        # Bau ohne buf und ohne Netz auskommt. Dieser Schritt stellt
+        # sicher, dass die eingecheckten Fassungen zum Schema passen.
         run: |
           buf generate
-          git diff --exit-code -- crates/rookery-proto/src/gen
+          git diff --exit-code -- crates/rookery-proto/src/gen clients/proto/src/gen
       - name: Breaking changes
         if: github.event_name == 'pull_request'
         run: buf breaking --against "https://github.com/${{ github.repository }}.git#branch=main"
+
+  web:
+    name: Web-Client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Abhaengigkeiten
+        # --frozen-lockfile: der Lauf prueft den eingecheckten
+        # pnpm-lock.yaml und loest nicht einen Baum neu auf, den niemand
+        # gesehen hat. Genau wie --locked auf der Rust-Seite.
+        run: pnpm install --frozen-lockfile
+      - name: Typen
+        run: pnpm -r typecheck
+      - name: Bau
+        run: pnpm build

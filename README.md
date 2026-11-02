@@ -11,9 +11,16 @@ Infrastruktur und Dokumentation liegen in eigenen Repositories der
 ## Stand
 
 Phase 1 — Text-Chat, erste Scheibe. Das Abnahmekriterium ist erreicht:
-**zwei angemeldete Clients unterhalten sich über das Gateway.** Der Weg ist
-in `crates/rookery-gateway/tests/dispatch.rs` als Test festgehalten;
-`crates/rookery-store/tests/pg.rs` belegt dasselbe gegen echtes PostgreSQL.
+**zwei angemeldete Clients unterhalten sich über das Gateway** — inzwischen
+auch im Browser und nicht nur im Test. Der Weg ist in
+`crates/rookery-gateway/tests/dispatch.rs` festgehalten,
+`crates/rookery-store/tests/pg.rs` belegt dasselbe gegen echtes PostgreSQL,
+und `clients/web` zeigt es.
+
+Was dem Kriterium der Roadmap noch fehlt — zwanzig Leute, einen Tag lang,
+nichts geht verloren — sind nicht die Grundlagen, sondern die Fläche: Rollen
+und Rechte, Bearbeiten und Löschen, Anhänge, Suche, und eine
+Nachrichtenliste, die mehr als die letzten fünfzig trägt.
 
 | Teil | Zustand |
 | --- | --- |
@@ -25,33 +32,39 @@ in `crates/rookery-gateway/tests/dispatch.rs` als Test festgehalten;
 | `rookery-auth` — Registrierung, Anmeldung, Sitzungen | fertig |
 | `rookery-chat` — Gilden, Kanäle, Nachrichten | steht, ohne Rollen und Rechte |
 | `rookery-api` — `/api/v1/auth/*`, `/users/@me`, Gilden, Kanäle, Nachrichten | steht |
-| `rookery-gateway` — `HELLO`, `IDENTIFY`, `READY`, Herzschlag, `DISPATCH` | steht auf einem Knoten, ohne Resume |
+| `rookery-gateway` — `HELLO`, `IDENTIFY`, `READY`, Herzschlag, `DISPATCH` | steht, mit Resume über Knoten hinweg |
+| `rookery-bus` — Ereignisse über NATS zwischen Knoten | fertig, Tests gegen echtes NATS |
 | `rookery-store` — alles davon in PostgreSQL | fertig, Tests gegen echtes Postgres |
 | `rookery-server` — Binary für beides | steht |
 | Rollen, Rechte, Einladungen, Moderation | noch nicht gebaut |
 | Bearbeiten, Löschen, Antworten, Reaktionen, Anhänge | noch nicht gebaut |
 | Direktnachrichten, Ungelesen-Zähler, Suche | noch nicht gebaut |
-| Scylla, Redis, NATS | noch nicht angebunden |
+| Redis — Resume-Puffer | angebunden, Tests gegen echtes Redis |
+| NATS — Ereignisverteilung | angebunden, Tests gegen echtes NATS |
+| Scylla | noch nicht angebunden, siehe Abkürzung 3 |
 | Passkeys, E-Mail-Bestätigung, Ratelimits | noch nicht gebaut |
-| Web-Client | noch nicht angelegt |
+| `clients/core` — geteilter Kern: REST, Gateway, Zustand | steht |
+| `clients/web` — Anmeldung, Gilden, Kanäle, Nachrichten | erste Scheibe, läuft |
+| Virtualisierte Nachrichtenliste, Markdown, Mitgliederliste | noch nicht gebaut |
 
 Mit `ROOKERY_DATABASE_URL` liegt der ganze Zustand in PostgreSQL, und zwei
 Prozesse — auch auf zwei Maschinen — sehen dieselben Nutzer, Sitzungen,
 Gilden, Kanäle und Nachrichten. Ohne die Variable läuft alles im
 Arbeitsspeicher: zum Ausprobieren brauchbar, beim Neustart weg.
 
-**Zusammen starten müssen API und Gateway trotzdem noch**, und zwar aus genau
-einem Grund: die Verteilung der Ereignisse vom Schreibpfad zu den offenen
-WebSockets liegt im Arbeitsspeicher des Prozesses
-(`crates/rookery-chat/src/events.rs`). Ein Gateway-Prozess ohne die API
-daneben könnte sich anmelden und Kanäle lesen, bekäme aber kein `DISPATCH`.
-Dorthin gehört NATS, mit den Subjects aus der Protokollbeschreibung — ein
-Gateway-Knoten abonniert ein Subject einmal und verteilt lokal, statt es je
-Verbindung zu tun.
+**API und Gateway müssen nicht mehr zusammen starten.** Mit
+`ROOKERY_NATS_URL` laufen die Ereignisse über NATS, und ein Gateway-Prozess
+ohne die API daneben bekommt seine `DISPATCH`-Rahmen trotzdem: ein Knoten
+abonniert `guild.<id>.>` einmal je Gilde und verteilt lokal, statt es je
+Verbindung zu tun. Geprüft ist das nicht nur in `rookery-bus`, sondern auch
+im Betrieb — schreiben auf dem einen Prozess, hören auf dem Gateway des
+anderen.
 
-Redis ist absichtlich noch nicht angebunden. Es hat im Plan drei Aufgaben —
-Resume-Puffer des Gateways, Ratelimits als Token-Bucket, Rechte-Cache —, und
-alle drei sind eigene Funktionen und nicht Speicher für diesen Schritt.
+Mit `ROOKERY_REDIS_URL` liegt der Resume-Puffer in Redis, und damit gelingt
+ein `RESUME` auch gegen einen anderen Knoten als den, der die Verbindung
+verloren hat. Die beiden anderen Aufgaben, die Redis im Plan hat — Ratelimits
+als Token-Bucket und ein Rechte-Cache —, sind eigene Funktionen und kommen
+mit den Rechten.
 
 Nachrichten liegen in PostgreSQL und nicht in ScyllaDB. Das ist Abkürzung 3
 der Roadmap und keine Nachlässigkeit: unter rund 50 Millionen Nachrichten
@@ -82,12 +95,17 @@ rookery/
 │   ├── rookery-proto/      aus proto/ erzeugte Typen, src/gen/ eingecheckt
 │   ├── rookery-core/       Konfiguration, Fehlerformat, Tracing
 │   ├── rookery-auth/       Passwörter, Token, Sitzungen, Speicher-Interfaces
-│   ├── rookery-chat/       Gilden, Kanäle, Nachrichten, Ereignisverteilung
+│   ├── rookery-chat/       Gilden, Kanäle, Nachrichten, Ereignisse
+│   ├── rookery-cache/      Redis: Resume-Puffer
+│   ├── rookery-bus/        NATS: Ereignisse zwischen Knoten
 │   ├── rookery-store/      PostgreSQL dahinter, mit Migrationen
 │   ├── rookery-api/        REST-Router
 │   ├── rookery-gateway/    WebSocket-Router und Protokollautomat
 │   └── rookery-server/     Binary, startet beide Router
-├── clients/                (geplant) Web-Client und geteilter client-core
+├── clients/
+│   ├── proto/              aus proto/ erzeugte TS-Typen, src/gen/ eingecheckt
+│   ├── core/               geteilter Kern: REST, Gateway, Zustand
+│   └── web/                React 19 + Vite
 └── deploy/                 lokaler Entwicklungsstack
 ```
 
@@ -102,16 +120,28 @@ trifft.
 
 ## Entwicklung
 
-Vorausgesetzt werden Rust (stable, über `rustup`), `buf` für das Schema und
-Docker für den Entwicklungsstack.
+Vorausgesetzt werden Rust (stable, über `rustup`), Node ≥ 22 mit `pnpm` für
+die Clients, `buf` für das Schema und Docker für den Entwicklungsstack.
 
 ```bash
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 buf lint && buf format --diff --exit-code
-buf generate          # schreibt crates/rookery-proto/src/gen und gen/ts
+buf generate          # schreibt crates/rookery-proto/src/gen und clients/proto/src/gen
 docker compose -f deploy/docker-compose.dev.yml up -d
+```
+
+Der Web-Client liegt in `clients/web` und spricht im Entwicklungsbetrieb über
+einen Proxy mit Server und Gateway — so braucht der Server keine CORS-Köpfe,
+und es sieht aus wie im Betrieb, wo ein Webserver vor beidem steht. Wohin der
+Proxy zeigt, steht in `clients/web/.env.local` (Vorlage: `.env.example`).
+
+```bash
+pnpm install
+pnpm dev              # http://localhost:5173
+pnpm -r typecheck
+pnpm build
 ```
 
 Starten, ohne Datenbank:
