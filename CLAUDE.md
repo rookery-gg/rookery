@@ -117,11 +117,42 @@ nacherzählt. Deutsch. Keine Emoji.
 
 ## Was es noch nicht gibt
 
-Einladungen, Moderation (Kick, Ban, Timeout), Bearbeiten und Löschen von
-Nachrichten, Reaktionen, Anhänge an Nachrichten, Suche, Ungelesen-Zähler,
-Anwesenheit, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
-Wer eines dieser Themen anfasst, prüft zuerst
-`rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist begründet.
+Bearbeiten und Löschen von Nachrichten, Reaktionen, Anhänge an
+Nachrichten, Suche, Ungelesen-Zähler, Anwesenheit, Passkeys,
+E-Mail-Bestätigung, Ratelimits, Sprache und Video. Wer eines dieser Themen
+anfasst, prüft zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge
+dort ist begründet.
+
+## Serververwaltung
+
+Es **gibt** sie: Eigentum übergeben, Serverregeln, Timeout, Kick, Sperren
+mit Liste und Entsperren, Einladungen mit Vorschau, Einlösen und Widerruf.
+Vier Sätze, damit niemand daneben etwas Zweites baut:
+
+- **Hinein kommt man nur über eine Einladung.**
+  `POST /api/v1/invites/{code}` ist die einzige Tür; der Beitritt über die
+  Server-ID ist weggefallen. Innen bleibt `Chat::join_guild` der eine
+  Flaschenhals, in dem Sperre und Regelannahme geprüft werden. Ein Weg
+  hinein ist eine Grenze; zwei sind keine.
+- **Ein Timeout ist ein Zeitstempel in der Mitgliedschaft**, kein
+  Entfernen und Wiederanlegen, und er wird in `effective` gerechnet — also
+  auf jedem Schreibpfad. Eine Prüfung nur in der Oberfläche ist keine.
+  `Permissions::TIMEOUT_ENTZIEHT` enthält `KICK_MEMBERS` ausdrücklich
+  nicht, sonst gäbe sich ein Stummgestellter selbst frei.
+- **Ein Einladungscode ist keine Snowflake**, sondern kurz, zufällig und
+  nicht erratbar; die Zufallsbytes kommen aus derselben Quelle wie das
+  Argon2-Salz. Erzeugt wird er in `rookery_chat::model::invite_code` und
+  nirgends sonst.
+- **Kein Ereignis für Einladungen und Sperren.** Eine Einladung geht nur
+  den an, der sie anlegt; ein Ban als eigenes Ereignis verriete allen
+  Mitgliedern, wer wen ausgesperrt hat. Dass jemand weg ist, sagt
+  `MemberRemove` — gleich für Austritt, Kick und Sperre.
+
+Was dazu fehlt und nicht angedeutet wird: ein Audit-Log (`Ban::banned_by`
+ist die einzige Stelle, an der eine Maßnahme ihren Urheber nennt), ein
+Ban an der IP (es wird keine gespeichert), ein Online-Status in der
+Mitgliederliste (es gibt kein Präsenzregister), ein Ereignis für das
+Ablaufen eines Timeouts und eine erneute Annahme geänderter Regeln.
 
 Rollen und Rechte **gibt es**. Gerechnet wird an genau einer Stelle:
 `effective` in `crates/rookery-chat/src/permissions.rs`, Reihenfolge
@@ -131,9 +162,10 @@ drei Zuständen. Wer eine neue Handlung baut, baut die Prüfung mit und
 schreibt sie in `verlangt`, nicht daneben; wer eine zweite Auswertung
 anlegt — im Client, im Gateway, irgendwo —, baut die Lücke ein, die
 dieses Rechtesystem gerade geschlossen hat. Geprüft werden heute
-`manage_guild`, `manage_channels`, `manage_roles`, `view_channel` und
-`send_messages`; die übrigen Rechte sind definiert, aber es gibt noch
-keine Handlung, die sie bewacht. Ein Pin hängt heute nur an
+`manage_guild`, `manage_channels`, `manage_roles`, `view_channel`,
+`send_messages`, `kick_members` (Kick **und** Timeout) und `ban_members`;
+die übrigen Rechte sind definiert, aber es gibt noch keine Handlung, die
+sie bewacht. Ein Pin hängt heute nur an
 `view_channel`; dass in einem Server `manage_messages` davorgehörte, ist
 eine benannte Lücke und steht an `Chat::pin_message`. Einen Rechte-Cache
 gibt es nicht, die Sprachrechte haben keine Übertragung.
