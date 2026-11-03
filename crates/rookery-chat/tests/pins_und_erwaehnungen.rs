@@ -26,7 +26,10 @@ use rookery_chat::store::{
     ChannelStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
     MemoryRelationshipStore, MemoryRoleStore,
 };
-use rookery_chat::{mentions_in, Audience, Chat, Envelope, Event, RecordedEvents, Stores};
+use rookery_chat::{
+    mentions_in, Audience, Chat, Envelope, Event, OverwriteKind, Permissions, RecordedEvents,
+    Stores,
+};
 use rookery_core::Error;
 use rookery_files::{FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -765,4 +768,101 @@ async fn meine_stummen_kanaele_mischen_server_und_direktnachrichten() {
     let mut erwartet = vec![server, dm];
     erwartet.sort_unstable();
     assert_eq!(chat.muted_channels_of(a).await.unwrap(), erwartet);
+}
+
+#[tokio::test]
+async fn ein_verborgener_kanal_laesst_sich_nicht_anpinnen_und_seine_pinnwand_nicht_lesen() {
+    // Die Naht zwischen zwei Schritten, und darum ein eigener Test: die
+    // Pins sind gebaut worden, als es noch keine Rechte gab, und ihre
+    // Pruefung war „wer in einem Server ist, darf dort alles". Seit den
+    // Rollen verlangt `Chat::channel_access` `VIEW_CHANNEL`. Ohne diesen
+    // Test wuerde ein spaeterer Umbau, der die Pruefung wieder herausnimmt,
+    // von nichts bemerkt -- und die Pinnwand waere der zweite Weg, den
+    // Inhalt eines verborgenen Kanals zu lesen.
+    //
+    // 404 und nicht 403, wie ueberall: ein verborgener Kanal ist fuer den,
+    // der ihn nicht sehen darf, kein Kanal.
+    let (chat, events) = chat();
+    let besitzer = nutzer(1);
+    let andere = nutzer(2);
+    let (gilde, kanal) = server_kanal(&chat, &events, besitzer, &[andere]).await;
+
+    // Eine Nachricht, solange der Kanal noch sichtbar ist. Sonst pruefte der
+    // Test danach nur, dass es sie nicht gibt.
+    let nachricht = chat
+        .send_message(kanal, besitzer, "bleibt hier", "")
+        .await
+        .unwrap();
+    chat.pin_message(kanal, nachricht.id, besitzer, true)
+        .await
+        .unwrap();
+
+    // `@everyone` traegt in jeder Gilde die ID der Gilde; der Besitzer
+    // umgeht die Ueberschreibung ohnehin, also trifft sie nur den anderen.
+    chat.set_overwrite(
+        kanal,
+        besitzer,
+        OverwriteKind::Role,
+        gilde,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL,
+    )
+    .await
+    .unwrap();
+
+    for status in [
+        chat.pins(kanal, andere).await.unwrap_err().status(),
+        chat.pin_message(kanal, nachricht.id, andere, false)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.set_channel_muted(kanal, andere, true)
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
+
+    // Und der Besitzer kommt weiter heran: die Ueberschreibung hat die
+    // Pinnwand nicht fuer alle zugemacht.
+    assert_eq!(chat.pins(kanal, besitzer).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn in_einem_kanal_ohne_server_darf_jeder_teilnehmer_pinnen_und_stummschalten() {
+    // Die andere Haelfte derselben Naht. `Permissions::OHNE_SERVER` traegt
+    // `VIEW_CHANNEL`, also kommt ein Teilnehmer durch dieselbe Pruefung, die
+    // den Fremden im Server aussperrt -- ohne dass es dafuer eine Rolle, eine
+    // Ueberschreibung oder einen Sonderzweig im Dienst gibt.
+    let (chat, events) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let fremd = nutzer(3);
+    let kanal = dm_kanal(&chat, &events, a, b).await;
+
+    let nachricht = chat
+        .send_message(kanal, a, "merk dir das", "")
+        .await
+        .unwrap();
+    while events.next().is_some() {}
+
+    // Nicht der Verfasser, sondern der andere Teilnehmer: Pinnen haengt am
+    // Zugang zum Kanal und nicht daran, wer geschrieben hat.
+    chat.pin_message(kanal, nachricht.id, b, true)
+        .await
+        .unwrap();
+    assert_eq!(chat.pins(kanal, a).await.unwrap().len(), 1);
+    assert!(chat.set_channel_muted(kanal, b, true).await.unwrap().muted);
+
+    // Der Fremde nicht, und wieder mit 404.
+    for status in [
+        chat.pins(kanal, fremd).await.unwrap_err().status(),
+        chat.pin_message(kanal, nachricht.id, fremd, false)
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
 }
