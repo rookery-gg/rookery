@@ -732,7 +732,12 @@ where
 ///
 /// Ein Kanal **ohne** Server wird hier abgelehnt, und zwar mit `400` statt
 /// mit dem `Error::internal`, das hier als Platzhalter stand: der Client
-/// macht nichts falsch an seiner Technik, er nimmt den falschen Weg. Einen
+/// macht nichts falsch an seiner Technik, er nimmt den falschen Weg. Die
+/// Abfrage darueber ist der Grund fuer dieses `400` und nicht Zierde:
+/// [`Chat::delete_channel`] bekommt eine Gilden-ID genannt und vergleicht
+/// sie, also antwortete es von sich aus `404` und der Hinweis auf den
+/// richtigen Pfad fiele weg. Wer sie hier entfernt, nimmt den Hinweis mit.
+/// Einen
 /// Gruppen-DM **loescht** niemand — jeder Teilnehmer kann nur fuer sich
 /// gehen, und das ist `DELETE /api/v1/channels/{id}/recipients/@me`. Ein
 /// Loeschen durch einen Teilnehmer waere das Entfernen aller anderen mit,

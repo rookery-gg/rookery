@@ -986,23 +986,18 @@ impl Chat {
             Permissions::VIEW_CHANNEL.union(Permissions::MANAGE_CHANNELS),
         )?;
 
-        // Erst nachlesen, dann loeschen: aus demselben Grund wie in
-        // `update_channel` darf ein Kanal ohne Server nicht ueber die
-        // Server-Routen verschwinden. Einen Gruppen-DM **loescht** niemand;
-        // man verlaesst ihn mit
-        // `DELETE /api/v1/channels/{id}/recipients/@me` ([`Chat::leave_dm`]),
-        // und wenn der letzte geht, raeumt der Dienst ihn selbst weg.
-        let bestand = self
-            .channels
-            .by_id(channel_id)
-            .await?
-            .ok_or_else(|| Error::not_found("Kanal"))?;
-        if matches!(bestand.kind, ChannelKind::Dm | ChannelKind::GroupDm) {
-            return Err(Error::invalid(
-                "channel_id",
-                "ein Kanal ohne Server wird nicht ueber die Server-Routen geloescht".to_owned(),
-            ));
-        }
+        // Hier stand eine eigene Ablehnung fuer einen Kanal ohne Server, mit
+        // einer zweiten Abfrage davor, um seine Art zu erfahren. Sie ist
+        // weg, weil sie nicht mehr erreichbar war: [`Chat::gildenkanal`]
+        // vergleicht `channel.guild_id` mit der genannten Gilde, und `None`
+        // ist nie `Some(guild_id)`. Die Antwort ist also schon `404`, bevor
+        // diese Stelle etwas sagen koennte -- und `404` ist die bessere der
+        // beiden, weil sie nichts darueber verraet, ob es den Kanal gibt.
+        //
+        // Dass es bei einem Gruppen-DM trotzdem nicht einfach „nichts“
+        // bedeutet, steht an [`Chat::leave_dm`]: man verlaesst ihn mit
+        // `DELETE /api/v1/channels/{id}/recipients/@me`, und wenn der letzte
+        // geht, raeumt der Dienst ihn selbst weg.
 
         // Kanal loeschen (loescht Nachrichten ueber CASCADE).
         self.channels.delete(channel_id).await?;
