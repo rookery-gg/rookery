@@ -198,14 +198,17 @@ const INVITE_COLUMNS: &str = "code, guild_id, inviter_id, max_uses, uses,
 #[async_trait]
 impl GuildStore for PgGuildStore {
     async fn insert(&self, guild: Guild) -> Result<(), Error> {
-        // Logo und Banner stehen mit im INSERT, obwohl der Dienst eine neue
-        // Gilde immer ohne anlegt. Andernfalls waere `insert` die eine
-        // Stelle, die ein gesetztes Feld des Modells stillschweigend
-        // verliert — und ein Aufrufer, der eine Gilde mit Logo einfuegt
-        // (ein Import, ein Test), bekaeme sie ohne zurueck.
+        // Logo, Banner und Regeln stehen mit im INSERT, obwohl der Dienst
+        // eine neue Gilde immer ohne alle drei anlegt. Andernfalls waere
+        // `insert` die eine Stelle, die ein gesetztes Feld des Modells
+        // stillschweigend verliert — und ein Aufrufer, der eine Gilde mit
+        // Logo einfuegt (ein Import, ein Test), bekaeme sie ohne zurueck.
+        // Jedes neue Feld an `Guild` gehoert darum hierher; der Speicher
+        // im Hauptspeicher legt die ganze Struktur ab und bemerkt eine
+        // fehlende Spalte nicht.
         sqlx::query(
-            "INSERT INTO guilds (id, name, owner_id, description, icon_key, banner_key)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO guilds (id, name, owner_id, description, icon_key, banner_key, rules)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(to_db(guild.id))
         .bind(&guild.name)
@@ -213,6 +216,7 @@ impl GuildStore for PgGuildStore {
         .bind(&guild.description)
         .bind(guild.icon.as_ref().map(FileKey::as_str))
         .bind(guild.banner.as_ref().map(FileKey::as_str))
+        .bind(&guild.rules)
         .execute(&self.pool)
         .await
         .map_err(|e| db_error(e, "Server existiert schon"))?;
