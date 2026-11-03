@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, Message};
+use crate::model::{Channel, Guild, Message, Overwrite, Role};
 
 /// Wen ein Ereignis betrifft.
 ///
@@ -57,6 +57,62 @@ pub enum Event {
     ChannelUpdate(Channel),
     /// Der Kanal wurde geloescht.
     ChannelDelete(Channel),
+    /// Eine Rolle ist entstanden.
+    RoleCreate(Role),
+    /// Eine Rolle hat sich geaendert: Name, Farbe, Position oder Rechte.
+    ///
+    /// Traegt die ganze Rolle und nicht die geaenderten Felder. Welches Feld
+    /// sich geaendert hat, interessiert keinen Empfaenger — er zeigt die
+    /// Rolle an —, und ein Teilstueck muesste der Client gegen seinen
+    /// eigenen Stand verrechnen, den er nach einem verpassten Ereignis nicht
+    /// mehr hat.
+    RoleUpdate(Role),
+    /// Eine Rolle ist verschwunden.
+    ///
+    /// Nur die beiden IDs: nach dem Loeschen kann ein Client mit ihr nichts
+    /// mehr tun, als sie zu vergessen, und die Rolle noch einmal
+    /// mitzuschicken hiesse, einen Zustand zu uebertragen, den es nicht mehr
+    /// gibt.
+    RoleDelete {
+        /// Zu welcher Gilde sie gehoerte.
+        guild_id: Snowflake,
+        /// Welche Rolle.
+        role_id: Snowflake,
+    },
+    /// Die Rollen eines Mitglieds sind jetzt diese.
+    ///
+    /// Die **ganze** Liste und nicht „dazu" oder „weg": ein Client, der ein
+    /// Ereignis verpasst, haette sonst einen Zustand, den kein weiteres
+    /// Ereignis heilt — jedes folgende Delta setzt auf dem falschen Stand
+    /// auf, und nichts faellt auf. Mit der ganzen Liste macht jedes Ereignis
+    /// den Stand wieder richtig, auch wenn das davor verloren ging.
+    ///
+    /// `@everyone` steht nicht darin: jedes Mitglied hat sie, und eine
+    /// Liste, die sie manchmal traegt, waere genau die Mehrdeutigkeit, die
+    /// die vollstaendige Form vermeiden soll.
+    MemberRolesUpdate {
+        /// In welcher Gilde.
+        guild_id: Snowflake,
+        /// Welches Mitglied.
+        user_id: Snowflake,
+        /// Seine Rollen, ohne `@everyone`.
+        role_ids: Vec<Snowflake>,
+    },
+    /// Die Ueberschreibungen eines Kanals sind jetzt diese.
+    ///
+    /// Vollstaendig, aus demselben Grund wie bei [`Event::MemberRolesUpdate`]:
+    /// ein verpasstes Delta liesse sich nicht heilen. Hier waere es
+    /// schlimmer als bei den Rollen — eine Ueberschreibung entscheidet, ob
+    /// ein Kanal ueberhaupt sichtbar ist.
+    ChannelOverwritesUpdate {
+        /// In welcher Gilde — der Empfaengerkreis, ohne den Kanal
+        /// nachschlagen zu muessen.
+        guild_id: Snowflake,
+        /// Welcher Kanal.
+        channel_id: Snowflake,
+        /// Alle Ueberschreibungen dieses Kanals.
+        overwrites: Vec<Overwrite>,
+    },
     /// Eine Nachricht ist geschrieben worden.
     MessageCreate(Message),
 }

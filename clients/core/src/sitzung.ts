@@ -11,9 +11,28 @@
 
 import { Gateway, type GatewayStatus } from "./gateway";
 import { alsSnowflake, entstanden } from "./ids";
-import { ersterKanal, Rest, type CreateGuild, type Message, type Snowflake } from "./rest";
+import { alsText } from "./rechte";
+import {
+  ersterKanal,
+  Rest,
+  type Channel,
+  type CreateGuild,
+  type Message,
+  type Overwrite,
+  type PatchRole,
+  type PutOverwrite,
+  type Role,
+  type RolePosition,
+  type Snowflake,
+} from "./rest";
 import { erzeugeSpeicher, type Speicher } from "./speicher";
-import type { Dispatch, Message as DrahtNachricht } from "@rookery/proto";
+import {
+  OverwriteKind,
+  type Dispatch,
+  type Message as DrahtNachricht,
+  type PermissionOverwrite as DrahtUeberschreibung,
+  type Role as DrahtRolle,
+} from "@rookery/proto";
 
 /** Wo das Token zwischen zwei Starts liegt. */
 export interface Ablage {
@@ -100,9 +119,17 @@ export class Sitzung {
   async kanalOeffnen(guildId: Snowflake, channelId: Snowflake): Promise<void> {
     const z = this.speicher.getState();
     z.oeffnen(guildId, channelId);
-    // Der Server liefert neueste zuerst; angezeigt wird aelteste zuerst.
-    const neueste = await this.rest.messages(channelId, { limit: 50 });
-    this.speicher.getState().setNachrichten(channelId, [...neueste].reverse());
+    // Beides zusammen, weil beides zum Oeffnen gehoert: die Nachrichten und
+    // die eigenen Rechte **in diesem Kanal**. Die auf Serverebene liegen
+    // schon vor, aber ihnen fehlen die Ueberschreibungen -- und genau die
+    // entscheiden, ob das Eingabefeld bedienbar ist.
+    const [neueste, rechte] = await Promise.all([
+      this.rest.messages(channelId, { limit: 50 }),
+      this.rest.myChannelPermissions(channelId),
+    ]);
+    const nachher = this.speicher.getState();
+    nachher.setNachrichten(channelId, [...neueste].reverse());
+    nachher.setKanalRechte(channelId, rechte.permissions);
   }
 
   /**
@@ -137,9 +164,12 @@ export class Sitzung {
     const z = this.speicher.getState();
     z.gildeDazu(gilde);
     // Das `GUILD_CREATE` kommt auch ueber das Gateway; die Kanaele holt
-    // es aber nicht mit, und ohne Kanal ist eine Gilde nicht benutzbar.
-    const kanaele = await this.rest.channels(gilde.id);
-    this.speicher.getState().setKanaele(gilde.id, kanaele);
+    // es aber nicht mit, und ohne Kanal ist ein Server nicht benutzbar.
+    // Die Rollen und die eigenen Rechte ebenso: der Inhaber darf alles,
+    // aber das weiss die Oberflaeche erst, wenn der Server es gesagt hat.
+    const kanaele = await this.#serverBestand(gilde.id);
+    // Der erste *betretbare* Kanal: seit den Vorlagen steht an Position 0
+    // meist eine Kategorie, und die oeffnet nichts.
     const erster = ersterKanal(kanaele);
     if (erster === undefined) {
       this.speicher.getState().oeffnen(gilde.id, null);
@@ -187,6 +217,278 @@ export class Sitzung {
     this.speicher.getState().gildeDazu(gilde);
   }
 
+  // --- Rollen und Rechte ---------------------------------------------------
+  //
+  // Geschrieben wird ueber REST, nie ueber das Gateway. Jede dieser
+  // Methoden traegt ausserdem die Antwort gleich in den Speicher ein,
+  // obwohl dasselbe als `DISPATCH` wiederkommt: ist das Gateway gerade
+  // getrennt, saehe die Oberflaeche ihre eigene Aenderung sonst nicht.
+
+  /**
+   * Laedt, was die Rollenverwaltung braucht.
+   *
+   * Die Mitgliederliste kommt nur hier und nicht im Grundbestand: sie ist
+   * bei grossen Servern lang, und die Hauptansicht braucht sie nicht --
+   * sie zeigt ohne Endpunkt fuer fremde Anzeigenamen ohnehin nur IDs.
+   */
+  async rollenLaden(guildId: Snowflake): Promise<void> {
+    const [rollen, leute, meine] = await Promise.all([
+      this.rest.roles(guildId),
+      this.rest.members(guildId),
+      this.rest.myPermissions(guildId),
+    ]);
+    const z = this.speicher.getState();
+    z.setRollen(guildId, rollen);
+    z.setMitglieder(guildId, leute);
+    z.setRechte(guildId, meine.permissions);
+  }
+
+  /** Legt eine Rolle an. Rechte und Farbe setzt man danach. */
+  async rolleAnlegen(guildId: Snowflake, name: string): Promise<Role> {
+    const rolle = await this.rest.createRole(guildId, { name });
+    this.speicher.getState().rolleDazu(rolle);
+    return rolle;
+  }
+
+  async rolleAendern(
+    guildId: Snowflake,
+    roleId: Snowflake,
+    patch: PatchRole,
+  ): Promise<Role> {
+    const rolle = await this.rest.patchRole(guildId, roleId, patch);
+    this.speicher.getState().rolleDazu(rolle);
+    if (this.#betrifftMich(guildId, roleId)) await this.#rechteNeu(guildId);
+    return rolle;
+  }
+
+  async rolleLoeschen(guildId: Snowflake, roleId: Snowflake): Promise<void> {
+    const betrifftMich = this.#betrifftMich(guildId, roleId);
+    await this.rest.deleteRole(guildId, roleId);
+    const z = this.speicher.getState();
+    z.rolleWeg(guildId, roleId);
+    if (z.sichtRolle?.rolle === roleId) z.setSichtRolle(null);
+    if (betrifftMich) await this.#rechteNeu(guildId);
+  }
+
+  /**
+   * Schiebt eine Rolle um einen Platz.
+   *
+   * Getauscht wird mit dem Nachbarn, und beide Positionen gehen in einem
+   * Zug hinaus: einzeln verschoben gaebe es einen Zwischenzustand, in dem
+   * zwei Rollen dieselbe Position haben -- und genau die Position
+   * entscheidet, wer wen anfassen darf.
+   */
+  async rolleVerschieben(
+    guildId: Snowflake,
+    roleId: Snowflake,
+    richtung: "hoch" | "runter",
+  ): Promise<void> {
+    const liste = this.speicher.getState().rollen[guildId] ?? [];
+    const stelle = liste.findIndex((r) => r.id === roleId);
+    const selbst = liste[stelle];
+    if (selbst === undefined) return;
+    // @everyone sitzt definitionsgemaess auf 0 -- weder sie selbst wird
+    // verschoben noch etwas unter sie.
+    if (selbst.id === guildId) return;
+    const nachbar = liste[richtung === "hoch" ? stelle + 1 : stelle - 1];
+    if (nachbar === undefined || nachbar.id === guildId) return;
+
+    let positionen: RolePosition[] = [
+      { id: selbst.id, position: nachbar.position },
+      { id: nachbar.id, position: selbst.position },
+    ];
+    if (nachbar.position === selbst.position) {
+      // Gleichstand: ein Tausch bewegt nichts. Dann wird nur die eigene
+      // Rolle um eins versetzt; das loest den Gleichstand in die
+      // gewuenschte Richtung auf. Unter 1 geht es nicht, 0 ist @everyone.
+      const ziel = Math.max(1, selbst.position + (richtung === "hoch" ? 1 : -1));
+      positionen = [{ id: selbst.id, position: ziel }];
+    }
+    const aktuell = await this.rest.reorderRoles(guildId, positionen);
+    this.speicher.getState().setRollen(guildId, aktuell);
+    if (this.#betrifftMich(guildId, roleId)) await this.#rechteNeu(guildId);
+  }
+
+  async rolleZuweisen(
+    guildId: Snowflake,
+    userId: Snowflake,
+    roleId: Snowflake,
+  ): Promise<void> {
+    const mitglied = await this.rest.addMemberRole(guildId, userId, roleId);
+    this.speicher.getState().setMemberRollen(guildId, userId, mitglied.role_ids);
+    if (userId === this.speicher.getState().nutzer?.id) {
+      await this.#rechteNeu(guildId);
+    }
+  }
+
+  async rolleWegnehmen(
+    guildId: Snowflake,
+    userId: Snowflake,
+    roleId: Snowflake,
+  ): Promise<void> {
+    const mitglied = await this.rest.removeMemberRole(guildId, userId, roleId);
+    this.speicher.getState().setMemberRollen(guildId, userId, mitglied.role_ids);
+    if (userId === this.speicher.getState().nutzer?.id) {
+      await this.#rechteNeu(guildId);
+    }
+  }
+
+  /** Laedt die Ueberschreibungen eines Kanals. */
+  async ueberschreibungenLaden(channelId: Snowflake): Promise<Overwrite[]> {
+    const liste = await this.rest.channelOverwrites(channelId);
+    this.speicher.getState().setUeberschreibungen(channelId, liste);
+    return liste;
+  }
+
+  async ueberschreibungSetzen(
+    channelId: Snowflake,
+    targetId: Snowflake,
+    body: PutOverwrite,
+  ): Promise<void> {
+    await this.rest.putOverwrite(channelId, targetId, body);
+    // Die ganze Liste statt des einen Eintrags: der Speicher fuehrt
+    // Ueberschreibungen je Kanal vollstaendig oder gar nicht, und eine
+    // halb gepflegte Liste waere schlimmer als eine zweite Abfrage.
+    await this.ueberschreibungenLaden(channelId);
+  }
+
+  async ueberschreibungLoeschen(
+    channelId: Snowflake,
+    targetId: Snowflake,
+    kind: "role" | "member",
+  ): Promise<void> {
+    await this.rest.deleteOverwrite(channelId, targetId, kind);
+    await this.ueberschreibungenLaden(channelId);
+  }
+
+  /**
+   * Holt „Als Rolle anzeigen" und merkt die Vorschau.
+   *
+   * Gerechnet wird auf dem Server, damit die Vorschau die Wahrheit zeigt
+   * und nicht die Meinung des Clients. Die eigenen Rechte in `rechte`
+   * bleiben unberuehrt: eine Vorschau, die einen Schreibpfad
+   * beeinflusst, waere eine Erlaubnis und keine Vorschau.
+   */
+  async rollensichtHolen(guildId: Snowflake, roleId: Snowflake): Promise<void> {
+    const ansicht = await this.rest.roleView(guildId, roleId);
+    this.speicher
+      .getState()
+      .setSichtRolle({ gilde: guildId, rolle: roleId, ansicht });
+  }
+
+  /** Beendet die Vorschau. Geaendert hat sie nie etwas. */
+  rollensichtVerlassen(): void {
+    this.speicher.getState().setSichtRolle(null);
+  }
+
+  /**
+   * Ob eine Aenderung an dieser Rolle die eigenen Rechte beruehrt.
+   *
+   * Weiss der Client seine eigenen Rollen nicht, gilt die Aenderung als
+   * betreffend: eine Abfrage zu viel ist billiger als Rechte, die nicht
+   * stimmen.
+   */
+  #betrifftMich(guildId: Snowflake, roleId: Snowflake): boolean {
+    // @everyone traegt jedes Mitglied, auch wenn sie in keiner
+    // Zuweisungsliste steht.
+    if (roleId === guildId) return true;
+    const z = this.speicher.getState();
+    const ich = z.nutzer;
+    if (ich === null) return false;
+    const mein = z.mitglieder[guildId]?.find((m) => m.user_id === ich.id);
+    if (mein === undefined) return true;
+    return mein.role_ids.includes(roleId);
+  }
+
+  /**
+   * Holt die eigenen Rechte und die Kanalliste neu.
+   *
+   * Der Server rechnet keine Diffs je Nutzer: ein `ROLE_UPDATE` sagt, was
+   * an der Rolle jetzt steht, nicht, was das fuer jedes einzelne Mitglied
+   * bedeutet -- das waere auf grossen Servern ein Ereignissturm. Also
+   * fragt der Client nach, statt zu raten; das ist die ehrlichere
+   * Variante, und eine selbst gerechnete Antwort waere die, auf die sich
+   * niemand verlassen darf.
+   *
+   * Die Kanaele kommen mit, weil der Server auf `VIEW_CHANNEL` filtert:
+   * wer das Recht verliert, bekommt den Kanal nicht mehr geliefert, und
+   * eine Liste, die ihn weiter zeigte, fuehrte in ein 404.
+   */
+  async #rechteNeu(guildId: Snowflake): Promise<void> {
+    const [meine, kanaele] = await Promise.all([
+      this.rest.myPermissions(guildId),
+      this.rest.channels(guildId),
+    ]);
+    const z = this.speicher.getState();
+    z.setRechte(guildId, meine.permissions);
+    this.#kanaeleSetzen(guildId, kanaele);
+
+    // Und die Rechte im offenen Kanal, denn die Serverebene kennt seine
+    // Ueberschreibungen nicht. Nur fuer den offenen: fuer alle waere es eine
+    // Anfrage je Kanal fuer eine Auskunft, die niemand liest, solange der
+    // Kanal zu ist -- gefragt wird beim Oeffnen.
+    const offen = z.offen;
+    if (offen.gilde !== guildId || offen.kanal === null) return;
+    // Steht der Kanal nach dem Filter nicht mehr in der Liste, ist er weg,
+    // und eine Frage nach seinen Rechten liefe in ein 404.
+    if (!kanaele.some((k) => k.id === offen.kanal)) return;
+    const imKanal = await this.rest.myChannelPermissions(offen.kanal);
+    this.speicher.getState().setKanalRechte(offen.kanal, imKanal.permissions);
+  }
+
+  /**
+   * Eine Nachfrage, die aus einem Ereignis heraus laeuft.
+   *
+   * `#ereignis` ist synchron -- es darf die Pumpe des Gateways nicht
+   * anhalten. Scheitert die Nachfrage, bleibt der alte Stand stehen und
+   * das naechste `READY` holt den ganzen Bestand ohnehin neu. Ein
+   * geworfener Fehler hier wuerde dagegen das naechste Ereignis
+   * verschlucken.
+   */
+  #nachfragen(lauf: Promise<void>): void {
+    void lauf.catch(() => {
+      /* beim naechsten READY noch einmal */
+    });
+  }
+
+  /** Kanaele, Rollen und eigene Rechte eines Servers in einem Zug. */
+  async #serverBestand(guildId: Snowflake): Promise<Channel[]> {
+    const [kanaele, rollen, meine] = await Promise.all([
+      this.rest.channels(guildId),
+      this.rest.roles(guildId),
+      this.rest.myPermissions(guildId),
+    ]);
+    const z = this.speicher.getState();
+    z.setKanaele(guildId, kanaele);
+    z.setRollen(guildId, rollen);
+    z.setRechte(guildId, meine.permissions);
+    return kanaele;
+  }
+
+  /** Nur die Kanalliste -- das reicht, wenn sich Ueberschreibungen aendern. */
+  async #kanaeleNeu(guildId: Snowflake): Promise<void> {
+    this.#kanaeleSetzen(guildId, await this.rest.channels(guildId));
+  }
+
+  #kanaeleSetzen(guildId: Snowflake, kanaele: Channel[]): void {
+    const z = this.speicher.getState();
+    z.setKanaele(guildId, kanaele);
+    const offen = z.offen;
+    if (offen.gilde !== guildId || offen.kanal === null) return;
+    if (kanaele.some((k) => k.id === offen.kanal)) return;
+    // Der offene Kanal ist aus der Liste verschwunden -- entweder
+    // geloescht oder nicht mehr sichtbar. Ihn offen zu lassen zeigte
+    // einen Verlauf, den man nicht mehr lesen darf.
+    const erster = ersterKanal(kanaele);
+    if (erster === undefined) {
+      z.oeffnen(guildId, null);
+      return;
+    }
+    void this.kanalOeffnen(guildId, erster.id).catch(() => {
+      this.speicher.getState().oeffnen(guildId, null);
+    });
+  }
+
   async #anlaufen(): Promise<void> {
     await this.#grundbestand();
     const token = this.rest.token;
@@ -215,11 +517,28 @@ export class Sitzung {
     this.speicher.getState().setGilden(gilden);
     // Die Kanallisten gleich mit: ohne sie zeigt die Gildenliste
     // Namen, auf die man nicht klicken kann.
+    //
+    // Die Rollen und die eigenen Rechte kommen im selben Zug. Nicht aus
+    // Vorsorge: ohne die Rechte weiss die Oberflaeche nicht, welche
+    // Knoepfe sie zeigen darf, und ein Knopf, den der Server danach mit
+    // 403 ablehnt, ist ein Versprechen ohne Deckung. Die Rollen braucht
+    // sie schon fuer die Farben und Namen in den Rollen-Chips.
     const listen = await Promise.all(
-      gilden.map(async (g) => [g.id, await this.rest.channels(g.id)] as const),
+      gilden.map(async (g) => {
+        const [kanaele, rollen, meine] = await Promise.all([
+          this.rest.channels(g.id),
+          this.rest.roles(g.id),
+          this.rest.myPermissions(g.id),
+        ]);
+        return [g.id, kanaele, rollen, meine] as const;
+      }),
     );
     const z = this.speicher.getState();
-    for (const [id, kanaele] of listen) z.setKanaele(id, kanaele);
+    for (const [id, kanaele, rollen, meine] of listen) {
+      z.setKanaele(id, kanaele);
+      z.setRollen(id, rollen);
+      z.setRechte(id, meine.permissions);
+    }
 
     const offen = z.offen;
     if (offen.kanal !== null && offen.gilde !== null) {
@@ -232,7 +551,10 @@ export class Sitzung {
     // weiss der Client noch nicht; das gehoert zu den Lesezustaenden.
     const ersteGilde = gilden[0];
     if (ersteGilde === undefined) return;
-    const erster = ersterKanal(z.kanaele[ersteGilde.id] ?? []);
+    // Gelesen wird aus `listen` und nicht aus `z.kanaele`: `z` ist die
+    // Momentaufnahme von vor den Settern, und der Speicher tauscht bei
+    // jedem Setzen das Zustandsobjekt aus.
+    const erster = ersterKanal(listen[0]?.[1] ?? []);
     if (erster === undefined) {
       z.oeffnen(ersteGilde.id, null);
       return;
@@ -262,13 +584,11 @@ export class Sitzung {
           ...(g.icon.length > 0 ? { icon: g.icon } : {}),
           ...(g.banner.length > 0 ? { banner: g.banner } : {}),
         });
-        // Kanaele traegt das Ereignis nicht; sie kommen per REST nach.
-        void this.rest
-          .channels(id)
-          .then((kanaele) => this.speicher.getState().setKanaele(id, kanaele))
-          .catch(() => {
-            /* beim naechsten READY noch einmal */
-          });
+        // Kanaele, Rollen und die eigenen Rechte traegt das Ereignis
+        // nicht; sie kommen per REST nach.
+        void this.#serverBestand(id).catch(() => {
+          /* beim naechsten READY noch einmal */
+        });
         return;
       }
       case "guildUpdate": {
@@ -294,6 +614,59 @@ export class Sitzung {
         });
         return;
       }
+      case "roleCreate": {
+        z.rolleDazu(rolleAusDraht(ereignis.event.value));
+        // Eine frisch angelegte Rolle traegt noch niemand, also aendert
+        // sie an den eigenen Rechten nichts. Nachzufragen waere eine
+        // Abfrage ohne Anlass.
+        return;
+      }
+      case "roleUpdate": {
+        const rolle = rolleAusDraht(ereignis.event.value);
+        z.rolleDazu(rolle);
+        if (this.#betrifftMich(rolle.guild_id, rolle.id)) {
+          this.#nachfragen(this.#rechteNeu(rolle.guild_id));
+        }
+        return;
+      }
+      case "roleDelete": {
+        const gilde = alsSnowflake(ereignis.event.value.guildId);
+        const rolle = alsSnowflake(ereignis.event.value.id);
+        // Vor dem Entfernen fragen: danach steht die Rolle in keiner
+        // Zuweisungsliste mehr, und die Antwort waere immer „nein".
+        const betrifftMich = this.#betrifftMich(gilde, rolle);
+        z.rolleWeg(gilde, rolle);
+        const jetzt = this.speicher.getState();
+        // Die Vorschau galt einer Rolle, die es nicht mehr gibt.
+        if (jetzt.sichtRolle?.rolle === rolle) jetzt.setSichtRolle(null);
+        if (betrifftMich) this.#nachfragen(this.#rechteNeu(gilde));
+        return;
+      }
+      case "memberRolesUpdate": {
+        const m = ereignis.event.value;
+        const gilde = alsSnowflake(m.guildId);
+        const wer = alsSnowflake(m.userId);
+        // Die ganze Liste und kein „dazu/weg": ein Client, der ein
+        // Ereignis verpasst, haette sonst einen Zustand, den kein
+        // weiteres Ereignis heilt.
+        z.setMemberRollen(gilde, wer, m.roleIds.map(alsSnowflake));
+        if (wer === z.nutzer?.id) this.#nachfragen(this.#rechteNeu(gilde));
+        return;
+      }
+      case "channelOverwritesUpdate": {
+        const c = ereignis.event.value;
+        z.setUeberschreibungen(
+          alsSnowflake(c.channelId),
+          c.overwrites.map(ueberschreibungAusDraht),
+        );
+        // Eine Kanal-Ueberschreibung aendert die Rechte auf Serverebene
+        // nicht -- die stehen in `permissions/@me` und bleiben, wie sie
+        // sind. Sie aendert aber, welche Kanaele der Server noch
+        // liefert, weil er auf `VIEW_CHANNEL` filtert. Darum nur die
+        // Kanaele.
+        this.#nachfragen(this.#kanaeleNeu(alsSnowflake(c.guildId)));
+        return;
+      }
       default:
         // Typing, Presence, Reaktionen, Sprachzustaende: das Protokoll
         // kennt sie, der Server schickt sie noch nicht, und die
@@ -314,6 +687,39 @@ export class Sitzung {
  */
 function ohneLeerstring(wert: string): string | undefined {
   return wert.length > 0 ? wert : undefined;
+}
+
+/** Eine Rolle aus der Drahtform. `permissions` wird zur Zeichenkette. */
+function rolleAusDraht(r: DrahtRolle): Role {
+  const id = alsSnowflake(r.id);
+  return {
+    id,
+    guild_id: alsSnowflake(r.guildId),
+    name: r.name,
+    color: r.color,
+    position: r.position,
+    permissions: alsText(r.permissions),
+    created_at_ms: entstanden(id),
+  };
+}
+
+/** Eine Ueberschreibung aus der Drahtform. */
+function ueberschreibungAusDraht(o: DrahtUeberschreibung): Overwrite {
+  return {
+    channel_id: alsSnowflake(o.channelId),
+    // Die Umrechnung steht ausgeschrieben da, obwohl der Draht und die
+    // Datenbank dieselben Zahlen benutzen: der Zustand traegt die Namen
+    // aus dem JSON der REST-API, und eine Stelle, die zwei Formen
+    // ineinander ueberfuehrt, soll das sichtbar tun.
+    //
+    // `UNSPECIFIED` kommt nicht vor; kaeme es, waere „role" die Lesart,
+    // die in der Rollenliste auffaellt -- ein weggelassener Eintrag
+    // wuerde dagegen eine Liste verkuerzen, die vollstaendig sein soll.
+    kind: o.kind === OverwriteKind.MEMBER ? "member" : "role",
+    target_id: alsSnowflake(o.targetId),
+    allow: alsText(o.allow),
+    deny: alsText(o.deny),
+  };
 }
 
 /** Aus der Drahtform in die Form des Zustands. */

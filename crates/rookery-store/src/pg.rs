@@ -9,7 +9,7 @@ use rookery_id::Snowflake;
 use sqlx::postgres::PgPool;
 use sqlx::Row as _;
 
-use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore};
+use crate::chat::{PgChannelStore, PgGuildStore, PgMessageStore, PgOverwriteStore, PgRoleStore};
 use crate::files::PgFileStore;
 use crate::id::{from_db, to_db};
 
@@ -83,6 +83,18 @@ impl PgStore {
     #[must_use]
     pub fn messages(&self) -> PgMessageStore {
         PgMessageStore::new(self.pool.clone())
+    }
+
+    /// Der Rollenspeicher.
+    #[must_use]
+    pub fn roles(&self) -> PgRoleStore {
+        PgRoleStore::new(self.pool.clone())
+    }
+
+    /// Der Speicher der Kanal-Ueberschreibungen.
+    #[must_use]
+    pub fn overwrites(&self) -> PgOverwriteStore {
+        PgOverwriteStore::new(self.pool.clone())
     }
 
     /// Der Dateispeicher.

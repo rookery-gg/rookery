@@ -1,6 +1,6 @@
 //! Was auf dem Bus liegt.
 
-use rookery_chat::model::{Channel, ChannelKind, Guild, Message};
+use rookery_chat::model::{Channel, ChannelKind, Guild, Message, Overwrite, OverwriteKind, Role};
 use rookery_chat::{Audience, Event};
 use rookery_files::FileKey;
 use rookery_proto::v1;
@@ -55,6 +55,32 @@ pub fn dispatch(event: &Event) -> v1::Dispatch {
         Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
         Event::ChannelUpdate(c) => v1::dispatch::Event::ChannelUpdate(channel_update(c)),
         Event::ChannelDelete(c) => v1::dispatch::Event::ChannelDelete(channel_delete(c)),
+        Event::RoleCreate(r) => v1::dispatch::Event::RoleCreate(role(r)),
+        Event::RoleUpdate(r) => v1::dispatch::Event::RoleUpdate(role(r)),
+        Event::RoleDelete { guild_id, role_id } => {
+            v1::dispatch::Event::RoleDelete(v1::RoleDelete {
+                guild_id: guild_id.raw(),
+                id: role_id.raw(),
+            })
+        }
+        Event::MemberRolesUpdate {
+            guild_id,
+            user_id,
+            role_ids,
+        } => v1::dispatch::Event::MemberRolesUpdate(v1::MemberRoles {
+            guild_id: guild_id.raw(),
+            user_id: user_id.raw(),
+            role_ids: role_ids.iter().map(|id| id.raw()).collect(),
+        }),
+        Event::ChannelOverwritesUpdate {
+            guild_id,
+            channel_id,
+            overwrites,
+        } => v1::dispatch::Event::ChannelOverwritesUpdate(v1::ChannelOverwrites {
+            guild_id: guild_id.raw(),
+            channel_id: channel_id.raw(),
+            overwrites: overwrites.iter().map(overwrite).collect(),
+        }),
     };
     v1::Dispatch {
         event: Some(payload),
@@ -170,6 +196,48 @@ fn eltern(c: &Channel) -> u64 {
     c.parent_id.map_or(0, |id| id.raw())
 }
 
+/// Eine Rolle in der Drahtform.
+///
+/// `created_at_ms` gibt es auf dem Draht nicht: der Zeitpunkt steckt in der
+/// Snowflake, und zweimal dasselbe zu uebertragen heisst, zwei Wahrheiten zu
+/// haben.
+fn role(r: &Role) -> v1::Role {
+    v1::Role {
+        id: r.id.raw(),
+        guild_id: r.guild_id.raw(),
+        name: r.name.clone(),
+        color: r.color,
+        position: r.position,
+        permissions: r.permissions.bits(),
+    }
+}
+
+/// Eine Kanal-Ueberschreibung in der Drahtform.
+fn overwrite(o: &Overwrite) -> v1::PermissionOverwrite {
+    v1::PermissionOverwrite {
+        channel_id: o.channel_id.raw(),
+        kind: overwrite_kind(o.kind) as i32,
+        target_id: o.target_id.raw(),
+        allow: o.allow.bits(),
+        deny: o.deny.bits(),
+    }
+}
+
+/// Die Art einer Ueberschreibung in der Drahtform.
+///
+/// Wie bei [`channel_kind`]: die Zahlen sind auf beiden Seiten dieselben, die
+/// Umrechnung steht trotzdem ausgeschrieben da, damit ein neuer Wert in einem
+/// der beiden Enums einen Uebersetzungsfehler ergibt und nicht eine stille
+/// Falschabbildung. Hier waere eine Falschabbildung besonders teuer — sie
+/// liesse eine Ueberschreibung auf das falsche Ziel wirken, also Rechte auf
+/// einen Nutzer statt auf eine Rolle oder umgekehrt.
+const fn overwrite_kind(kind: OverwriteKind) -> v1::OverwriteKind {
+    match kind {
+        OverwriteKind::Role => v1::OverwriteKind::Role,
+        OverwriteKind::Member => v1::OverwriteKind::Member,
+    }
+}
+
 /// Die Kanalart in der Drahtform.
 ///
 /// Die Zahlen sind auf beiden Seiten dieselben; die Umrechnung steht
@@ -186,6 +254,7 @@ const fn channel_kind(kind: ChannelKind) -> v1::ChannelKind {
 
 #[cfg(test)]
 mod tests {
+    use rookery_chat::Permissions;
     use rookery_id::Snowflake;
 
     use super::*;
@@ -212,5 +281,107 @@ mod tests {
     #[test]
     fn ein_fremdes_subject_ergibt_keine_lieferung() {
         assert!(delivery("etwas.anderes", v1::Dispatch::default()).is_none());
+    }
+
+    #[test]
+    fn eine_rolle_kommt_vollstaendig_in_die_drahtform() {
+        let mut r = Role::everyone(id(3));
+        r.permissions = Permissions::VIEW_CHANNEL.union(Permissions::SEND_MESSAGES);
+        let Some(v1::dispatch::Event::RoleCreate(w)) =
+            dispatch(&Event::RoleCreate(r.clone())).event
+        else {
+            panic!("falsche Drahtform");
+        };
+        assert_eq!(w.id, r.id.raw());
+        assert_eq!(w.guild_id, r.guild_id.raw());
+        assert_eq!(w.name, r.name);
+        assert_eq!(w.color, r.color);
+        assert_eq!(w.position, r.position);
+        // Die Rechte sind eine Zahl und keine Liste: ginge hier ein Bit
+        // verloren, hiesse das stillschweigend weniger Rechte.
+        assert_eq!(w.permissions, r.permissions.bits());
+    }
+
+    #[test]
+    fn eine_geloeschte_rolle_traegt_nur_ihre_beiden_ids() {
+        let Some(v1::dispatch::Event::RoleDelete(w)) = dispatch(&Event::RoleDelete {
+            guild_id: id(3),
+            role_id: id(5),
+        })
+        .event
+        else {
+            panic!("falsche Drahtform");
+        };
+        assert_eq!(w.guild_id, id(3).raw());
+        assert_eq!(w.id, id(5).raw());
+    }
+
+    #[test]
+    fn die_rollen_eines_mitglieds_gehen_vollstaendig_und_in_der_reihenfolge() {
+        let Some(v1::dispatch::Event::MemberRolesUpdate(w)) = dispatch(&Event::MemberRolesUpdate {
+            guild_id: id(3),
+            user_id: id(7),
+            role_ids: vec![id(5), id(6)],
+        })
+        .event
+        else {
+            panic!("falsche Drahtform");
+        };
+        assert_eq!(w.guild_id, id(3).raw());
+        assert_eq!(w.user_id, id(7).raw());
+        assert_eq!(w.role_ids, vec![id(5).raw(), id(6).raw()]);
+    }
+
+    #[test]
+    fn eine_ueberschreibung_behaelt_ihr_ziel_und_ihre_drei_zustaende() {
+        let o = Overwrite {
+            channel_id: id(2),
+            kind: OverwriteKind::Member,
+            target_id: id(7),
+            allow: Permissions::SEND_MESSAGES,
+            deny: Permissions::VIEW_CHANNEL,
+        };
+        let Some(v1::dispatch::Event::ChannelOverwritesUpdate(w)) =
+            dispatch(&Event::ChannelOverwritesUpdate {
+                guild_id: id(3),
+                channel_id: id(2),
+                overwrites: vec![o.clone()],
+            })
+            .event
+        else {
+            panic!("falsche Drahtform");
+        };
+        assert_eq!(w.guild_id, id(3).raw());
+        assert_eq!(w.channel_id, id(2).raw());
+        let [eine] = w.overwrites.as_slice() else {
+            panic!("genau eine erwartet");
+        };
+        assert_eq!(eine.target_id, o.target_id.raw());
+        // Die Art entscheidet, auf wen die Ueberschreibung wirkt: Rolle und
+        // Mitglied zu verwechseln hiesse, Rechte am falschen Ziel zu aendern.
+        assert_eq!(eine.kind, v1::OverwriteKind::Member as i32);
+        assert_eq!(eine.allow, o.allow.bits());
+        assert_eq!(eine.deny, o.deny.bits());
+    }
+
+    #[test]
+    fn jede_art_einer_ueberschreibung_hat_ihre_eigene_zahl() {
+        // Ausgeschrieben, damit ein Dreher zwischen den beiden auffaellt und
+        // nicht erst dann, wenn jemand Rechte am falschen Ziel bekommt.
+        assert_eq!(overwrite_kind(OverwriteKind::Role), v1::OverwriteKind::Role);
+        assert_eq!(
+            overwrite_kind(OverwriteKind::Member),
+            v1::OverwriteKind::Member
+        );
+        // Dieselben Zahlen wie in der Datenbankspalte — das ist die Zusage,
+        // auf die sich `OverwriteKind::as_db` beruft.
+        assert_eq!(
+            i32::from(OverwriteKind::Role.as_db()),
+            v1::OverwriteKind::Role as i32
+        );
+        assert_eq!(
+            i32::from(OverwriteKind::Member.as_db()),
+            v1::OverwriteKind::Member as i32
+        );
     }
 }

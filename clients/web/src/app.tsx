@@ -9,18 +9,29 @@
 import {
   BILD_ARTEN,
   ersterKanal,
+  hat,
   istApiFehler,
   istBetretbar,
   istClientFehler,
+  KEINE_RECHTE,
   type Guild,
   type GuildTemplate,
 } from "@rookery/client-core";
+import { Permission } from "@rookery/proto";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Anmeldung } from "./anmeldung";
 import { Nachrichten } from "./nachrichten";
+import { Rollen } from "./rollen";
 import { sitzung, useSpeicher } from "./sitzung";
 import { Verfassen } from "./verfassen";
+
+// Die Bits kommen aus dem erzeugten Schema. Eine zweite Liste neben
+// `rechte.ts` liefe auseinander, und ein Knopf, der am falschen Bit
+// haengt, erscheint dann fuer die falschen Leute.
+const ROLLEN_VERWALTEN = BigInt(Permission.MANAGE_ROLES);
+const KANAELE_VERWALTEN = BigInt(Permission.MANAGE_CHANNELS);
+const SERVER_VERWALTEN = BigInt(Permission.MANAGE_GUILD);
 
 export function App() {
   const nutzer = useSpeicher((z) => z.nutzer);
@@ -306,25 +317,35 @@ function Kanalspalte() {
   const kanaele = useSpeicher((z) => z.kanaele);
   const nutzer = useSpeicher((z) => z.nutzer);
 
+  const rechte = useSpeicher((z) =>
+    z.offen.gilde === null ? KEINE_RECHTE : (z.rechte[z.offen.gilde] ?? KEINE_RECHTE),
+  );
+
   const gilde = offen.gilde === null ? undefined : gilden[offen.gilde];
   const liste = offen.gilde === null ? [] : (kanaele[offen.gilde] ?? []);
 
   const [neu, setNeu] = useState(false);
   const [einstellungen, setEinstellungen] = useState(false);
+  const [rollenOffen, setRollenOffen] = useState(false);
 
-  // Nur der Besitzer sieht die Einstellungen. Das ist **keine**
-  // Rechtepruefung im Client -- geprueft wird im Server, der einem
-  // Nichtbesitzer mit 404 antwortet. Hier wird ein Knopf weggelassen, der
-  // ohnehin scheitern wuerde; wer ihn sich in der Konsole zurueckbaut,
-  // kommt damit keinen Schritt weiter. Sobald es Rollen gibt, gehoert
-  // hierher deren Recht und nicht mehr der Besitzer.
-  const darfEinstellen =
-    gilde !== undefined && nutzer !== null && gilde.owner_id === nutzer.id;
+  // Gezeigt wird nur, was der Server auch erlaubt. Ein Knopf, der danach
+  // mit 403 abgewiesen wird, ist ein Versprechen ohne Deckung -- und
+  // gerechnet hat diese Rechte der Server, der Client liest sie nur.
+  const darfRollen = hat(rechte, ROLLEN_VERWALTEN);
+  const darfKanaele = hat(rechte, KANAELE_VERWALTEN);
+
+  // Die Einstellungen haengen am Recht und nicht mehr am Besitz: der
+  // Server prueft `MANAGE_GUILD` fuer Name, Beschreibung, Logo und Banner,
+  // und der Eigentuemer hat es ohnehin immer.
+  const darfEinstellen = gilde !== undefined && hat(rechte, SERVER_VERWALTEN);
 
   // Beim Wechsel des Servers schliesst die Flaeche: offen zu bleiben
   // hiesse, nach einem Klick in der Serverleiste die Einstellungen eines
-  // anderen Servers vor sich zu haben.
-  useEffect(() => setEinstellungen(false), [offen.gilde]);
+  // anderen Servers vor sich zu haben. Fuer die Rollen gilt dasselbe.
+  useEffect(() => {
+    setEinstellungen(false);
+    setRollenOffen(false);
+  }, [offen.gilde]);
 
   return (
     <aside className="spalte">
@@ -335,11 +356,12 @@ function Kanalspalte() {
           // Name zweimal vorgelesen.
           <img className="banner" src={sitzung.rest.dateiUrl(gilde.banner)} alt="" />
         )}
-        {/* Der Name ist der Knopf, und kein zweiter daneben: die Spalte
-            ist 15 rem breit, ein Knopf "einstellungen" daneben haette von
-            jedem laengeren Servernamen drei Silben abgeschnitten. Dass man
-            darauf klicken kann, sagt das Dreieck und die Flaeche, die beim
-            Darueberfahren aufgeht. */}
+        {/* Der Name ist selbst der Knopf in die Einstellungen; dass man
+            darauf klicken kann, sagt die Flaeche, die beim Darueberfahren
+            aufgeht. Der Rollenknopf steht daneben und schneidet den Namen
+            nicht ab: `.name` nimmt den uebrigen Platz und kuerzt mit
+            Auslassungspunkten, statt den Knopf aus der Spalte zu
+            schieben. */}
         {darfEinstellen && gilde !== undefined ? (
           <button
             className="kopfname"
@@ -352,9 +374,17 @@ function Kanalspalte() {
         ) : (
           <span className="name">{gilde?.name ?? "Kein Server"}</span>
         )}
+        {gilde !== undefined && darfRollen ? (
+          <button className="flach" onClick={() => setRollenOffen(true)}>
+            Rollen
+          </button>
+        ) : null}
       </header>
       {einstellungen && darfEinstellen && gilde !== undefined ? (
         <Servereinstellungen gilde={gilde} />
+      ) : null}
+      {rollenOffen && offen.gilde !== null ? (
+        <Rollen gilde={offen.gilde} onZu={() => setRollenOffen(false)} />
       ) : null}
       <ul>
         {liste.map((k) =>
@@ -389,7 +419,7 @@ function Kanalspalte() {
           ),
         )}
       </ul>
-      {gilde !== undefined ? (
+      {gilde !== undefined && darfKanaele ? (
         neu ? (
           <NameFeld
             platzhalter="Name des Kanals"
@@ -423,7 +453,7 @@ function Kanalspalte() {
  * -- der Server kann es laengst (`PATCH /api/v1/guilds/{id}`), die
  * Oberflaeche noch nicht. Der Rahmen ist dafuer gebaut: ein weiteres Feld
  * kommt als Geschwister der beiden Bildfelder dazu, und die Flaeche weiss
- * schon, dass sie nur dem Besitzer gezeigt wird. Was es nicht gibt, steht
+ * schon, dass sie nur dem gezeigt wird, der "Server verwalten" hat. Was es nicht gibt, steht
  * hier auch nicht als graues Feld herum: ein Eingabefeld, das nichts
  * schickt, ist schlimmer als eine Zeile, die fehlt.
  */

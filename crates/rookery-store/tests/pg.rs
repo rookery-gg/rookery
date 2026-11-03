@@ -18,14 +18,20 @@ use rookery_auth::store::{SessionStore as _, UserStore as _};
 use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
-use rookery_chat::store::{ChannelStore as _, GuildStore as _, MessageStore as _};
-use rookery_chat::{Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, RecordedEvents};
+use rookery_chat::store::{
+    ChannelStore as _, GuildStore as _, MessageStore as _, OverwriteStore as _, RoleStore as _,
+};
+use rookery_chat::{
+    Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, Overwrite, OverwriteKind,
+    Permissions, RecordedEvents, Role, Stores,
+};
 use rookery_files::model::{FileKey, FileKind, StoredFile};
 use rookery_files::store::FileStore as _;
 use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
-    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgSessionStore, PgStore, PgUserStore,
+    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgOverwriteStore, PgRoleStore,
+    PgSessionStore, PgStore, PgUserStore,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
@@ -121,12 +127,24 @@ impl Db {
         self.store.files()
     }
 
+    fn roles(&self) -> PgRoleStore {
+        self.store.roles()
+    }
+
+    fn overwrites(&self) -> PgOverwriteStore {
+        self.store.overwrites()
+    }
+
     /// Ein Chat-Dienst auf diesem Schema.
     fn chat(&self) -> Chat {
         Chat::new(
-            Arc::new(self.store.guilds()),
-            Arc::new(self.store.channels()),
-            Arc::new(self.store.messages()),
+            Stores {
+                guilds: Arc::new(self.store.guilds()),
+                channels: Arc::new(self.store.channels()),
+                messages: Arc::new(self.store.messages()),
+                roles: Arc::new(self.store.roles()),
+                overwrites: Arc::new(self.store.overwrites()),
+            },
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
             // Derselbe Dateispeicher wie der Rest des Schemas: Logo und
@@ -1412,6 +1430,506 @@ async fn der_dienst_setzt_das_logo_durch_bis_in_die_datenbank() {
             .banner,
         Some(FileKey::from_content(&gross)),
     );
+
+    db.aufraeumen().await;
+}
+
+// ── Rollen und Ueberschreibungen ─────────────────────────────────────────────
+
+/// Nutzer, Gilde, Mitgliedschaft und die Standardrolle: der Boden, auf dem
+/// jeder Rollentest steht.
+///
+/// `@everyone` legt hier der Test an und nicht der Speicher. Sie entsteht im
+/// Dienst, wenn eine Gilde angelegt wird, und fuer die Gilden, die es schon
+/// gab, im Nachtrag von `0007_rollen.sql`. Ein Speicher, der sie selbst
+/// einfuegte, haette eine Meinung darueber, was eine Gilde ist.
+async fn mit_gilde(db: &Db, g: &Generator, nutzername: &str) -> (Snowflake, Snowflake) {
+    let besitzer = db.nutzer_anlegen(g, nutzername).await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+            description: String::new(),
+            icon: None,
+            banner: None,
+        })
+        .await
+        .unwrap();
+    db.guilds().add_member(gilde_id, besitzer).await.unwrap();
+    db.roles().insert(Role::everyone(gilde_id)).await.unwrap();
+    (gilde_id, besitzer)
+}
+
+/// Eine Rolle mit allem, was die Spalten hergeben.
+fn rolle(id: Snowflake, guild_id: Snowflake, name: &str, position: i32) -> Role {
+    Role {
+        id,
+        guild_id,
+        name: name.to_owned(),
+        color: 0x00FF_8800,
+        position,
+        permissions: Permissions::MANAGE_ROLES.union(Permissions::VIEW_CHANNEL),
+    }
+}
+
+#[tokio::test]
+async fn rolle_schreiben_lesen_aendern_loeschen() {
+    let db = db!("rolle");
+    let g = ids();
+    let (gilde_id, _) = mit_gilde(&db, &g, "kraehe").await;
+    let roles = db.roles();
+
+    // @everyone ist eine Zeile wie jede andere; erkennbar ist sie an
+    // id == guild_id und nicht am Namen.
+    let everyone = roles
+        .by_id(gilde_id, gilde_id)
+        .await
+        .unwrap()
+        .expect("@everyone");
+    assert!(everyone.is_everyone());
+    assert_eq!(everyone.name, "@everyone");
+    assert_eq!(everyone.permissions, Permissions::EVERYONE_DEFAULT);
+    assert_eq!(everyone.position, 0);
+    assert_eq!(everyone.color, 0);
+
+    let mut r = rolle(g.next_id(), gilde_id, "Hueter", 3);
+    roles.insert(r.clone()).await.unwrap();
+    assert_eq!(
+        roles.by_id(gilde_id, r.id).await.unwrap(),
+        Some(r.clone()),
+        "Farbe und Rechte muessen die int- und bigint-Spalte ueberstehen"
+    );
+    assert!(!roles
+        .by_id(gilde_id, r.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_everyone());
+
+    // Dieselbe ID zweimal ist ein Konflikt, kein Serverfehler.
+    let err = roles.insert(r.clone()).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 409, "{err}");
+
+    // Eine Rollen-ID aus einem anderen Server darf hier nicht treffen.
+    assert!(roles.by_id(g.next_id(), r.id).await.unwrap().is_none());
+
+    r.name = "Waechter".to_owned();
+    r.color = 0;
+    r.position = 7;
+    r.permissions = Permissions::ALL;
+    roles.update(r.clone()).await.unwrap();
+    assert_eq!(roles.by_id(gilde_id, r.id).await.unwrap(), Some(r.clone()));
+
+    // Eine Rolle, die es nicht gibt, zu aendern ist 404 und nicht ein
+    // stilles Nichts — sonst meldet der Dienst Erfolg fuer eine Aenderung,
+    // die niemand sieht.
+    let err = roles
+        .update(Role {
+            id: g.next_id(),
+            ..r.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+
+    assert!(roles.delete(gilde_id, r.id).await.unwrap());
+    assert!(
+        !roles.delete(gilde_id, r.id).await.unwrap(),
+        "das zweite Loeschen sagt, dass es sie nicht mehr gab"
+    );
+    assert!(roles.by_id(gilde_id, r.id).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn rollen_kommen_in_der_ordnung_des_index() {
+    let db = db!("rollenliste");
+    let g = ids();
+    let (gilde_id, _) = mit_gilde(&db, &g, "kraehe").await;
+    let roles = db.roles();
+
+    let oben = rolle(g.next_id(), gilde_id, "oben", 5);
+    let mitte = rolle(g.next_id(), gilde_id, "mitte", 1);
+    let auch_mitte = rolle(g.next_id(), gilde_id, "auch mitte", 1);
+    for r in [&oben, &mitte, &auch_mitte] {
+        roles.insert(r.clone()).await.unwrap();
+    }
+
+    // Aufsteigend nach position, bei Gleichstand nach id — dieselbe Ordnung
+    // wie roles_guild_idx. @everyone sitzt auf 0 und steht darum vorn.
+    assert_eq!(
+        roles
+            .for_guild(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        vec![gilde_id, mitte.id, auch_mitte.id, oben.id],
+    );
+
+    // Eine Gilde ohne Rollen ist eine leere Liste, kein Fehler. Dass es sie
+    // in Wirklichkeit nicht ohne @everyone gibt, ist eine Zusage des
+    // Dienstes und nicht dieses Speichers.
+    assert!(roles.for_guild(g.next_id()).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn set_positions_setzt_alles_in_einem_zug() {
+    let db = db!("positionen");
+    let g = ids();
+    let (gilde_id, _) = mit_gilde(&db, &g, "kraehe").await;
+    let roles = db.roles();
+
+    let a = rolle(g.next_id(), gilde_id, "a", 1);
+    let b = rolle(g.next_id(), gilde_id, "b", 2);
+    let c = rolle(g.next_id(), gilde_id, "c", 3);
+    for r in [&a, &b, &c] {
+        roles.insert(r.clone()).await.unwrap();
+    }
+
+    // Umgedreht. Einzeln verschoben liefe das durch Zustaende, in denen zwei
+    // Rollen dieselbe Position haben.
+    let fremde = g.next_id();
+    roles
+        .set_positions(gilde_id, &[(a.id, 3), (b.id, 2), (c.id, 1), (fremde, 99)])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        roles
+            .for_guild(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.id, r.position))
+            .collect::<Vec<_>>(),
+        vec![(gilde_id, 0), (c.id, 1), (b.id, 2), (a.id, 3)],
+    );
+
+    // Eine ID, die es nicht gibt, wird uebergangen und reisst den Aufruf
+    // nicht mit: die Pruefung, dass es die Rolle gibt, macht der Dienst, der
+    // dafuer ohnehin jede Position gegen den Rang des Handelnden haelt.
+    assert!(roles.by_id(gilde_id, fremde).await.unwrap().is_none());
+
+    // Eine leere Liste ist kein Fehler und keine Anweisung.
+    roles.set_positions(gilde_id, &[]).await.unwrap();
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn zuweisung_ist_idempotent_und_sagt_beim_abnehmen_bescheid() {
+    let db = db!("zuweisung");
+    let g = ids();
+    let (gilde_id, besitzer) = mit_gilde(&db, &g, "kraehe").await;
+    let roles = db.roles();
+
+    let hoch = rolle(g.next_id(), gilde_id, "hoch", 5);
+    let tief = rolle(g.next_id(), gilde_id, "tief", 1);
+    for r in [&hoch, &tief] {
+        roles.insert(r.clone()).await.unwrap();
+    }
+
+    roles.assign(gilde_id, besitzer, hoch.id).await.unwrap();
+    roles
+        .assign(gilde_id, besitzer, hoch.id)
+        .await
+        .expect("zweimal zuweisen ist dasselbe wie einmal");
+    roles.assign(gilde_id, besitzer, tief.id).await.unwrap();
+
+    // Aufsteigend nach position, und **ohne** @everyone: die Standardrolle
+    // hat keine Zuweisung, weil jedes Mitglied sie hat.
+    assert_eq!(
+        roles
+            .of_member(gilde_id, besitzer)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        vec![tief.id, hoch.id],
+    );
+
+    // Die ganze Gilde in einer Abfrage, fuer die Mitgliederliste.
+    let mut erwartet = vec![(besitzer, hoch.id), (besitzer, tief.id)];
+    erwartet.sort_unstable();
+    assert_eq!(roles.assignments(gilde_id).await.unwrap(), erwartet);
+
+    assert!(roles.unassign(gilde_id, besitzer, hoch.id).await.unwrap());
+    assert!(
+        !roles.unassign(gilde_id, besitzer, hoch.id).await.unwrap(),
+        "das zweite Abnehmen sagt, dass sie nicht dran war"
+    );
+    assert_eq!(
+        roles
+            .of_member(gilde_id, besitzer)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        vec![tief.id],
+    );
+
+    // Wer nicht Mitglied ist, kann keine Rolle tragen. Das traegt der
+    // zusammengesetzte Fremdschluessel auf guild_members, und er schlaegt
+    // hier als Serverfehler durch: der Dienst prueft die Mitgliedschaft
+    // vorher, und wenn sie zwischen Pruefung und Schreiben verschwindet, ist
+    // das ein Wettlauf und keine Eingabe, die sich beheben laesst.
+    let fremder = db.nutzer_anlegen(&g, "dohle").await;
+    let err = roles.assign(gilde_id, fremder, tief.id).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 500, "{err}");
+    assert!(roles.of_member(gilde_id, fremder).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_geloeschte_rolle_nimmt_ihre_zuweisungen_mit() {
+    // Das traegt ON DELETE CASCADE am Fremdschluessel von member_roles und
+    // nicht der Speicher. Bliebe die Zeile stehen, truege das Mitglied eine
+    // Rolle, die es nicht gibt — und `of_member` liesse sie still weg,
+    // sodass es niemandem auffiele.
+    let db = db!("rollenkaskade");
+    let g = ids();
+    let (gilde_id, besitzer) = mit_gilde(&db, &g, "kraehe").await;
+    let roles = db.roles();
+
+    let r = rolle(g.next_id(), gilde_id, "Hueter", 2);
+    roles.insert(r.clone()).await.unwrap();
+    roles.assign(gilde_id, besitzer, r.id).await.unwrap();
+    assert_eq!(roles.assignments(gilde_id).await.unwrap().len(), 1);
+
+    assert!(roles.delete(gilde_id, r.id).await.unwrap());
+    assert!(roles.assignments(gilde_id).await.unwrap().is_empty());
+    assert!(roles
+        .of_member(gilde_id, besitzer)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Und eine geloeschte Gilde nimmt ihre Rollen mit.
+    sqlx::query("DELETE FROM guilds WHERE id = $1")
+        .bind(rookery_store::to_db(gilde_id))
+        .execute(db.store.pool())
+        .await
+        .expect("ON DELETE CASCADE muss die Rollen mitnehmen");
+    assert!(roles.for_guild(gilde_id).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn ueberschreibung_setzen_ersetzen_loeschen() {
+    let db = db!("ueberschreibung");
+    let g = ids();
+    let (gilde_id, besitzer) = mit_gilde(&db, &g, "kraehe").await;
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: gilde_id,
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+        })
+        .await
+        .unwrap();
+    let overwrites = db.overwrites();
+
+    // Die Standardrolle ist ein Ziel wie jedes andere — das ist der Grund,
+    // warum @everyone eine echte Zeile in roles ist.
+    let fuer_everyone = Overwrite {
+        channel_id: kanal_id,
+        kind: OverwriteKind::Role,
+        target_id: gilde_id,
+        allow: Permissions::NONE,
+        deny: Permissions::VIEW_CHANNEL,
+    };
+    let fuer_mitglied = Overwrite {
+        channel_id: kanal_id,
+        kind: OverwriteKind::Member,
+        target_id: besitzer,
+        allow: Permissions::VIEW_CHANNEL.union(Permissions::SEND_MESSAGES),
+        deny: Permissions::ADD_REACTIONS,
+    };
+    overwrites.put(fuer_everyone.clone()).await.unwrap();
+    overwrites.put(fuer_mitglied.clone()).await.unwrap();
+
+    // Nach Art und Ziel geordnet: Rolle (1) vor Mitglied (2).
+    assert_eq!(
+        overwrites.for_channel(kanal_id).await.unwrap(),
+        vec![fuer_everyone.clone(), fuer_mitglied.clone()],
+    );
+
+    // Dasselbe Ziel noch einmal ersetzt und legt nicht dazu. Eine
+    // Ueberschreibung ist ein Zustand, keine Folge von Aenderungen.
+    let ersetzt = Overwrite {
+        allow: Permissions::VIEW_CHANNEL,
+        deny: Permissions::NONE,
+        ..fuer_everyone.clone()
+    };
+    overwrites.put(ersetzt.clone()).await.unwrap();
+    assert_eq!(
+        overwrites.for_channel(kanal_id).await.unwrap(),
+        vec![ersetzt.clone(), fuer_mitglied.clone()],
+    );
+
+    // Art und Ziel zusammen bilden den Schluessel: dieselbe ID als Rolle und
+    // als Mitglied sind zwei Ueberschreibungen.
+    assert!(!overwrites
+        .delete(kanal_id, OverwriteKind::Member, gilde_id)
+        .await
+        .unwrap());
+    assert!(overwrites
+        .delete(kanal_id, OverwriteKind::Role, gilde_id)
+        .await
+        .unwrap());
+    assert!(
+        !overwrites
+            .delete(kanal_id, OverwriteKind::Role, gilde_id)
+            .await
+            .unwrap(),
+        "das zweite Loeschen sagt, dass es sie nicht mehr gab"
+    );
+    assert_eq!(
+        overwrites.for_channel(kanal_id).await.unwrap(),
+        vec![fuer_mitglied.clone()],
+    );
+
+    // Ein Kanal ohne Ueberschreibungen ist eine leere Liste, kein Fehler.
+    assert!(overwrites
+        .for_channel(g.next_id())
+        .await
+        .unwrap()
+        .is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn delete_for_target_raeumt_eine_ganze_gilde_auf() {
+    // Der Weg, auf dem eine verschwundene Rolle ihre Ueberschreibungen
+    // verliert: channel_overwrites.target_id kann keinen Fremdschluessel
+    // haben, weil das Ziel je nach Art in zwei verschiedenen Tabellen steht.
+    let db = db!("ziel_aufraeumen");
+    let g = ids();
+    let (gilde_id, _) = mit_gilde(&db, &g, "kraehe").await;
+    let (andere_gilde, _) = mit_gilde(&db, &g, "dohle").await;
+
+    let ziel = g.next_id();
+    let mut kanaele = Vec::new();
+    for (gilde, name) in [
+        (gilde_id, "allgemein"),
+        (gilde_id, "zweiter"),
+        (andere_gilde, "fremd"),
+    ] {
+        let kanal_id = g.next_id();
+        db.channels()
+            .insert(Channel {
+                id: kanal_id,
+                guild_id: gilde,
+                kind: ChannelKind::Text,
+                name: name.to_owned(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+            })
+            .await
+            .unwrap();
+        db.overwrites()
+            .put(Overwrite {
+                channel_id: kanal_id,
+                kind: OverwriteKind::Role,
+                target_id: ziel,
+                allow: Permissions::VIEW_CHANNEL,
+                deny: Permissions::NONE,
+            })
+            .await
+            .unwrap();
+        kanaele.push(kanal_id);
+    }
+
+    // Beide Kanaele dieser Gilde, und nur die: die Zeilen werden ueber
+    // channels.guild_id gefunden.
+    assert_eq!(
+        db.overwrites()
+            .delete_for_target(gilde_id, OverwriteKind::Role, ziel)
+            .await
+            .unwrap(),
+        2,
+    );
+    for kanal_id in &kanaele[..2] {
+        assert!(db
+            .overwrites()
+            .for_channel(*kanal_id)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert_eq!(
+        db.overwrites().for_channel(kanaele[2]).await.unwrap().len(),
+        1,
+        "die fremde Gilde bleibt unberuehrt"
+    );
+
+    // Nichts zu tun ist kein Fehler.
+    assert_eq!(
+        db.overwrites()
+            .delete_for_target(gilde_id, OverwriteKind::Role, ziel)
+            .await
+            .unwrap(),
+        0,
+    );
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn die_mitgliederliste_ist_nach_user_id_sortiert() {
+    // Die Liste, die die Oberflaeche zeigt. Eine stabile Ordnung erspart dem
+    // Client, sie selbst zu sortieren — und macht einen Vergleich im Test
+    // ueberhaupt moeglich.
+    let db = db!("mitgliederliste");
+    let g = ids();
+    let (gilde_id, besitzer) = mit_gilde(&db, &g, "kraehe").await;
+    let guilds = db.guilds();
+
+    let mut erwartet = vec![besitzer];
+    for name in ["dohle", "elster", "rabe"] {
+        let id = db.nutzer_anlegen(&g, name).await;
+        guilds.add_member(gilde_id, id).await.unwrap();
+        erwartet.push(id);
+    }
+    erwartet.sort_unstable();
+
+    assert_eq!(
+        guilds
+            .members(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.user_id)
+            .collect::<Vec<_>>(),
+        erwartet,
+    );
+    assert!(guilds
+        .members(gilde_id)
+        .await
+        .unwrap()
+        .iter()
+        .all(|m| m.guild_id == gilde_id && m.joined_at_ms > 0));
+
+    // Eine Gilde ohne Mitglieder ist eine leere Liste, kein Fehler.
+    assert!(guilds.members(g.next_id()).await.unwrap().is_empty());
 
     db.aufraeumen().await;
 }

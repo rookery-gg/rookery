@@ -1510,6 +1510,8 @@ dependencies = [
  "rookery-core",
  "rookery-files",
  "rookery-id",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]

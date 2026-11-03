@@ -11,8 +11,10 @@ use rookery_api::AppState;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::{Chat, RecordedEvents};
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+};
+use rookery_chat::{Chat, RecordedEvents, Stores};
 use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
@@ -44,9 +46,13 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
     // dann in einen Speicher schreiben und aus einem anderen lesen.
     let files = Arc::new(Files::new(Arc::new(MemoryFileStore::new())));
     let chat = Arc::new(Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
         Arc::clone(&files),
@@ -132,6 +138,46 @@ async fn gilde_mit_kanal(app: &Router, token: &str) -> (String, String) {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{kanal}");
     (gilde_id, kanal["id"].as_str().unwrap().to_owned())
+}
+
+/// Steht dieser Kanal in der Kanalliste?
+///
+/// Seit den Vorlagen hat jede neue Gilde einen Kanal, den der Test nicht
+/// angelegt hat. Eine Pruefung auf die Laenge der Liste pruefte damit die
+/// Vorlage mit; gemeint ist immer ein bestimmter Kanal.
+fn enthaelt_kanal(liste: &Value, kanal_id: &str) -> bool {
+    liste
+        .as_array()
+        .is_some_and(|k| k.iter().any(|e| e["id"] == serde_json::json!(kanal_id)))
+}
+
+/// Eine Anfrage mit beliebiger Methode, Token und optionalem Koerper.
+///
+/// Fuer die Rollenpfade: sie benutzen `PATCH`, `PUT` und `DELETE`, und je ein
+/// eigener Helfer waere viermal dasselbe.
+async fn mit_methode(
+    app: &Router,
+    methode: &str,
+    pfad: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(methode)
+        .uri(pfad)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"));
+    let req = match body {
+        Some(b) => req.body(Body::from(b.to_string())).unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    anfrage(app, req).await
+}
+
+/// Die ID eines angemeldeten Nutzers.
+async fn eigene_id(app: &Router, token: &str) -> String {
+    let (_, me) = get_mit_token(app, "/api/v1/users/@me", &format!("Bearer {token}")).await;
+    me["id"].as_str().unwrap().to_owned()
 }
 
 async fn get_mit_token(app: &Router, pfad: &str, auth: &str) -> (StatusCode, Value) {
@@ -686,6 +732,659 @@ async fn eine_fremde_gilde_gibt_404_und_nicht_403() {
     // Und b sieht sie auch nicht in seiner eigenen Liste.
     let (_, meine) = get_mit_token(&app, "/api/v1/users/@me/guilds", &format!("Bearer {b}")).await;
     assert!(meine.as_array().unwrap().is_empty());
+}
+
+// ── Rollen und Rechte ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn jeder_rollenpfad_braucht_ein_token() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    // Die Koerper muessen zur Form passen: ein Typfehler wird vom
+    // JSON-Extraktor abgelehnt, bevor die Anmeldung geprueft wird, und der
+    // Test will die Anmeldung pruefen.
+    let rollen_koerper = json!({"name": "x"});
+    let regel_koerper = json!({"kind": "role"});
+    let umsortieren = json!([]);
+    for (methode, pfad, body) in [
+        ("GET", format!("/api/v1/guilds/{gilde_id}/roles"), None),
+        (
+            "POST",
+            format!("/api/v1/guilds/{gilde_id}/roles"),
+            Some(&rollen_koerper),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/guilds/{gilde_id}/roles"),
+            Some(&umsortieren),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}"),
+            Some(&rollen_koerper),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}/view"),
+            None,
+        ),
+        ("GET", format!("/api/v1/guilds/{gilde_id}/members"), None),
+        (
+            "PUT",
+            format!("/api/v1/guilds/{gilde_id}/members/{gilde_id}/roles/{gilde_id}"),
+            None,
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/guilds/{gilde_id}/members/{gilde_id}/roles/{gilde_id}"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/guilds/{gilde_id}/permissions/@me"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/channels/{kanal_id}/permissions"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+            Some(&regel_koerper),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}?kind=role"),
+            None,
+        ),
+    ] {
+        let req = Request::builder()
+            .method(methode)
+            .uri(&pfad)
+            .header("content-type", "application/json");
+        let req = match body {
+            Some(b) => req.body(Body::from(b.to_string())).unwrap(),
+            None => req.body(Body::empty()).unwrap(),
+        };
+        let (status, _) = anfrage(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}");
+    }
+}
+
+#[tokio::test]
+async fn rollen_anlegen_aendern_umsortieren_loeschen() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &token).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/roles");
+
+    // Eine frische Gilde hat genau @everyone, und ihre ID ist die der Gilde.
+    let (status, liste) = get_mit_token(&app, &pfad, &format!("Bearer {token}")).await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste.as_array().unwrap().len(), 1);
+    assert_eq!(liste[0]["id"], gilde_id);
+    assert_eq!(liste[0]["name"], "@everyone");
+    assert_eq!(liste[0]["position"], 0);
+    // Rechtemengen sind Dezimalstrings, wie die IDs: ein Bitfeld, das
+    // waechst, verliert als JavaScript-Zahl ab 2^53 still Bits.
+    assert_eq!(liste[0]["permissions"], "16224", "{liste}");
+    assert!(liste[0]["color"].is_u64());
+
+    let (status, rolle) = post_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!({"name": "Wache", "color": 16_711_680, "permissions": "2", "position": 3}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rolle}");
+    assert_eq!(rolle["name"], "Wache");
+    assert_eq!(rolle["permissions"], "2");
+    assert_eq!(rolle["color"], 16_711_680);
+    assert_eq!(rolle["position"], 3);
+    assert_eq!(rolle["guild_id"], gilde_id);
+    assert!(rolle["id"].is_string(), "{rolle}");
+    assert!(rolle["created_at_ms"].is_u64());
+    let rolle_id = rolle["id"].as_str().unwrap().to_owned();
+
+    // Ohne Angabe sitzt eine Rolle direkt ueber @everyone.
+    let (_, zweite) = post_mit_token(&app, &pfad, &token, json!({"name": "Gast"})).await;
+    assert_eq!(zweite["position"], 1);
+    assert_eq!(zweite["permissions"], "0");
+
+    // Einzelne Aenderung: was nicht mitkommt, bleibt stehen.
+    let (status, geaendert) = mit_methode(
+        &app,
+        "PATCH",
+        &format!("{pfad}/{rolle_id}"),
+        &token,
+        Some(json!({"name": "Rat"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{geaendert}");
+    assert_eq!(geaendert["name"], "Rat");
+    assert_eq!(geaendert["permissions"], "2", "unangetastet");
+
+    // Eine Zahl statt eines Dezimalstrings wird abgelehnt und nicht
+    // gelesen. 422 und nicht 400: die Ablehnung kommt aus dem
+    // JSON-Extraktor von axum, bevor ein Handler laeuft — dasselbe gilt fuer
+    // jeden Typfehler in jedem Koerper dieser API. Der Punkt des Tests ist,
+    // dass der Wert **nicht** als Zahl durchgeht; ab 2^53 waere er falsch.
+    let (status, _) = mit_methode(
+        &app,
+        "PATCH",
+        &format!("{pfad}/{rolle_id}"),
+        &token,
+        Some(json!({"permissions": 2})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, unveraendert) = get_mit_token(&app, &pfad, &format!("Bearer {token}")).await;
+    assert_eq!(unveraendert[2]["permissions"], "2");
+
+    // Umsortieren ist ein PATCH auf die Sammlung.
+    let (status, sortiert) = mit_methode(
+        &app,
+        "PATCH",
+        &pfad,
+        &token,
+        Some(json!([{"id": rolle_id, "position": 7}])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sortiert}");
+    let sortiert = sortiert.as_array().unwrap();
+    assert_eq!(sortiert.len(), 3);
+    assert_eq!(sortiert[2]["id"], rolle_id);
+    assert_eq!(sortiert[2]["position"], 7);
+
+    // @everyone bleibt, wo sie ist.
+    for (status_erwartet, body) in [
+        (StatusCode::BAD_REQUEST, json!({"name": "Alle"})),
+        (StatusCode::BAD_REQUEST, json!({"position": 4})),
+        (StatusCode::OK, json!({"permissions": "16224"})),
+    ] {
+        let (status, antwort) = mit_methode(
+            &app,
+            "PATCH",
+            &format!("{pfad}/{gilde_id}"),
+            &token,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, status_erwartet, "{body}: {antwort}");
+    }
+    let (status, _) =
+        mit_methode(&app, "DELETE", &format!("{pfad}/{gilde_id}"), &token, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) =
+        mit_methode(&app, "DELETE", &format!("{pfad}/{rolle_id}"), &token, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, liste) = get_mit_token(&app, &pfad, &format!("Bearer {token}")).await;
+    assert_eq!(liste.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn die_eigenen_rechte_kommen_als_zahlenstring_und_als_namen() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/permissions/@me");
+
+    // Der Inhaber hat alles — genau die 18 bekannten Bits.
+    let (status, meine) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::OK, "{meine}");
+    assert_eq!(meine["guild_id"], gilde_id);
+    assert_eq!(meine["permissions"], "262143");
+    assert_eq!(meine["names"].as_array().unwrap().len(), 18);
+    assert!(meine["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("administrator")));
+
+    // Ein Nichtmitglied bekommt 404 und nicht die Rechte von @everyone.
+    let (status, _) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+    let (status, seine) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{seine}");
+    assert_eq!(seine["permissions"], "16224", "@everyone und sonst nichts");
+    assert!(seine["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("send_messages")));
+}
+
+#[tokio::test]
+async fn die_eigenen_rechte_in_einem_kanal_beruecksichtigen_die_ueberschreibung() {
+    // Der Fall, fuer den diese Route da ist: auf Serverebene darf das
+    // Mitglied senden, in **diesem** Kanal nicht. Ohne die Route muesste die
+    // Oberflaeche das selbst rechnen — also eine zweite Auswertung bauen.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+
+    let pfad = format!("/api/v1/channels/{kanal_id}/permissions/@me");
+    let (status, vorher) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{vorher}");
+    assert_eq!(vorher["channel_id"], kanal_id);
+    assert!(vorher["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("send_messages")));
+
+    // Dem Mitglied selbst das Senden nehmen — die engste Ebene.
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{b_id}"),
+        &a,
+        Some(json!({"kind": "member", "deny": "64"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, nachher) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{nachher}");
+    assert!(
+        !nachher["names"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("send_messages")),
+        "die Kanal-Ueberschreibung muss hier ankommen: {nachher}"
+    );
+    // Auf Serverebene ist das Recht unveraendert da. Genau diese Differenz
+    // ist der Grund fuer die Route.
+    let (_, server) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/permissions/@me"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert!(server["names"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::from("send_messages")));
+
+    // Und die Pruefung sagt dasselbe wie die Auskunft.
+    let (status, _) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &b,
+        json!({"content": "darf nicht"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Wird VIEW_CHANNEL genommen, ist die Menge leer — und das ist kein 404:
+    // diese Route ist die Auskunft, nicht die Pruefung.
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{b_id}"),
+        &a,
+        Some(json!({"kind": "member", "deny": "32"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, leer) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK, "{leer}");
+    assert_eq!(leer["permissions"], "0");
+    assert!(leer["names"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn mitglieder_und_ihre_rollen_ueber_rest() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+
+    let (status, beitritt) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{beitritt}");
+    // @everyone steht nie in der Liste: jedes Mitglied hat sie.
+    assert_eq!(
+        beitritt["role_ids"].as_array().unwrap().len(),
+        0,
+        "{beitritt}"
+    );
+
+    let (_, rolle) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/roles"),
+        &a,
+        json!({"name": "Wache", "permissions": "2", "position": 3}),
+    )
+    .await;
+    let rolle_id = rolle["id"].as_str().unwrap().to_owned();
+    let zuweisung = format!("/api/v1/guilds/{gilde_id}/members/{b_id}/roles/{rolle_id}");
+
+    let (status, mitglied) = mit_methode(&app, "PUT", &zuweisung, &a, None).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["user_id"], b_id);
+    assert_eq!(mitglied["guild_id"], gilde_id);
+    assert!(mitglied["joined_at_ms"].is_u64());
+    assert_eq!(mitglied["role_ids"], json!([rolle_id]));
+
+    let (status, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste.as_array().unwrap().len(), 2);
+    let seine = liste
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user_id"] == b_id)
+        .unwrap();
+    assert_eq!(seine["role_ids"], json!([rolle_id]));
+
+    // Jetzt hat b MANAGE_ROLES — aber keine Rolle ueber der eigenen, also
+    // darf er sie sich nicht selbst wieder wegnehmen: Gleichstand verliert.
+    let (status, _) = mit_methode(&app, "DELETE", &zuweisung, &b, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, mitglied) = mit_methode(&app, "DELETE", &zuweisung, &a, None).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["role_ids"], json!([]));
+}
+
+#[tokio::test]
+async fn kanalueberschreibungen_ueber_rest() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+    let pfad = format!("/api/v1/channels/{kanal_id}/permissions");
+
+    let (status, leer) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::OK, "{leer}");
+    assert!(leer.as_array().unwrap().is_empty());
+
+    // 200 und nicht 201: ein PUT setzt den Zustand, und der Client
+    // interessiert nicht, ob es ihn vorher gab.
+    let (status, regel) = mit_methode(
+        &app,
+        "PUT",
+        &format!("{pfad}/{gilde_id}"),
+        &a,
+        Some(json!({"kind": "role", "deny": "64"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{regel}");
+    assert_eq!(regel["kind"], "role");
+    assert_eq!(regel["target_id"], gilde_id);
+    assert_eq!(regel["channel_id"], kanal_id);
+    assert_eq!(regel["allow"], "0");
+    assert_eq!(regel["deny"], "64");
+
+    // Jetzt darf b lesen, aber nicht schreiben: 403 und nicht 404, denn den
+    // Kanal sieht er.
+    let (status, _) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &b,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Eine Ueberschreibung, die ein Bit in beiden Mengen hat, wird
+    // abgelehnt.
+    let (status, antwort) = mit_methode(
+        &app,
+        "PUT",
+        &format!("{pfad}/{gilde_id}"),
+        &a,
+        Some(json!({"kind": "role", "allow": "64", "deny": "64"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{antwort}");
+    assert_eq!(antwort["field"], "allow");
+
+    // Eine Art, die es nicht gibt, nennt ihr Feld.
+    let (status, antwort) = mit_methode(
+        &app,
+        "PUT",
+        &format!("{pfad}/{gilde_id}"),
+        &a,
+        Some(json!({"kind": "lagerfeuer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{antwort}");
+
+    // Die Art steht im Abfrageparameter, nicht im Koerper: ein DELETE mit
+    // Koerper geht durch manche Vermittler nicht hindurch.
+    let (status, _) = mit_methode(
+        &app,
+        "DELETE",
+        &format!("{pfad}/{gilde_id}?kind=role"),
+        &a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, leer) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
+    assert!(leer.as_array().unwrap().is_empty());
+
+    // Ohne `kind` ist die Anfrage unvollstaendig.
+    let (status, _) = mit_methode(&app, "DELETE", &format!("{pfad}/{gilde_id}"), &a, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn ein_verborgener_kanal_fehlt_in_der_liste_und_gibt_404() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+
+    mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+        &a,
+        Some(json!({"kind": "role", "deny": "32"})),
+    )
+    .await;
+
+    let (status, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/channels"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Nicht die Laenge: die Vorlage legt beim Anlegen einen Kanal
+    // "allgemein" mit an, und der bleibt sichtbar. Gefragt ist, ob
+    // **dieser** Kanal fehlt.
+    assert!(
+        !enthaelt_kanal(&liste, &kanal_id),
+        "der verborgene Kanal steht in der Liste: {liste}"
+    );
+
+    for (methode, pfad) in [
+        ("GET", format!("/api/v1/channels/{kanal_id}/messages")),
+        ("GET", format!("/api/v1/channels/{kanal_id}/permissions")),
+    ] {
+        let (status, antwort) = mit_methode(&app, methode, &pfad, &b, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{methode} {pfad}");
+        assert_eq!(antwort["type"], "urn:rookery:error:not-found");
+    }
+
+    // Der Inhaber sieht ihn weiter — er umgeht die Auswertung vollstaendig.
+    let (_, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/channels"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert!(enthaelt_kanal(&liste, &kanal_id), "{liste}");
+}
+
+#[tokio::test]
+async fn ohne_manage_roles_gibt_es_403_und_keine_vorschau() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        &b,
+        json!({}),
+    )
+    .await;
+
+    // Lesen darf jedes Mitglied: Rollennamen stehen an jedem Mitglied und in
+    // jeder Ueberschreibung.
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/roles"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (methode, pfad, body) in [
+        (
+            "POST",
+            format!("/api/v1/guilds/{gilde_id}/roles"),
+            Some(json!({"name": "Wache"})),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/guilds/{gilde_id}/roles"),
+            Some(json!([])),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}"),
+            Some(json!({"permissions": "0"})),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}/view"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+            Some(json!({"kind": "role"})),
+        ),
+    ] {
+        let (status, antwort) = mit_methode(&app, methode, &pfad, &b, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{methode} {pfad}: {antwort}");
+        assert_eq!(antwort["type"], "urn:rookery:error:forbidden");
+    }
+}
+
+#[tokio::test]
+async fn die_vorschau_zeigt_die_rechte_der_rolle_je_kanal() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &token).await;
+    let (_, rolle) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/roles"),
+        &token,
+        json!({"name": "Rat", "permissions": "128", "position": 3}),
+    )
+    .await;
+    let rolle_id = rolle["id"].as_str().unwrap().to_owned();
+
+    // Der Kanal ist fuer alle zu, fuer diese Rolle offen.
+    mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+        &token,
+        Some(json!({"kind": "role", "deny": "32"})),
+    )
+    .await;
+    mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/channels/{kanal_id}/permissions/{rolle_id}"),
+        &token,
+        Some(json!({"kind": "role", "allow": "32"})),
+    )
+    .await;
+
+    let (status, ansicht) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/roles/{rolle_id}/view"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ansicht}");
+    assert_eq!(ansicht["role_id"], rolle_id);
+    // @everyone (16224) plus MANAGE_MESSAGES (128) — und nicht die Rechte
+    // dessen, der hinschaut.
+    assert_eq!(ansicht["permissions"], "16352");
+    // Der Kanal mit der Ueberschreibung, nicht der erste: die Vorlage legt
+    // "allgemein" mit an, und dort gilt unveraendert die Serverebene.
+    let kanaele = ansicht["channels"].as_array().unwrap();
+    let dieser = kanaele
+        .iter()
+        .find(|k| k["channel_id"] == serde_json::json!(kanal_id))
+        .unwrap_or_else(|| panic!("Kanal fehlt in der Vorschau: {ansicht}"));
+    assert_eq!(dieser["permissions"], "16352");
 }
 
 #[tokio::test]

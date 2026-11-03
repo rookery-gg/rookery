@@ -19,8 +19,10 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, Publisher};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::Chat;
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+};
+use rookery_chat::{Chat, Stores};
 use rookery_gateway::{close_code, GatewayState};
 use rookery_proto::v1;
 use tokio::net::TcpStream;
@@ -52,7 +54,6 @@ async fn welt() -> Welt {
         .unwrap(),
     );
 
-    let guilds = Arc::new(MemoryGuildStore::new());
     let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
     // Der Dateidienst gehoert nicht zu diesem Test, aber zum Chat-Dienst
     // und zum Zustand der REST-API; ein Speicher im Arbeitsspeicher
@@ -61,18 +62,25 @@ async fn welt() -> Welt {
         rookery_files::MemoryFileStore::new(),
     )));
     let chat = Arc::new(Chat::new(
-        Arc::clone(&guilds) as _,
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),
     ));
 
+    // Dieselbe lesende Haelfte, die der Dienst benutzt: der feine Filter des
+    // Gateways rechnet damit nach derselben Rechnung wie `Chat::channels`.
+    let visibility = chat.visibility();
     let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
-        guilds,
+        visibility,
         bus,
         Arc::new(rookery_gateway::MemoryResumeBuffer::new(
             Duration::from_secs(120),

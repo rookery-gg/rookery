@@ -5,8 +5,9 @@
 //! [`rookery_auth::store::SessionStore`] fuer Identitaet,
 //! [`rookery_chat::store::GuildStore`], [`rookery_chat::store::ChannelStore`]
 //! und [`rookery_chat::store::MessageStore`] fuer Struktur und
-//! Nachrichten, [`rookery_files::store::FileStore`] fuer hochgeladene
-//! Dateien.
+//! Nachrichten, [`rookery_chat::store::RoleStore`] und
+//! [`rookery_chat::store::OverwriteStore`] fuer Rollen und Rechte,
+//! [`rookery_files::store::FileStore`] fuer hochgeladene Dateien.
 //! Die Dienste merken den Unterschied zum Speicher im Arbeitsspeicher nicht —
 //! das war der Zweck der Interfaces, und hier zahlt er sich aus.
 //!
@@ -26,7 +27,7 @@ mod files;
 mod id;
 mod pg;
 
-pub use chat::{PgChannelStore, PgGuildStore, PgMessageStore};
+pub use chat::{PgChannelStore, PgGuildStore, PgMessageStore, PgOverwriteStore, PgRoleStore};
 pub use files::PgFileStore;
 pub use id::{from_db, to_db, I64_SAFE_UNTIL_MS};
 pub use pg::{migrate, PgSessionStore, PgStore, PgUserStore};

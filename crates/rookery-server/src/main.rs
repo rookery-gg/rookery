@@ -32,10 +32,9 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, Use
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
-    ChannelStore, GuildStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
-    MessageStore,
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
 };
-use rookery_chat::Chat;
+use rookery_chat::{Chat, Stores};
 use rookery_core::{telemetry, Config};
 use rookery_files::store::{FileStore, MemoryFileStore};
 use rookery_files::Files;
@@ -86,9 +85,13 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             store.users(),
             store.sessions(),
-            Arc::new(store.guilds()),
-            Arc::new(store.channels()),
-            Arc::new(store.messages()),
+            Stores {
+                guilds: Arc::new(store.guilds()),
+                channels: Arc::new(store.channels()),
+                messages: Arc::new(store.messages()),
+                roles: Arc::new(store.roles()),
+                overwrites: Arc::new(store.overwrites()),
+            },
             Arc::new(store.files()),
         )
         .await
@@ -110,9 +113,13 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             cfg,
             Arc::new(MemoryUserStore::new()),
             Arc::new(MemorySessionStore::new()),
-            Arc::new(MemoryGuildStore::new()),
-            Arc::new(MemoryChannelStore::new()),
-            Arc::new(MemoryMessageStore::new()),
+            Stores {
+                guilds: Arc::new(MemoryGuildStore::new()),
+                channels: Arc::new(MemoryChannelStore::new()),
+                messages: Arc::new(MemoryMessageStore::new()),
+                roles: Arc::new(MemoryRoleStore::new()),
+                overwrites: Arc::new(MemoryOverwriteStore::new()),
+            },
             Arc::new(MemoryFileStore::new()),
         )
         .await
@@ -124,15 +131,21 @@ async fn serve<U, S>(
     cfg: Config,
     users: U,
     sessions: S,
-    guilds: Arc<dyn GuildStore>,
-    channels: Arc<dyn ChannelStore>,
-    messages: Arc<dyn MessageStore>,
+    speicher: Stores,
+    // Der Dateispeicher bleibt daneben: er gehoert dem Datei-Dienst und
+    // nicht dem Chat, und ein Buendel, das beides traegt, waere eine
+    // Zusammengehoerigkeit, die es nicht gibt.
     files: Arc<dyn FileStore>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     U: UserStore,
     S: SessionStore,
 {
+    // Die fuenf Speicher gehen an **einen** Aufrufer, den Chat-Dienst, und
+    // darum als Buendel durch bis zu ihm. Was das Gateway davon braucht,
+    // bekommt es nicht hier, sondern als lesende Haelfte vom Dienst selbst
+    // — siehe unten.
+
     // Der Resume-Puffer entscheidet sich hier, wie der Speicher, und aus
     // demselben Grund: alles dahinter kennt nur das Trait.
     let resume: Arc<dyn ResumeBuffer> = match cfg.redis_url.as_deref() {
@@ -201,9 +214,7 @@ where
     let dateien = Arc::new(Files::new(files));
 
     let chat = Arc::new(Chat::new(
-        Arc::clone(&guilds),
-        channels,
-        messages,
+        speicher,
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),
@@ -214,9 +225,14 @@ where
         Arc::clone(&chat),
         dateien,
     ));
+    // Dieselbe lesende Haelfte, die der Dienst benutzt, und nicht der Dienst
+    // selbst: das Gateway ist reiner Downstream und bekommt nichts, womit
+    // man schreiben kann. Dass es *dieselbe* ist, ist der Punkt — sonst
+    // filterte der WebSocket nach einer anderen Rechnung als die REST-API.
+    let visibility = chat.visibility();
     let gateway = rookery_gateway::router(rookery_gateway::GatewayState::new(
         auth,
-        guilds,
+        visibility,
         bus,
         resume,
         cfg.heartbeat_interval,

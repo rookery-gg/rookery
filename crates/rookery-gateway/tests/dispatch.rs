@@ -27,8 +27,10 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, Publisher};
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::Chat;
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+};
+use rookery_chat::{Chat, Permissions, Stores};
 use rookery_gateway::resume::{Replay, ResumeBuffer as _};
 use rookery_gateway::{GatewayState, MemoryResumeBuffer};
 use rookery_id::Snowflake;
@@ -83,10 +85,9 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
         .unwrap(),
     );
 
-    // Derselbe Gildenspeicher fuer Dienst und Gateway, derselbe Bus fuer
-    // Schreibpfad und Sockets. Mit NATS koennten das zwei Prozesse sein;
-    // hier ist es einer, weil der Test den Puffer mitlesen will.
-    let guilds = Arc::new(MemoryGuildStore::new());
+    // Ein Speicher fuer alles und derselbe Bus fuer Schreibpfad und Sockets.
+    // Mit NATS koennten das zwei Prozesse sein; hier ist es einer, weil der
+    // Test den Puffer mitlesen will.
     let bus = Arc::new(LocalBus::new()) as Arc<dyn EventBus>;
     // Der Dateidienst gehoert nicht zu diesem Test, aber zum Chat-Dienst
     // und zum Zustand der REST-API; ein Speicher im Arbeitsspeicher
@@ -95,19 +96,29 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
         rookery_files::MemoryFileStore::new(),
     )));
     let chat = Arc::new(Chat::new(
-        Arc::clone(&guilds) as _,
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+        },
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
         Arc::clone(&dateien),
     ));
 
     let puffer = Arc::new(MemoryResumeBuffer::new(fenster, laenge));
+    // Dieselbe lesende Haelfte, die der Dienst benutzt. Dass der Test sie vom
+    // Dienst nimmt und nicht selbst baut, ist der Punkt: der feine Filter des
+    // Gateways rechnet damit nach derselben Rechnung wie `Chat::channels`,
+    // und ein Test, der zwei Fassungen gegeneinander stellte, pruefte nicht
+    // das, was im Server laeuft.
+    let visibility = chat.visibility();
     let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
-        guilds,
+        visibility,
         bus,
         Arc::clone(&puffer) as _,
         BEAT,
@@ -140,8 +151,23 @@ impl Welt {
     }
 
     async fn post(&self, pfad: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+        self.mit("POST", pfad, token, body).await
+    }
+
+    /// Dieselbe Anfrage mit einem anderen Verb.
+    ///
+    /// Die Rechtepfade brauchen `PUT` (eine Ueberschreibung setzen) und
+    /// `PATCH` (die Rechte einer Rolle aendern); den Rest macht `post`
+    /// weiter, damit die vorhandenen Tests unberuehrt bleiben.
+    async fn mit(
+        &self,
+        verb: &str,
+        pfad: &str,
+        token: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let mut req = Request::builder()
-            .method("POST")
+            .method(verb)
             .uri(pfad)
             .header("content-type", "application/json");
         if let Some(t) = token {
@@ -490,6 +516,339 @@ async fn ein_neuer_kanal_erreicht_die_mitglieder() {
     assert_eq!(c.position, 3);
     assert_eq!(c.kind(), v1::ChannelKind::Text);
     assert_eq!(c.guild_id.to_string(), gilde_id);
+}
+
+// ── Der feine Filter: welche Kanaele darf diese Verbindung sehen? ──────────
+//
+// Ein Knoten abonniert `guild.<id>.>` und bekommt damit **jeden** Kanal
+// eines Servers (03-gateway-protokoll.md §3.4). Ohne den Filter in
+// `Sitzung::annehmen` stellte er auch die zu, die die REST-API demselben
+// Nutzer verbirgt — und das waere die schlimmste Art Luecke: niemand sieht
+// sie, bis jemand mitliest. Jeder Test hier prueft darum zweierlei, dass
+// nichts ankommt **und** dass etwas ankommt; ein Test, der nur das Erste
+// prueft, wird auch von einem Gateway gruen, das gar nichts zustellt.
+
+/// Legt einen weiteren Kanal in dieser Gilde an.
+async fn kanal(w: &Welt, token: &str, gilde_id: &str, name: &str) -> String {
+    let (status, kanal) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/channels"),
+            Some(token),
+            json!({"name": name}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{kanal}");
+    kanal["id"].as_str().unwrap().to_owned()
+}
+
+/// Setzt die Ueberschreibung fuer `@everyone` in diesem Kanal.
+///
+/// Das Ziel ist die Gilden-ID, und das ist kein Trick: die Standardrolle hat
+/// `id == guild_id`. Darum braucht kein Test hier einen Aufruf, um sie zu
+/// finden.
+async fn ueberschreiben(
+    w: &Welt,
+    token: &str,
+    kanal_id: &str,
+    gilde_id: &str,
+    allow: Permissions,
+    deny: Permissions,
+) {
+    let (status, body) = w
+        .mit(
+            "PUT",
+            &format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+            Some(token),
+            json!({
+                "kind": "role",
+                "allow": allow.bits().to_string(),
+                "deny": deny.bits().to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Schreibt eine Nachricht in diesen Kanal.
+async fn schreiben(w: &Welt, token: &str, kanal_id: &str, text: &str) {
+    let (status, body) = w
+        .post(
+            &format!("/api/v1/channels/{kanal_id}/messages"),
+            Some(token),
+            json!({"content": text}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Eine Gilde mit einem offenen und einem fuer `@everyone` verborgenen
+/// Kanal; `b` ist Mitglied, `a` ist Inhaber.
+///
+/// Verborgen wird **vor** dem Verbinden: so liegt kein
+/// `CHANNEL_OVERWRITES_UPDATE` mehr im Strom, und jeder Test, der eins
+/// erwartet, erzeugt es selbst.
+async fn welt_mit_verborgenem_kanal() -> (Welt, String, String, String, String, String) {
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, offen) = gilde_mit_kanal(&w, &a).await;
+    let verborgen = kanal(&w, &a, &gilde_id, "verborgen").await;
+    let (status, _) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+            Some(&b),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    ueberschreiben(
+        &w,
+        &a,
+        &verborgen,
+        &gilde_id,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL,
+    )
+    .await;
+    (w, a, b, gilde_id, offen, verborgen)
+}
+
+#[tokio::test]
+async fn ein_verborgener_kanal_bleibt_verborgen_ein_offener_nicht() {
+    let (w, a, b, _gilde, offen, verborgen) = welt_mit_verborgenem_kanal().await;
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    // Erst die verborgene. Dass danach die offene ankommt, ist der Beweis,
+    // dass hier gefiltert und nicht geschwiegen wird — und dass die
+    // Sequenznummer der offenen 2 ist, dass die verworfene keine bekam: ein
+    // Filter, der hochzaehlt und dann verwirft, risse ein Loch in die
+    // Zaehlung, und `gap_within` liesse jedes Fortsetzen scheitern.
+    schreiben(&w, &a, &verborgen, "nicht fuer dich").await;
+    schreiben(&w, &a, &offen, "fuer alle").await;
+
+    let (seq, m) = message(&mut sb).await;
+    assert_eq!(m.content, "fuer alle");
+    assert_eq!(m.channel_id.to_string(), offen);
+    assert_eq!(
+        seq, 2,
+        "die verworfene Lieferung hat keine Nummer verbraucht"
+    );
+    nichts_anliegend(&mut sb).await;
+}
+
+#[tokio::test]
+async fn der_inhaber_bekommt_auch_aus_einem_kanal_mit_deny() {
+    // Der Inhaber umgeht die Auswertung vollstaendig, auch ein `deny` auf
+    // `@everyone` — sonst sperrte er sich mit einer falschen
+    // Ueberschreibung aus seinem eigenen Server aus, und niemand koennte
+    // ihn wieder hereinlassen. Dass der Gateway-Filter dieselbe Rechnung
+    // benutzt wie die REST-API, ist genau hier zu sehen.
+    let (w, a, _b, _gilde, _offen, verborgen) = welt_mit_verborgenem_kanal().await;
+    let (mut sa, _) = w.verbinden(&a).await;
+
+    schreiben(&w, &a, &verborgen, "nur fuer mich").await;
+    let (_, m) = message(&mut sa).await;
+    assert_eq!(m.content, "nur fuer mich");
+    assert_eq!(m.channel_id.to_string(), verborgen);
+}
+
+#[tokio::test]
+async fn ein_neuer_kanal_bleibt_verborgen_wenn_niemand_ihn_sehen_darf() {
+    // `CHANNEL_CREATE` ist selbst die Auskunft, die verborgen bleiben soll:
+    // Name und ID eines Kanals. Verborgen wird hier ueber die Rechte von
+    // `@everyone` und nicht ueber eine Ueberschreibung, weil ein Kanal im
+    // Augenblick seiner Entstehung noch keine hat.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, _) = gilde_mit_kanal(&w, &a).await;
+    w.post(
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        Some(&b),
+        json!({}),
+    )
+    .await;
+
+    let (mut sb, _) = w.verbinden(&b).await;
+    let (mut sa, _) = w.verbinden(&a).await;
+
+    let (status, body) = w
+        .mit(
+            "PATCH",
+            &format!("/api/v1/guilds/{gilde_id}/roles/{gilde_id}"),
+            Some(&a),
+            json!({
+                "permissions": Permissions::EVERYONE_DEFAULT
+                    .difference(Permissions::VIEW_CHANNEL)
+                    .bits()
+                    .to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Das Rollenereignis selbst geht durch — der Client muss Rollen
+    // anzeigen koennen.
+    let (_, e) = dispatch(&mut sb).await;
+    assert!(
+        matches!(e, v1::dispatch::Event::RoleUpdate(_)),
+        "kein ROLE_UPDATE: {e:?}"
+    );
+
+    let neu = kanal(&w, &a, &gilde_id, "neues-thema").await;
+    // Der Inhaber sieht ihn; b nicht.
+    let (_, e) = dispatch(&mut sa).await;
+    let v1::dispatch::Event::RoleUpdate(_) = e else {
+        panic!("kein ROLE_UPDATE beim Inhaber: {e:?}");
+    };
+    let (_, e) = dispatch(&mut sa).await;
+    let v1::dispatch::Event::ChannelCreate(c) = e else {
+        panic!("kein CHANNEL_CREATE beim Inhaber: {e:?}");
+    };
+    assert_eq!(c.id.to_string(), neu);
+    nichts_anliegend(&mut sb).await;
+}
+
+#[tokio::test]
+async fn ein_neuer_kanal_erreicht_auch_eine_warme_sitzung() {
+    // Der Fall, den die gepruefte Sichtbarkeit beinahe verschluckt haette:
+    // die Menge der sichtbaren Kanaele liegt in der Sitzung und wird beim
+    // ersten Inhalt geladen. Ein Kanal, der **danach** entsteht, steht in
+    // dieser Menge nicht -- gepruefft wie eine Nachricht waere sein
+    // `CHANNEL_CREATE` damit bei jedem Socket weggefallen, der in diesem
+    // Server schon etwas gesehen hat. Kein Leck, aber eine Kanalliste, die
+    // erst beim Neuladen stimmt.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, offen) = gilde_mit_kanal(&w, &a).await;
+    w.post(
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        Some(&b),
+        json!({}),
+    )
+    .await;
+
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    // Erst Inhalt: danach ist die Menge geladen und warm.
+    schreiben(&w, &a, &offen, "hallo").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "hallo");
+
+    // Und nun ein Kanal, den diese Menge nicht kennen kann.
+    let neu = kanal(&w, &a, &gilde_id, "neues-thema").await;
+    let (_, e) = dispatch(&mut sb).await;
+    let v1::dispatch::Event::ChannelCreate(c) = e else {
+        panic!("kein CHANNEL_CREATE in der warmen Sitzung: {e:?}");
+    };
+    assert_eq!(c.id.to_string(), neu);
+
+    // Und er ist jetzt auch benutzbar: die Menge wurde mit der Pruefung neu
+    // gerechnet und nicht nur fuer dieses eine Ereignis.
+    schreiben(&w, &a, &neu, "erste Zeile").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "erste Zeile");
+}
+
+#[tokio::test]
+async fn eine_freigabe_laesst_die_naechste_nachricht_durch() {
+    // Der Beweis fuer die Invalidierung in der einen Richtung: die Menge der
+    // sichtbaren Kanaele liegt in der Sitzung, und ohne das
+    // `CHANNEL_OVERWRITES_UPDATE` wegzuwerfen bliebe sie auf dem Stand, den
+    // sie beim ersten Inhalt hatte.
+    let (w, a, b, gilde_id, _offen, verborgen) = welt_mit_verborgenem_kanal().await;
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    schreiben(&w, &a, &verborgen, "noch nicht").await;
+    nichts_anliegend(&mut sb).await;
+
+    // Freigeben: die Ueberschreibung faellt weg.
+    let (status, _) = w
+        .mit(
+            "DELETE",
+            &format!("/api/v1/channels/{verborgen}/permissions/{gilde_id}?kind=role"),
+            Some(&a),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, e) = dispatch(&mut sb).await;
+    assert!(
+        matches!(e, v1::dispatch::Event::ChannelOverwritesUpdate(_)),
+        "kein CHANNEL_OVERWRITES_UPDATE: {e:?}"
+    );
+
+    schreiben(&w, &a, &verborgen, "jetzt schon").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "jetzt schon");
+}
+
+#[tokio::test]
+async fn ein_verbergen_haelt_die_naechste_nachricht_zurueck() {
+    // Die andere Richtung, und die wichtigere: hier wird eine Menge
+    // entwertet, die schon geladen **war**. Ohne Invalidierung behielte diese
+    // Verbindung ein Recht, das ihr genommen wurde — fuer die ganze Dauer des
+    // Sockets, und niemand saehe es. Das ist der Grund, aus dem die
+    // Invalidierung ueber Verursachung laeuft und nicht ueber eine Uhr: eine
+    // TTL baut dieses Fenster erst ein.
+    let (w, a, b, gilde_id, offen, _verborgen) = welt_mit_verborgenem_kanal().await;
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    // Erst eine Nachricht, damit die Menge geladen ist und `offen` darin
+    // steht. Ohne diesen Schritt pruefte der Test nur, dass faul geladen
+    // wird.
+    schreiben(&w, &a, &offen, "noch offen").await;
+    let (_, m) = message(&mut sb).await;
+    assert_eq!(m.content, "noch offen");
+
+    ueberschreiben(
+        &w,
+        &a,
+        &offen,
+        &gilde_id,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL,
+    )
+    .await;
+    let (_, e) = dispatch(&mut sb).await;
+    assert!(
+        matches!(e, v1::dispatch::Event::ChannelOverwritesUpdate(_)),
+        "kein CHANNEL_OVERWRITES_UPDATE: {e:?}"
+    );
+
+    schreiben(&w, &a, &offen, "ab jetzt nicht mehr").await;
+    nichts_anliegend(&mut sb).await;
+}
+
+#[tokio::test]
+async fn ein_rollenereignis_geht_auch_an_wen_den_kanal_nicht_sieht() {
+    // Entwertende Ereignisse gehen **durch**: ein Client, der Rollen
+    // anzeigt, braucht sie, und keines davon traegt Kanalinhalt. Dass das
+    // Durchlassen den Kanal nicht mit aufmacht, prueft der zweite Teil.
+    let (w, a, b, gilde_id, _offen, verborgen) = welt_mit_verborgenem_kanal().await;
+    let (mut sb, _) = w.verbinden(&b).await;
+
+    let (status, rolle) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/roles"),
+            Some(&a),
+            json!({"name": "Aufsicht"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{rolle}");
+
+    let (seq, e) = dispatch(&mut sb).await;
+    assert_eq!(seq, 2);
+    let v1::dispatch::Event::RoleCreate(r) = e else {
+        panic!("kein ROLE_CREATE: {e:?}");
+    };
+    assert_eq!(r.id.to_string(), rolle["id"].as_str().unwrap());
+    assert_eq!(r.name, "Aufsicht");
+
+    schreiben(&w, &a, &verborgen, "trotzdem nicht").await;
+    nichts_anliegend(&mut sb).await;
 }
 
 #[tokio::test]
