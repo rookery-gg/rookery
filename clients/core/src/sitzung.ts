@@ -17,6 +17,7 @@ import {
   Rest,
   type Channel,
   type CreateGuild,
+  type Member,
   type Message,
   type Overwrite,
   type PatchRole,
@@ -31,6 +32,7 @@ import {
   OverwriteKind,
   type Channel as DrahtKanal,
   type Dispatch,
+  type GuildMember as DrahtMitglied,
   type Message as DrahtNachricht,
   type PermissionOverwrite as DrahtUeberschreibung,
   type Role as DrahtRolle,
@@ -791,6 +793,11 @@ export class Sitzung {
           // `undefined`: `Guild.icon` gibt es oder gibt es nicht.
           ...(g.icon.length > 0 ? { icon: g.icon } : {}),
           ...(g.banner.length > 0 ? { banner: g.banner } : {}),
+          // Die Regeln kommen **als Leerstring** mit, wenn es keine gibt,
+          // und werden nicht wie Logo und Banner weggelassen: ein leerer
+          // Text ist bei ihnen eine gueltige Form und heisst genau "keine
+          // Regeln". Die Begruendung steht an `Guild.rules`.
+          rules: g.rules,
         });
         // Kanaele, Rollen und die eigenen Rechte traegt das Ereignis
         // nicht; sie kommen per REST nach.
@@ -801,12 +808,41 @@ export class Sitzung {
       }
       case "guildUpdate": {
         const g = ereignis.event.value;
-        z.gildeAendern(alsSnowflake(g.id), {
+        const id = alsSnowflake(g.id);
+        const neuerInhaber = alsSnowflake(g.ownerId);
+        // Vor dem Eintragen lesen -- danach steht der neue Wert da, und
+        // der Vergleich darunter fiele immer gleich aus.
+        const alterInhaber = z.gilden[id]?.owner_id;
+        z.gildeAendern(id, {
           name: g.name,
           description: g.description,
           icon: ohneLeerstring(g.icon),
           banner: ohneLeerstring(g.banner),
+          // `owner_id` und `rules` reisen in diesem Ereignis und haben
+          // kein eigenes im Dispatch-Oneof; die Begruendung steht am
+          // Schema. Gerechnet wird daraus nichts: ob ich der Inhaber bin,
+          // liest die Oberflaeche an `gilde.owner_id`, und was ich darf,
+          // steht in `rechte[guildId]` -- vom Server gerechnet.
+          owner_id: neuerInhaber,
+          rules: g.rules,
         });
+        // Eine Eigentumsuebergabe aendert die wirksamen Rechte **beider**
+        // Seiten: der Inhaber darf alles, und wer es nicht mehr ist, darf
+        // nur noch, was seine Rollen sagen. Ein Ereignis je Mitgliedschaft
+        // gibt es dafuer nicht, denn die Uebergabe steht an der Gilde --
+        // also fragt der Client nach.
+        //
+        // Nur wenn sie ihn betrifft, und nur bei einer wirklichen
+        // Uebergabe: eine Umbenennung aendert an Rechten nichts, und eine
+        // Abfrage je `guildUpdate` waere zwei REST-Wege fuer jedes
+        // hochgeladene Logo.
+        if (
+          alterInhaber !== undefined &&
+          alterInhaber !== neuerInhaber &&
+          (alterInhaber === z.nutzer?.id || neuerInhaber === z.nutzer?.id)
+        ) {
+          this.#nachfragen(this.#rechteNeu(id));
+        }
         return;
       }
       case "dmChannelCreate":
@@ -861,6 +897,86 @@ export class Sitzung {
         if (wer === z.nutzer?.id) this.#nachfragen(this.#rechteNeu(gilde));
         return;
       }
+      case "memberAdd":
+      case "memberUpdate": {
+        const m = ereignis.event.value;
+        const gilde = alsSnowflake(m.guildId);
+        const wer = alsSnowflake(m.userId);
+        // Ein Weg fuer beide Ereignisse, weil beide dieselbe Zeile tragen
+        // und `mitgliedDazu` anlegt oder ersetzt. Dass sie sich darunter
+        // unterscheiden, sind zwei Zeilen und nicht zwei Zweige.
+        //
+        // Das Ereignis traegt die Mitgliedschaft, aber **keine Rollen**:
+        // die haben ihr eigenes `memberRolesUpdate` (Feld 33), weil sie
+        // eine vollstaendige Liste tragen und nicht eine Mitgliedschaft.
+        // Darum bleiben die Rollen stehen, die dieser Client schon hat --
+        // sie aus dem Ereignis zu nehmen hiesse, sie auf die leere Liste
+        // zu setzen, und ein Timeout nahm dem Getroffenen dann in der
+        // Anzeige auch noch seine Rollen. Bei einem **neuen** Mitglied ist
+        // die leere Liste richtig: wer gerade beitritt, hat nur
+        // `@everyone`, und die steht in dieser Liste nie.
+        const rollen =
+          z.mitglieder[gilde]?.find((e) => e.user_id === wer)?.role_ids ?? [];
+        z.mitgliedDazu(gilde, mitgliedAusDraht(m, rollen));
+        if (ereignis.event.case === "memberAdd") {
+          // Damit die Mitgliederliste einen Namen zeigt und keine
+          // gekuerzte ID. Scheitert es, bleibt die gekuerzte ID stehen --
+          // `#leuteLaden` erfindet keinen Namen, und ein erfundener waere
+          // schlimmer als eine sichtbar unfertige Zeile.
+          void this.#leuteLaden([wer]);
+          return;
+        }
+        // Betrifft mich ein `memberUpdate`, muessen die eigenen Rechte
+        // neu geholt werden. Heute ist dieses Ereignis genau der Timeout,
+        // und ein Timeout entzieht das Schreiben -- ohne diesen Nachzug
+        // zeigte der Client weiter einen Schreibkasten, den der Server
+        // mit 403 ablehnt. Gerechnet wird dabei nichts: der Zeitstempel in
+        // `timeout_until_ms` sagt, bis wann, und was daraus an Rechten
+        // folgt, sagt `permissions/@me`.
+        if (wer === z.nutzer?.id) this.#nachfragen(this.#rechteNeu(gilde));
+        return;
+      }
+      case "memberRemove": {
+        const e = ereignis.event.value;
+        const gilde = alsSnowflake(e.guildId);
+        const wer = alsSnowflake(e.userId);
+        if (wer === z.nutzer?.id) {
+          // Bin ich es selbst -- verlassen, gekickt oder gesperrt --, dann
+          // geht der ganze Server weg, nicht nur meine Zeile in seiner
+          // Mitgliederliste. Dass das Ereignis nicht sagt, welches der
+          // drei es war, ist Absicht: der Empfaenger tut in allen drei
+          // Faellen dasselbe, und beim Ban waere der Name selbst eine
+          // Auskunft an alle Mitglieder.
+          //
+          // Den Wechsel auf die Direktnachrichten macht `gildeWeg` mit --
+          // es setzt `offen` zurueck, wenn dieser Server offen war, und
+          // `gilde === null` heisst in diesem Zustand genau das. Hier
+          // steht es darum nicht noch ein zweites Mal; beide Aufrufstellen
+          // brauchen es gleich.
+          z.gildeWeg(gilde);
+          return;
+        }
+        z.mitgliedWeg(gilde, wer);
+        // Sein Name bleibt in `leute` stehen. Er liesse sich hier nicht
+        // sicher wegraeumen: derselbe Nutzer kann in einem anderen Server
+        // sein, in dem ich auch bin, oder mein Freund sein, oder Autor
+        // einer Nachricht, die noch im Verlauf steht -- und wer das
+        // zaehlen will, braucht einen Zaehler je Nutzer. Also bleibt er,
+        // und das ist die benannte Luecke: der Vorrat waechst um Namen,
+        // die niemand mehr braucht.
+        return;
+      }
+      case "guildDelete":
+        // Dass dieser Fall bis zur Serververwaltung **gar nicht**
+        // behandelt war, ist eine vorhandene Luecke und kein Teil dieses
+        // Schritts: ein geloeschter Server blieb in der Leiste stehen, bis
+        // jemand neu lud, und ein Klick darauf lief in ein 404. Er wird
+        // hier mit demselben Setter geschlossen, den `memberRemove` fuer
+        // mich selbst braucht -- zwei Wege fuer "dieser Server ist fuer
+        // mich weg" waeren zwei Listen von Ablagen, und eine davon
+        // verliert irgendwann einen Eintrag.
+        z.gildeWeg(alsSnowflake(ereignis.event.value.id));
+        return;
       case "channelOverwritesUpdate": {
         const c = ereignis.event.value;
         z.setUeberschreibungen(
@@ -939,6 +1055,32 @@ function rolleAusDraht(r: DrahtRolle): Role {
     position: r.position,
     permissions: alsText(r.permissions),
     created_at_ms: entstanden(id),
+  };
+}
+
+/**
+ * Eine Mitgliedschaft aus der Drahtform.
+ *
+ * Die Rollen kommen **nicht** von dort, sondern vom Aufrufer: das Ereignis
+ * traegt sie nicht, und die Begruendung dafuer steht am Aufrufort.
+ *
+ * `timeoutUntilMs === 0n` heisst auf dem Draht "kein Timeout" -- eine 0 ist
+ * dort eindeutig, weil ein Timeout in der Vergangenheit nie gesetzt wird.
+ * Im Zustand fehlt das Feld dann, statt als `0` dazustehen: eine 0 in
+ * `timeout_until_ms` saehe wie ein Zeitstempel aus (1970), und jede
+ * Lesestelle muesste sie erst wieder zu "keiner" zurueckrechnen. Dieselbe
+ * Umrechnung wie bei `guild_id === 0n` in `kanalAusDraht`, nur mit einem
+ * Zeitpunkt statt einer ID -- und sie steht hier und nirgends sonst.
+ */
+function mitgliedAusDraht(m: DrahtMitglied, rollen: readonly Snowflake[]): Member {
+  return {
+    guild_id: alsSnowflake(m.guildId),
+    user_id: alsSnowflake(m.userId),
+    joined_at_ms: Number(m.joinedAtMs),
+    role_ids: [...rollen],
+    ...(m.timeoutUntilMs === 0n
+      ? {}
+      : { timeout_until_ms: Number(m.timeoutUntilMs) }),
   };
 }
 

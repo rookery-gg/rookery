@@ -48,6 +48,20 @@ export interface Guild {
   icon?: string;
   /** Der Dateischluessel des Serverbanners. Wie {@link Guild.icon}. */
   banner?: string;
+  /**
+   * Die Serverregeln. **Immer da; der Leerstring heisst „keine".**
+   *
+   * Pflichtfeld und nicht `rules?: string`, und das ist die bewusste
+   * Abweichung von `icon` und `banner` zwei Zeilen darueber: dort heisst
+   * ein fehlendes Feld „kein Bild", also etwas, das kein moeglicher Wert
+   * sagen koennte -- ein leerer Dateischluessel ist keine gueltige Form.
+   * Ein leerer Text ist eine gueltige Form und heisst genau „keine
+   * Regeln". Der Server laesst das Feld darum nie weg (siehe `GuildBody`
+   * in `crates/rookery-api/src/dto.rs`), denn zwei Schreibweisen fuer eine
+   * Aussage zwaengen jede Lesestelle hier zu einem `?? ""` -- und wer das
+   * einmal vergisst, zeigt `undefined` in der Regelanzeige.
+   */
+  rules: string;
 }
 
 /**
@@ -345,6 +359,133 @@ export interface Member {
   user_id: Snowflake;
   joined_at_ms: number;
   role_ids: Snowflake[];
+  /**
+   * Bis wann dieses Mitglied stummgestellt ist. **Fehlt, wenn kein
+   * Timeout gesetzt ist.**
+   *
+   * Ein fehlendes Feld und nicht die 0 des Drahts: dort ist die Null
+   * eindeutig, in JSON saehe sie wie ein Zeitstempel aus -- 1970.
+   *
+   * Der **gesetzte Zeitpunkt** und nicht „laeuft gerade": ein abgelaufener
+   * Timeout steht hier noch, bis ihn jemand ueberschreibt. Darum wird hier
+   * kein `timed_out: boolean` gerechnet -- es waere im Augenblick des
+   * Lesens richtig und eine Minute spaeter falsch, und die Oberflaeche
+   * braucht ohnehin den Zeitpunkt, um eine Restdauer anzuzeigen. Was
+   * wirklich gilt, entscheidet der Server auf dem Schreibpfad; die eigenen
+   * Rechte kommen aus `permissions/@me` und nicht aus diesem Feld.
+   */
+  timeout_until_ms?: number;
+}
+
+/**
+ * Eine Sperre: dieser Nutzer kommt in diesen Server nicht mehr hinein.
+ *
+ * Sie haengt an der **Nutzer-ID** und nicht an einer Mitgliedschaft --
+ * darum laesst sich jemand sperren, der gar nicht drin ist. Und sie haengt
+ * an keiner IP: es wird nirgends eine gespeichert, ein IP-Ban trifft bei
+ * Mobilfunk und geteilten Anschluessen Fremde und ist bei wechselnden
+ * Adressen wirkungslos. Die Begruendung steht an `rookery_chat::Ban`.
+ *
+ * Was hier **fehlt**, ist der Nutzer selbst -- Name und Anzeigename. Die
+ * Oberflaeche laedt ihn ueber {@link Rest.user} nach; ein Name in dieser
+ * Antwort waere eine zweite Quelle fuer dieselbe Tatsache.
+ */
+export interface Ban {
+  guild_id: Snowflake;
+  user_id: Snowflake;
+  /** Wer gesperrt hat. Der einzige Ort, an dem eine Massnahme ihren Urheber nennt -- ein Audit-Log gibt es nicht. */
+  banned_by: Snowflake;
+  /** Der Grund. Leerstring heisst: keiner angegeben. */
+  reason: string;
+  created_at_ms: number;
+}
+
+/**
+ * Ein Einladungslink.
+ *
+ * **Zwei Konventionen fuer „keine Grenze" in einem Typ**, und die
+ * verlangen die Typen: bei `max_uses` heisst 0 unbegrenzt, denn eine
+ * Einladung mit null erlaubten Verwendungen gibt es nicht, also ist die 0
+ * dort frei. Bei `expires_at_ms` heisst `null` „laeuft nie ab", denn ein
+ * Zeitpunkt „nie" ist kein Zahlenwert -- ein Datum weit in der Zukunft
+ * waere eine Luege im Wert.
+ *
+ * `code` ist **keine** Snowflake: eine Snowflake traegt ihren
+ * Entstehungszeitpunkt und waere damit erratbar. Also wird er auch nie
+ * durch `ids.ts` gefuehrt und nie mit `jungerAls` verglichen.
+ */
+export interface Invite {
+  code: string;
+  guild_id: Snowflake;
+  inviter_id: Snowflake;
+  /** Wie viele Verwendungen erlaubt sind. **0 heisst unbegrenzt.** */
+  max_uses: number;
+  /** Wie viele verbraucht sind. Eine aufgebrauchte Einladung bleibt in der Liste stehen. */
+  uses: number;
+  /** Wann sie ablaeuft. **`null` heisst: laeuft nie ab.** */
+  expires_at_ms: number | null;
+  created_at_ms: number;
+}
+
+/**
+ * Der Server, wie ihn ein Eingeladener **vor** dem Beitritt sieht.
+ *
+ * Ein eigener, knapper Typ und ausdruecklich kein {@link Guild}: dort
+ * stehen `owner_id` und `banner`, und beides gehoert dem, der drin ist.
+ * Hier stehen genau die Angaben, auf die jemand ein Recht hat, der noch
+ * nicht Mitglied ist -- nicht die Mitgliederzahl und nicht die Kanalliste.
+ *
+ * Er gehoert darum auch **nicht** in `speicher.gilden`: ein Eintrag dort
+ * waere ein Server in der eigenen Liste, in dem man nicht ist.
+ */
+export interface InviteGuild {
+  id: Snowflake;
+  name: string;
+  description: string;
+  /** Der Dateischluessel des Logos, fehlend wenn keines gesetzt ist. Wie {@link Guild.icon}. */
+  icon?: string;
+  /**
+   * Die Serverregeln; Leerstring heisst „keine". Wie {@link Guild.rules}.
+   *
+   * Sie stehen **hier** und nicht erst hinter dem Beitritt: sind sie
+   * gesetzt, verlangt {@link Rest.redeemInvite} ihre Annahme, und eine
+   * Zustimmung zu einem Text, den man nicht lesen kann, ist keine.
+   */
+  rules: string;
+}
+
+/** Was hinter einem Einladungscode steckt, vor dem Beitritt. */
+export interface InvitePreview {
+  /** Der Code, mit dem gefragt wurde -- damit ein Client mehrere Vorschauen auseinanderhaelt. */
+  code: string;
+  guild: InviteGuild;
+  uses: number;
+  /** **0 heisst unbegrenzt.** */
+  max_uses: number;
+  /** **`null` heisst: laeuft nie ab.** */
+  expires_at_ms: number | null;
+}
+
+/**
+ * Was eine neue Einladung mitbringt. Beides freiwillig.
+ *
+ * Ein leerer Koerper `{}` ist die haeufigste Anfrage: ein unbegrenzter
+ * Link, der nie ablaeuft. Darum ein Objekt mit zwei freiwilligen Feldern
+ * und keine zwei Stellen -- `createInvite(guildId, 0, 0)` liesse am
+ * Aufrufort nicht lesen, was die beiden Nullen bedeuten.
+ */
+export interface CreateInvite {
+  /** Erlaubte Verwendungen. **0 oder weggelassen heisst unbegrenzt.** */
+  max_uses?: number;
+  /**
+   * Gueltigkeit in Sekunden. **0 oder weggelassen heisst: laeuft nie ab.**
+   *
+   * Eine **Dauer** und kein Zeitpunkt, anders als bei
+   * {@link Rest.timeoutMember}: hier waehlt jemand aus einer Liste von
+   * Dauern („ein Tag"), und eine Sekunde Abweichung macht bei einem
+   * Einladungslink keinen Unterschied. Bei einem Timeout faellt sie auf.
+   */
+  max_age_s?: number;
 }
 
 /**
@@ -547,17 +688,19 @@ export class Rest {
     return `${this.#basis}/files/${encodeURIComponent(key)}`;
   }
 
-  /**
-   * Tritt bei. Solange es keine Einladungen gibt, genuegt die ID.
-   *
-   * Gibt seit den Rollen das Mitglied zurueck und nicht mehr nichts: in
-   * `Member` stehen jetzt die `role_ids`, und wer gerade beigetreten ist,
-   * braucht sie sofort -- sonst muesste der naechste Aufruf die ganze
-   * Mitgliederliste holen, um die eigene Zeile daraus zu suchen.
-   */
-  async joinGuild(id: Snowflake): Promise<Member> {
-    return this.#ruf("POST", `/guilds/${id}/members/@me`);
-  }
+  // Ein `joinGuild(id)` gab es hier, solange es keine Einladungen gab; es
+  // rief `POST /guilds/{id}/members/@me`, und diese Route ist weg.
+  //
+  // Hinein geht es nur noch mit einem Code, ueber `redeemInvite`. Der
+  // Grund ist nicht Geschmack: ein Beitritt ueber die Server-ID ginge an
+  // jeder Grenze einer Einladung vorbei -- „hoechstens fuenf
+  // Verwendungen", „laeuft morgen ab", „Regeln annehmen" waeren alle
+  // wertlos, solange jeder mit der Server-ID daran vorbeikommt. Ein Weg
+  // hinein ist eine Grenze; zwei sind keine.
+  //
+  // `DELETE /guilds/{id}/members/@me` bleibt und hat hier nie eine
+  // Methode gehabt -- verlassen tut jeder fuer sich, und die Oberflaeche
+  // dafuer gibt es noch nicht.
 
   async channels(guildId: Snowflake): Promise<Channel[]> {
     return this.#ruf("GET", `/guilds/${guildId}/channels`);
@@ -716,6 +859,172 @@ export class Rest {
       "DELETE",
       `/channels/${channelId}/permissions/${targetId}?kind=${kind}`,
     );
+  }
+
+  // ── Serververwaltung ───────────────────────────────────────────────────
+  //
+  // Eigentum, Serverregeln, Timeout, Kick, Sperren und Einladungen. Welches
+  // Recht welche Massnahme bewacht und wer wen anfassen darf, steht im
+  // Dienst des Servers und **nicht** hier: dieser Client prueft nichts
+  // nach, er ruft und zeigt. Was die Oberflaeche an Knoepfen zeigt,
+  // entscheidet sie an `rechte[guildId]` -- also an dem, was der Server
+  // gerechnet hat.
+
+  /**
+   * Uebergibt den Server an ein anderes Mitglied.
+   *
+   * Antwortet mit dem ganzen Server: der Aufrufer gibt dabei seine eigene
+   * Inhaberschaft ab und muss die neue `owner_id` sehen, um seine
+   * Oberflaeche einzurichten -- sonst zeigte er weiter Knoepfe, die der
+   * Server danach ablehnt. Nicht zurueckzunehmen, und das sagt die
+   * Oberflaeche vorher.
+   */
+  async transferOwner(guildId: Snowflake, userId: Snowflake): Promise<Guild> {
+    return this.#ruf("PUT", `/guilds/${guildId}/owner`, { user_id: userId });
+  }
+
+  /** Setzt die Serverregeln; der Leerstring schafft sie ab. */
+  async setGuildRules(guildId: Snowflake, rules: string): Promise<Guild> {
+    return this.#ruf("PUT", `/guilds/${guildId}/rules`, { rules });
+  }
+
+  /**
+   * Wirft ein Mitglied hinaus.
+   *
+   * Die Antwort ist leer, und das ist richtig: was sich geaendert hat, ist
+   * eine Zeile, die der Client schon kennt. Die offenen Sitzungen erfahren
+   * es ueber `memberRemove`.
+   *
+   * Der Gekickte kommt mit einer gueltigen Einladung sofort wieder herein
+   * -- das ist der ganze Unterschied zu {@link Rest.banUser}.
+   */
+  async kickMember(guildId: Snowflake, userId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/guilds/${guildId}/members/${userId}`);
+  }
+
+  /**
+   * Stellt ein Mitglied bis zu einem **Zeitpunkt** stumm.
+   *
+   * `untilMs` ist ein Zeitpunkt in Millisekunden seit der Unix-Epoche und
+   * **keine Dauer**. Eine Dauer muesste der Server auf seine eigene Uhr
+   * beziehen, und zwischen dem Klick und der Anfrage liegt eine unbekannte
+   * Zeit; so legt sich fest, wer auswaehlt. Die Umrechnung aus einer
+   * gewaehlten Dauer („eine Stunde") macht damit die Oberflaeche --
+   * `Date.now() + 3600_000` -- und nicht dieser Client, der von der
+   * Auswahl nichts weiss. Die Begruendung steht an `TimeoutBody` in
+   * `crates/rookery-api/src/dto.rs`.
+   *
+   * Der Zeitpunkt darf nicht in der Vergangenheit und nicht beliebig weit
+   * in der Zukunft liegen; das prueft der Server. Aufgehoben wird mit
+   * {@link Rest.clearTimeout} und nicht mit einem Zeitpunkt von gestern.
+   */
+  async timeoutMember(
+    guildId: Snowflake,
+    userId: Snowflake,
+    untilMs: number,
+  ): Promise<Member> {
+    return this.#ruf("PUT", `/guilds/${guildId}/members/${userId}/timeout`, {
+      until_ms: untilMs,
+    });
+  }
+
+  /**
+   * Hebt einen Timeout auf. Idempotent.
+   *
+   * Antwortet mit der Mitgliedschaft, wie {@link Rest.timeoutMember} --
+   * dass `timeout_until_ms` darin **fehlt**, ist die Aussage.
+   */
+  async clearTimeout(guildId: Snowflake, userId: Snowflake): Promise<Member> {
+    return this.#ruf("DELETE", `/guilds/${guildId}/members/${userId}/timeout`);
+  }
+
+  /** Die Sperrliste eines Servers, neueste zuerst. Nur mit `ban_members`. */
+  async bans(guildId: Snowflake): Promise<Ban[]> {
+    return this.#ruf("GET", `/guilds/${guildId}/bans`);
+  }
+
+  /**
+   * Sperrt einen Nutzer und entfernt ihn, falls er Mitglied war.
+   *
+   * `reason` darf leer bleiben: wer aussperrt, muss sich nicht erklaeren.
+   * Ein zweiter Aufruf ersetzt den Grund und legt keine zweite Sperre an.
+   */
+  async banUser(
+    guildId: Snowflake,
+    userId: Snowflake,
+    reason = "",
+  ): Promise<Ban> {
+    return this.#ruf("PUT", `/guilds/${guildId}/bans/${userId}`, { reason });
+  }
+
+  /**
+   * Hebt eine Sperre auf. Idempotent.
+   *
+   * Der Entsperrte wird dadurch **nicht** wieder Mitglied -- er darf nur
+   * wieder herein, und dafuer braucht er eine Einladung.
+   */
+  async unbanUser(guildId: Snowflake, userId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/guilds/${guildId}/bans/${userId}`);
+  }
+
+  /** Die Einladungslinks eines Servers, neueste zuerst. Nur mit `manage_guild`. */
+  async invites(guildId: Snowflake): Promise<Invite[]> {
+    return this.#ruf("GET", `/guilds/${guildId}/invites`);
+  }
+
+  /**
+   * Legt einen Einladungslink an.
+   *
+   * Jeder Aufruf legt wirklich einen neuen an, und zwei Aufrufe ergeben
+   * zwei Links -- das ist gewollt: ein Verwalter will einen fuer eine
+   * Messe und einen fuer die Stammgaeste.
+   */
+  async createInvite(
+    guildId: Snowflake,
+    optionen: CreateInvite = {},
+  ): Promise<Invite> {
+    return this.#ruf("POST", `/guilds/${guildId}/invites`, { ...optionen });
+  }
+
+  /** Widerruft eine Einladung. Idempotent. */
+  async revokeInvite(code: string): Promise<void> {
+    await this.#ruf<void>("DELETE", `/invites/${einladungsweg(code)}`);
+  }
+
+  /**
+   * Was hinter einem Code steckt, **vor** dem Beitritt.
+   *
+   * Angemeldet, aber ohne Mitgliedschaft. Ein Gesperrter bekommt 404 auf
+   * die Einladung und nicht 403: fuer ihn gibt es diesen Server nicht, und
+   * ein 403 verriete ihm, dass er noch da ist. Die Oberflaeche darf aus
+   * den beiden Faellen -- Code gibt es nicht, Code gilt nicht mehr, ich
+   * bin gesperrt -- darum nichts Unterschiedliches machen.
+   */
+  async invitePreview(code: string): Promise<InvitePreview> {
+    return this.#ruf("GET", `/invites/${einladungsweg(code)}`);
+  }
+
+  /**
+   * Loest eine Einladung ein: der Beitritt. **Die einzige Tuer hinein.**
+   *
+   * `rulesAccepted` ist der Haken „Ich habe die Regeln gelesen". Hat der
+   * Server Regeln und steht er auf `false`, antwortet der Server mit 400
+   * und nennt das Feld -- damit die Oberflaeche die Regeln zeigen und
+   * erneut fragen kann. Hat er keine, hat der Wert keine Wirkung. Der
+   * Standard ist `false`, denn ein fehlender Haken ist kein angenommener
+   * Haken.
+   *
+   * Antwortet mit der **Mitgliedschaft** und nicht mit dem Server: der
+   * kommt beim Beitretenden als `guildCreate` ueber das Gateway an, und
+   * beides zu liefern waere eine zweite Quelle fuer denselben Server.
+   * Zweimal dieselbe Einladung einzuloesen verbraucht nur eine
+   * Verwendung; darauf darf sich ein Client aber nicht als Zusage der
+   * Methode verlassen.
+   */
+  async redeemInvite(code: string, rulesAccepted = false): Promise<Member> {
+    return this.#ruf("POST", `/invites/${einladungsweg(code)}`, {
+      rules_accepted: rulesAccepted,
+    });
   }
 
   /** Die oeffentliche Auskunft zu einem Nutzer. Ohne E-Mail-Adresse. */
@@ -912,6 +1221,22 @@ export class Rest {
     const text = await antwort.text();
     return (text.length === 0 ? undefined : JSON.parse(text)) as T;
   }
+}
+
+/**
+ * Ein Einladungscode als Pfadsegment.
+ *
+ * Die einzige Stelle in diesem Client, an der ein Pfadsegment **nicht**
+ * aus einer Snowflake besteht, sondern aus etwas, das ein Nutzer getippt
+ * hat -- aus einem Eingabefeld oder aus einer Adresse, die er irgendwo
+ * kopiert hat. Darum `encodeURIComponent`: ein `/` oder ein `?` darin
+ * waere sonst eine Anfrage an einen anderen Weg. Geprueft wird der Code
+ * trotzdem nicht hier, sondern im Dienst des Servers, und zwar vor der
+ * Abfrage -- eine zweite Pruefung waere die zweite Stelle, an der sich
+ * das Alphabet aendern kann.
+ */
+function einladungsweg(code: string): string {
+  return encodeURIComponent(code);
 }
 
 /**

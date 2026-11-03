@@ -40,15 +40,23 @@ export {
   Rest,
 } from "./rest";
 export type {
+  Ban,
   Channel,
   ChannelPermissions,
   ChannelSettings,
   CreateChannel,
   CreateGroupDm,
   CreateGuild,
+  CreateInvite,
   CreateRole,
   Guild,
   GuildTemplate,
+  Invite,
+  // `InviteGuild` ist der Typ von `InvitePreview.guild` und steht darum
+  // hier: ohne ihn kann eine Oberflaeche die Vorschau zeigen, aber keine
+  // Funktion schreiben, die den Serverauszug daraus annimmt.
+  InviteGuild,
+  InvitePreview,
   LoginResponse,
   Member,
   Message,

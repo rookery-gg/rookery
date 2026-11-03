@@ -30,7 +30,7 @@ import type {
 /**
  * Was ein `guildUpdate` am Eintrag einer Gilde aendert.
  *
- * Alle vier Felder sind Pflicht, weil das Ereignis alle vier traegt -- es
+ * Alle sechs Felder sind Pflicht, weil das Ereignis alle sechs traegt -- es
  * meldet laut Schema die ganze Gilde und nicht die geaenderten Felder. Ein
  * `Partial` waere die Gelegenheit, ein mitgeschicktes Feld zu uebersehen
  * und ein altes Bild stehen zu lassen.
@@ -38,12 +38,23 @@ import type {
  * `undefined` bei `icon`/`banner` heisst "keins" und entfernt das Bild. Der
  * Leerstring, den der Draht dafuer benutzt, wird vorher umgerechnet -- in
  * `sitzung`, an derselben Stelle wie jede andere Umrechnung.
+ *
+ * `owner_id` und `rules` sind seit der Serververwaltung dabei: die
+ * Eigentumsuebergabe und die Serverregeln reisen in **diesem** Ereignis und
+ * haben kein eigenes im Dispatch-Oneof -- die Begruendung steht an
+ * `GuildUpdate` im Schema. Beide sind darum hier Pflicht und nicht
+ * freiwillig: ein `owner_id?`, das jemand weglaesst, waere ein Server, der
+ * nach einer Uebergabe weiter dem Alten gehoert, und daran haengen die
+ * Knoepfe der Servereinstellungen.
  */
 export interface GildeAenderung {
   name: string;
   description: string;
   icon: string | undefined;
   banner: string | undefined;
+  owner_id: Snowflake;
+  /** Leerstring heisst „keine Regeln" -- wie in {@link Guild.rules}. */
+  rules: string;
 }
 
 export interface SpeicherZustand {
@@ -172,6 +183,11 @@ export interface SpeicherZustand {
   rolleDazu: (rolle: Role) => void;
   rolleWeg: (guildId: Snowflake, roleId: Snowflake) => void;
   setMitglieder: (guildId: Snowflake, mitglieder: Member[]) => void;
+  /** Legt eine Mitgliedschaft an oder ersetzt sie -- `memberAdd` und `memberUpdate` enden hier. */
+  mitgliedDazu: (guildId: Snowflake, mitglied: Member) => void;
+  mitgliedWeg: (guildId: Snowflake, userId: Snowflake) => void;
+  /** Nimmt einen ganzen Server aus dem Zustand: geloescht, verlassen, gekickt, gesperrt. */
+  gildeWeg: (guildId: Snowflake) => void;
   setMemberRollen: (
     guildId: Snowflake,
     userId: Snowflake,
@@ -237,6 +253,9 @@ const LEER = {
   | "rolleDazu"
   | "rolleWeg"
   | "setMitglieder"
+  | "mitgliedDazu"
+  | "mitgliedWeg"
+  | "gildeWeg"
   | "setMemberRollen"
   | "setRechte"
   | "setKanalRechte"
@@ -275,27 +294,32 @@ export function erzeugeSpeicher(): Speicher {
           if (neu) z.gildenFolge.push(gilde.id);
         }),
 
-      // Warum das nicht `gildeDazu` tut: ein `guildUpdate` traegt weder
-      // `owner_id` noch den Zeitpunkt. Ein Eintrag, der den ganzen alten
-      // ersetzt, verliert damit genau das Feld, an dem die Oberflaeche den
-      // Besitzer erkennt -- die Servereinstellungen verschwaenden nach
-      // jeder Aenderung, die man in ihnen vornimmt. Die Alternative waere,
-      // `owner_id` ins Ereignis zu legen; das haette denselben Wert
-      // zweimal auf den Draht gelegt, nur damit der Client nicht nachsehen
-      // muss. Also aendert dies nur die Felder, die das Ereignis bringt.
+      // Warum das nicht `gildeDazu` tut: ein `guildUpdate` traegt den
+      // Gruendungszeitpunkt nicht. Ein Eintrag, der den ganzen alten
+      // ersetzt, verliert ihn damit, und `created_at_ms` aus einer
+      // Momentaufnahme neu zu rechnen waere ein erfundenes Datum. Also
+      // aendert dies nur die Felder, die das Ereignis bringt.
+      //
+      // `owner_id` **bringt** es seit der Serververwaltung -- bis dahin
+      // stand hier, es trage sie nicht, und genau das hat sich geaendert:
+      // seit es eine Eigentumsuebergabe gibt, muss sie ankommen, und zwar
+      // in diesem Ereignis und nicht in einem zweiten fuer dieselbe
+      // Tatsache.
       //
       // Die Kanalliste liegt ohnehin in einer eigenen Ablage und war von
       // keinem der beiden Wege betroffen.
       gildeAendern: (id, aenderung) =>
         set((z) => {
           const gilde = z.gilden[id];
-          // Eine unbekannte Gilde wird hier nicht erfunden: `owner_id` und
-          // den Zeitpunkt haette niemand, und ein Eintrag mit geratenen
-          // Feldern ist schlechter als keiner. Sie kommt mit dem
+          // Eine unbekannte Gilde wird hier nicht erfunden: den
+          // Gruendungszeitpunkt haette niemand, und ein Eintrag mit
+          // geratenen Feldern ist schlechter als keiner. Sie kommt mit dem
           // Grundbestand beim naechsten frischen `READY`.
           if (gilde === undefined) return;
           gilde.name = aenderung.name;
           gilde.description = aenderung.description;
+          gilde.owner_id = aenderung.owner_id;
+          gilde.rules = aenderung.rules;
           // Weggenommen wird durch Loeschen und nicht durch `undefined`:
           // `Guild.icon` ist ein Feld, das es gibt oder nicht gibt, und
           // ein gesetztes `undefined` haette beim naechsten Vergleich
@@ -497,6 +521,87 @@ export function erzeugeSpeicher(): Speicher {
       setMitglieder: (guildId, mitglieder) =>
         set((z) => {
           z.mitglieder[guildId] = mitglieder;
+        }),
+
+      // Anlegen und ersetzen in einem Weg: ein `memberUpdate` trifft ein
+      // Mitglied, das schon dasteht (heute ist es genau der Timeout), ein
+      // `memberAdd` eines, das noch fehlt. Zwei Wege waeren zwei Stellen
+      // fuer eine Zeile -- und der `memberUpdate`-Weg muesste trotzdem
+      // anlegen koennen, denn ein Client, der das `memberAdd` verpasst
+      // hat, bekommt sonst nie eine Zeile.
+      //
+      // Eine Liste, die es **nicht** gibt, wird hier nicht angelegt, und
+      // das ist der Unterschied zu `rolleDazu` daneben: Rollen holt der
+      // Grundbestand fuer jeden Server, Mitglieder nicht -- sie sind bei
+      // grossen Servern lang und kommen erst, wenn jemand die Liste
+      // aufschlaegt. Ein `??= []` legte hier eine Liste mit genau einem
+      // Mitglied an, und die saehe vollstaendig aus. Wer sie aufschlaegt,
+      // holt sie frisch; dieselbe Entscheidung wie bei `setMemberRollen`.
+      mitgliedDazu: (guildId, mitglied) =>
+        set((z) => {
+          const liste = z.mitglieder[guildId];
+          if (liste === undefined) return;
+          const stelle = liste.findIndex((m) => m.user_id === mitglied.user_id);
+          if (stelle < 0) liste.push(mitglied);
+          else liste[stelle] = mitglied;
+        }),
+
+      mitgliedWeg: (guildId, userId) =>
+        set((z) => {
+          const liste = z.mitglieder[guildId];
+          if (liste === undefined) return;
+          z.mitglieder[guildId] = liste.filter((m) => m.user_id !== userId);
+        }),
+
+      // Ein ganzer Server geht weg: geloescht, verlassen, gekickt oder
+      // gesperrt. Ein Setter und keine Zeilenfolge in `sitzung`, weil es
+      // **zwei** Aufrufstellen gibt (`memberRemove` fuer mich selbst und
+      // `guildDelete`) und weil die Liste der Ablagen, die zu einem Server
+      // gehoeren, an einer Stelle stehen muss: eine vergessene Ablage ist
+      // ein Leck, das erst beim naechsten Laden auffaellt -- oder gar
+      // nicht, weil die Oberflaeche ohne den Eintrag in `gilden` nicht
+      // mehr hinsieht.
+      //
+      // Was **nicht** geraeumt wird, und warum:
+      //
+      // `leute` -- derselbe Nutzer kann in einem anderen Server sein, in
+      // dem ich auch bin, und seinen Namen dort brauche ich weiter. Welche
+      // Namen nur wegen dieses Servers geladen waren, weiss hier niemand;
+      // dafuer braeuchte es einen Zaehler je Nutzer. Der Vorrat waechst
+      // damit um die Namen eines Servers, den es nicht mehr gibt, und das
+      // ist die bewusste Luecke: ein zu grosser Namensvorrat kostet
+      // Speicher, ein zu kleiner zeigt gekuerzte IDs.
+      //
+      // `stumm` -- das sind **meine** Einstellungen, und der Server fuehrt
+      // sie weiter. Sie hier zu loeschen hiesse, seinen Stand mit einer
+      // Annahme zu ueberschreiben.
+      gildeWeg: (guildId) =>
+        set((z) => {
+          // Die Kanal-IDs vor dem Loeschen merken: danach weiss niemand
+          // mehr, welche Kanaele zu diesem Server gehoerten, und ihre
+          // Verlaeufe blieben als Eintraege ohne Herkunft stehen.
+          const kanaele = z.kanaele[guildId] ?? [];
+          for (const k of kanaele) {
+            delete z.nachrichten[k.id];
+            delete z.pins[k.id];
+            delete z.kanalRechte[k.id];
+            delete z.ueberschreibungen[k.id];
+          }
+          delete z.kanaele[guildId];
+          delete z.gilden[guildId];
+          z.gildenFolge = z.gildenFolge.filter((id) => id !== guildId);
+          delete z.rollen[guildId];
+          delete z.mitglieder[guildId];
+          delete z.rechte[guildId];
+          // Die Rollenvorschau galt einem Server, den es nicht mehr gibt.
+          if (z.sichtRolle?.gilde === guildId) z.sichtRolle = null;
+          // War er offen, ist danach nichts offen -- und `gilde === null`
+          // heisst in diesem Zustand: die Direktnachrichten. Das ist die
+          // ehrliche Anzeige; den letzten Verlauf eines Servers stehen zu
+          // lassen, in dem man nicht mehr ist, waere ein Fenster in etwas,
+          // das man nicht mehr lesen darf, und das erste `send_message`
+          // darin antwortete mit 404.
+          if (z.offen.gilde === guildId) z.offen = { gilde: null, kanal: null };
         }),
 
       setMemberRollen: (guildId, userId, roleIds) =>
