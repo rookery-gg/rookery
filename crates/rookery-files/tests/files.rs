@@ -7,9 +7,22 @@
 
 use std::sync::Arc;
 
+use rookery_files::sign::{SignatureError, UrlSigner, MIN_SECRET_LEN, TTL_MS};
 use rookery_files::{
     sniff, FileKey, FileKind, FilePurpose, FileStore, Files, MemoryFileStore, StoredFile,
 };
+
+/// Ein Geheimnis, das lang genug ist, und ein zweites daneben.
+///
+/// Ausgeschrieben und nicht gewuerfelt: ein Test mit Zufall, der einmal in
+/// tausend Laeufen fehlschlaegt, wird abgeschaltet und nicht repariert.
+fn geheimnis() -> Vec<u8> {
+    b"0123456789abcdef0123456789abcdef".to_vec()
+}
+
+fn fremdes_geheimnis() -> Vec<u8> {
+    b"fedcba9876543210fedcba9876543210".to_vec()
+}
 
 /// Ein Dienst mit frischem Speicher.
 fn files() -> Files {
@@ -252,8 +265,221 @@ async fn der_speicher_nimmt_was_der_dienst_gebaut_hat() {
         key: FileKey::from_content(&jpeg()),
         kind: FileKind::Jpeg,
         bytes: jpeg(),
+        public_delivery: true,
     };
     speicher.put(datei.clone()).await.unwrap();
     speicher.put(datei.clone()).await.unwrap();
     assert_eq!(speicher.by_key(&datei.key).await.unwrap(), Some(datei));
+}
+
+// ── Zweck und Auslieferung ───────────────────────────────────────────────
+
+#[test]
+fn jeder_heutige_zweck_ist_oeffentlich() {
+    // Logo und Banner stehen in einem `<img>`, auf der Einladungsseite
+    // auch fuer jemanden, der den Server nicht sieht. Dieser Test ist die
+    // Zusage, dass die signierte Auslieferung ihnen das nicht nimmt.
+    for zweck in FilePurpose::ALL.iter().copied() {
+        assert!(zweck.public_delivery(), "{zweck:?}");
+    }
+}
+
+#[tokio::test]
+async fn der_zweck_wandert_mit_in_die_zeile() {
+    // Beim Ausliefern ist nur der Schluessel bekannt, und der sagt nichts
+    // darueber, wozu er gehoert. Also muss es die Zeile sagen.
+    let files = files();
+    let abgelegt = files.store(FilePurpose::Icon, png()).await.unwrap();
+    let geholt = files.fetch(&abgelegt.key).await.unwrap().unwrap();
+    assert!(geholt.public_delivery);
+}
+
+#[tokio::test]
+async fn oeffentlich_gewinnt_beim_zweiten_ablegen() {
+    // Der Schluessel ist der Inhalt, also teilen zwei Zwecke eine Zeile.
+    // Die Richtung ist die Entscheidung: umgekehrt koennte jemand einem
+    // Serverlogo die oeffentliche Auslieferung nehmen, indem er dieselben
+    // Bytes privat ablegt — und jede Einladungsseite waere kaputt, ohne
+    // dass von aussen zu sehen ist, warum.
+    //
+    // Einen privaten Zweck gibt es noch nicht (der erste ist der Anhang),
+    // darum geht dieser Test durch den Speicher und nicht durch den
+    // Dienst.
+    let speicher = MemoryFileStore::new();
+    let privat = StoredFile {
+        key: FileKey::from_content(&png()),
+        kind: FileKind::Png,
+        bytes: png(),
+        public_delivery: false,
+    };
+    let oeffentlich = StoredFile {
+        public_delivery: true,
+        ..privat.clone()
+    };
+
+    // Privat, dann oeffentlich: die Zeile wird oeffentlich.
+    speicher.put(privat.clone()).await.unwrap();
+    assert_eq!(
+        speicher.by_key(&privat.key).await.unwrap(),
+        Some(privat.clone())
+    );
+    speicher.put(oeffentlich.clone()).await.unwrap();
+    assert_eq!(
+        speicher.by_key(&privat.key).await.unwrap(),
+        Some(oeffentlich.clone())
+    );
+
+    // Und oeffentlich, dann privat: die Zeile bleibt oeffentlich.
+    speicher.put(privat).await.unwrap();
+    assert_eq!(
+        speicher.by_key(&oeffentlich.key).await.unwrap(),
+        Some(oeffentlich)
+    );
+}
+
+// ── Signierte Adressen ───────────────────────────────────────────────────
+
+#[test]
+fn eine_frische_signatur_gilt_und_eine_alte_nicht() {
+    let signer = UrlSigner::new(&geheimnis()).unwrap();
+    let key = FileKey::from_content(b"ein Anhang");
+
+    let jetzt = 1_800_000_000_000;
+    let exp = jetzt + TTL_MS;
+    let sig = signer.sign(&key, exp);
+
+    // Waehrend des Fensters, am letzten erlaubten Millisekundenwert, und
+    // einen danach. Die Grenze gehoert in den Test, weil ein `>` statt
+    // `>=` sonst niemandem auffaellt.
+    signer.verify(&key, exp, &sig, jetzt).unwrap();
+    signer.verify(&key, exp, &sig, exp).unwrap();
+    assert_eq!(
+        signer.verify(&key, exp, &sig, exp + 1),
+        Err(SignatureError::Expired {
+            exp_ms: exp,
+            now_ms: exp + 1,
+        }),
+    );
+
+    // Und eine Signatur, die vor dem Ausstellen geprueft wird, gilt auch:
+    // die Uhren zweier Knoten liegen ein paar Millisekunden auseinander,
+    // und ein `now < ausgestellt` gibt es in der Signatur gar nicht — sie
+    // traegt nur den Ablauf.
+    signer.verify(&key, exp, &sig, 0).unwrap();
+}
+
+#[test]
+fn eine_verdrehte_signatur_gilt_nicht() {
+    let signer = UrlSigner::new(&geheimnis()).unwrap();
+    let key = FileKey::from_content(b"ein Anhang");
+    let andere = FileKey::from_content(b"ein anderer Anhang");
+    let exp = 1_800_000_000_000;
+    let sig = signer.sign(&key, exp);
+    let jetzt = exp - 1;
+
+    // Ein anderer Schluessel mit derselben Signatur: sonst oeffnete eine
+    // Adresse jede Datei.
+    assert_eq!(
+        signer.verify(&andere, exp, &sig, jetzt),
+        Err(SignatureError::Mismatch)
+    );
+    // Ein spaeterer Ablauf mit derselben Signatur: sonst verlaengerte sich
+    // jede Adresse durch Umschreiben.
+    assert_eq!(
+        signer.verify(&key, exp + 1, &sig, jetzt),
+        Err(SignatureError::Mismatch)
+    );
+
+    for kaputt in [
+        // Ein Zeichen anders, und zwar im **letzten** Byte: ein Vergleich,
+        // der vorne abbricht, wuerde das zwar auch merken — er verraet
+        // dabei aber ueber die Laufzeit, wie weit er gekommen ist. Das ist
+        // der Grund fuer `subtle::ConstantTimeEq`, und dieser Test kann
+        // nur das Ergebnis festhalten, nicht die Laufzeit messen.
+        format!(
+            "{}{}",
+            &sig[..sig.len() - 1],
+            if sig.ends_with('0') { '1' } else { '0' }
+        ),
+        // Dieselbe Signatur in Grossbuchstaben: abgelehnt und nicht
+        // umgeschrieben, sonst haette dieselbe Datei im selben Fenster
+        // mehrere gueltige Adressen.
+        sig.to_uppercase(),
+        // Zu kurz, zu lang, leer, kein Hex.
+        sig[..sig.len() - 1].to_owned(),
+        format!("{sig}0"),
+        String::new(),
+        "nicht einmal hexadezimal".to_owned(),
+    ] {
+        assert_eq!(
+            signer.verify(&key, exp, &kaputt, jetzt),
+            Err(SignatureError::Mismatch),
+            "{kaputt}",
+        );
+    }
+}
+
+#[test]
+fn ein_fremdes_geheimnis_signiert_nicht_fuer_uns() {
+    // Das ist der Fall, der im Betrieb wirklich auftritt: zwei Knoten mit
+    // verschiedenen Geheimnissen. Dass es nicht geht, ist der Grund, warum
+    // der Wert aus der Konfiguration kommt und nicht je Prozess erzeugt
+    // wird.
+    let unser = UrlSigner::new(&geheimnis()).unwrap();
+    let fremder = UrlSigner::new(&fremdes_geheimnis()).unwrap();
+    let key = FileKey::from_content(b"ein Anhang");
+    let exp = 1_800_000_000_000;
+
+    let sig = fremder.sign(&key, exp);
+    assert_ne!(sig, unser.sign(&key, exp));
+    assert_eq!(
+        unser.verify(&key, exp, &sig, exp - 1),
+        Err(SignatureError::Mismatch)
+    );
+}
+
+#[test]
+fn ein_zu_kurzes_geheimnis_wird_abgelehnt() {
+    // Die Regel steht nur hier und nicht zusaetzlich in `Config`: zwei
+    // Stellen mit derselben Regel laufen auseinander.
+    let err = UrlSigner::new(&[b'x'; MIN_SECRET_LEN - 1]).unwrap_err();
+    assert_eq!(err.status().as_u16(), 400);
+    assert_eq!(
+        err.to_problem().field.as_deref(),
+        Some("file_url_secret"),
+        "der Aufrufer haengt den Namen der Variablen davor",
+    );
+
+    UrlSigner::new(&[b'x'; MIN_SECRET_LEN]).unwrap();
+}
+
+#[test]
+fn eine_signatur_ist_64_zeichen_kleines_hex() {
+    // Die Form steht in der Adresse, also gehoert sie in einen Test: ein
+    // Wechsel auf base64 oder auf Grossbuchstaben wuerde jede
+    // ausgestellte Adresse entwerten, und das soll nicht nebenbei
+    // passieren.
+    let signer = UrlSigner::new(&geheimnis()).unwrap();
+    let sig = signer.sign(&FileKey::from_content(b"ein Anhang"), 1);
+    assert_eq!(sig.len(), 64, "{sig}");
+    assert!(
+        sig.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{sig}",
+    );
+
+    // Und dieselbe Eingabe ergibt dieselbe Signatur — sonst koennte ein
+    // zweiter Knoten sie nicht nachrechnen.
+    assert_eq!(sig, signer.sign(&FileKey::from_content(b"ein Anhang"), 1));
+
+    // Das Geheimnis steht nicht in der Debug-Ausgabe.
+    assert_eq!(format!("{signer:?}"), "UrlSigner(…)");
+}
+
+#[test]
+fn die_lebensdauer_ist_kurz_und_nicht_null() {
+    // Null hiesse: jede Adresse ist beim Ausstellen schon abgelaufen.
+    // Stunden hiessen: eine weitergegebene Adresse ist stundenlang
+    // brauchbar. Die Zahl steht ausgeschrieben, damit ein Tippfehler
+    // auffaellt.
+    assert_eq!(TTL_MS, 5 * 60 * 1000);
 }

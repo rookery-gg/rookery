@@ -10,8 +10,11 @@ authors.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+hmac = { workspace = true }
 rookery-core = { workspace = true }
 sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

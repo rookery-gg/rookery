@@ -72,6 +72,38 @@ impl FilePurpose {
     /// sie direkt neben [`FilePurpose::max_bytes`] und nicht irgendwo sonst.
     pub const ALL: &'static [Self] = &[Self::Icon, Self::Banner];
 
+    /// Ob eine Datei dieses Zwecks **ohne Signatur** ausgeliefert werden
+    /// darf.
+    ///
+    /// Das ist die Unterscheidung, an der die signierte Auslieferung haengt,
+    /// und sie haengt am **Zweck** und nicht an der Route. Der Grund ist,
+    /// dass es nur eine Route gibt: `GET /api/v1/files/{key}` liefert heute
+    /// Serverlogo und Serverbanner aus, und die sind absichtlich
+    /// oeffentlich. Ein Logo, das nur mit kurzlebiger Signatur laedt, bricht
+    /// jede Einladungsseite und jeden Zwischenspeicher — eine
+    /// signaturpflichtige Route waere also keine Verschaerfung, sondern ein
+    /// Rueckschritt.
+    ///
+    /// Verworfen: die Signatur an der Route festmachen und private Dateien
+    /// unter einem zweiten Pfad ausliefern. Dann waere jeder Anhang unter
+    /// dem **ersten** Pfad weiter ohne Signatur zu holen, und die Pruefung
+    /// am zweiten waere Zierde.
+    ///
+    /// Heute gibt es keinen privaten Zweck; der erste ist der
+    /// Nachrichtenanhang. Dieser `match` hat darum bewusst **keinen**
+    /// `_`-Zweig: ein neuer Zweck soll hier als Uebersetzungsfehler
+    /// auftauchen und nicht still auf „oeffentlich" fallen. Das ist genau
+    /// die Luecke, die [`FilePurpose::ALL`] hat und die dort benannt ist.
+    #[must_use]
+    pub const fn public_delivery(self) -> bool {
+        match self {
+            // Ein Logo und ein Banner sieht jeder, der den Server sieht —
+            // auf der Einladungsseite auch, wer ihn nicht sieht. Beides
+            // steht in einem `<img>`, das keinen Kopf schicken kann.
+            Self::Icon | Self::Banner => true,
+        }
+    }
+
     /// Die groesste Datei, die fuer diesen Zweck angenommen wird.
     ///
     /// Zahlen und **kein** Wert in `rookery_core::Config`: eine Grenze ist
@@ -249,4 +281,27 @@ pub struct StoredFile {
     pub kind: FileKind,
     /// Der Inhalt.
     pub bytes: Vec<u8>,
+    /// Ob diese Bytes ohne Signatur ausgeliefert werden duerfen.
+    ///
+    /// Kommt beim Ablegen aus [`FilePurpose::public_delivery`]. Dass das
+    /// **hier** steht und nicht in der Zeile des Servers, ist eine
+    /// Entscheidung mit einem Preis, und beides gehoert benannt:
+    ///
+    /// Die Auslieferungsroute hat nur den Schluessel. Woher sie wissen
+    /// soll, ob er zu einem Logo oder zu einem Anhang gehoert, hat genau
+    /// zwei Antworten: entweder sie fragt die Verweistabellen („ist dieser
+    /// Schluessel irgendwo ein Serverlogo?"), oder es steht an der Datei.
+    /// Die erste waere die genauere — der Verweis geht ohnehin von der
+    /// Gilde zur Datei und nicht umgekehrt (`0005_files.sql`) — kostet aber
+    /// eine zweite Abfrage je Abruf und je neuem oeffentlichen Zweck eine
+    /// weitere Tabelle in derselben Abfrage. Also hier.
+    ///
+    /// Der Preis: der Schluessel ist der Inhalt, und derselbe Inhalt ist
+    /// **eine** Zeile. Wer dieselben Bytes einmal als Logo und einmal als
+    /// Anhang ablegt, hat eine Datei mit zwei Zwecken. Die Regel dafuer
+    /// steht in [`crate::FileStore::put`] und lautet „oeffentlich
+    /// gewinnt" — die andere Richtung waere die schlimmere, weil sie einem
+    /// Logo die oeffentliche Auslieferung nehmen koennte, indem jemand
+    /// dieselben Bytes als Anhang schickt.
+    pub public_delivery: bool,
 }

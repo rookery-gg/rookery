@@ -144,10 +144,20 @@ pnpm -r typecheck
 pnpm build
 ```
 
+`ROOKERY_FILE_URL_SECRET` ist der einzige Wert, ohne den der Server **nicht
+startet**. Er signiert die Adressen privater Dateien, und ohne ihn gäbe es
+keine kleinere Fassung, die noch funktioniert — nur eine, in der sich
+Dateien hochladen und nie wieder lesen lassen. Erzeugt wird er nicht: ein je
+Prozess gewürfeltes Geheimnis ließe zwei Knoten einander die Adressen nicht
+glauben, und das sieht im Betrieb nach „manchmal 404" aus. Auf allen Knoten
+derselbe Wert, erzeugt mit `openssl rand -hex 32`.
+
 Starten, ohne Datenbank:
 
 ```bash
-ROOKERY_NODE_ID=1 cargo run -p rookery-server
+ROOKERY_NODE_ID=1 \
+ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32) \
+  cargo run -p rookery-server
 ```
 
 Starten mit PostgreSQL — die Migrationen laufen beim Start selbst:
@@ -156,6 +166,7 @@ Starten mit PostgreSQL — die Migrationen laufen beim Start selbst:
 docker compose -f deploy/docker-compose.dev.yml up -d postgres
 ROOKERY_NODE_ID=1 \
 ROOKERY_DATABASE_URL=postgres://rookery:rookery@localhost:5432/rookery \
+ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32) \
   cargo run -p rookery-server
 ```
 

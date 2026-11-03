@@ -117,7 +117,16 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
     // und ein Test, der zwei Fassungen gegeneinander stellte, pruefte nicht
     // das, was im Server laeuft.
     let visibility = chat.visibility();
-    let api = rookery_api::router(rookery_api::AppState::new(Arc::clone(&auth), chat, dateien));
+    // Das Signaturgeheimnis gehoert zum Zustand der REST-API und nicht zu
+    // diesem Test: hier wird keine Datei ausgeliefert. Ein fester Wert
+    // statt eines `Option`-Feldes, weil eine Auslieferung, die manchmal
+    // pruefen kann, keine ist.
+    let api = rookery_api::router(rookery_api::AppState::new(
+        Arc::clone(&auth),
+        chat,
+        dateien,
+        Arc::new(rookery_files::UrlSigner::new(b"0123456789abcdef0123456789abcdef").unwrap()),
+    ));
     let gateway = rookery_gateway::router(GatewayState::new(
         auth,
         visibility,
