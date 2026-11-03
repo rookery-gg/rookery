@@ -37,6 +37,9 @@ axum = { version = "0.8", features = ["ws"] }
 async-trait = "0.1"
 base64 = "0.22"
 futures-util = "0.3"
+# Nur HMAC-SHA256 fuer die signierten Datei-Adressen. Schon im
+# Abhaengigkeitsbaum (ueber hkdf), also kostet die Zeile keinen neuen Bau.
+hmac = "0.12"
 http-body-util = "0.1"
 getrandom = "0.2"
 # Nur fuer das Argon2-Salz; "getrandom" schaltet OsRng frei, das

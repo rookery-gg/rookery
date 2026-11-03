@@ -16,12 +16,26 @@ use rookery_chat::store::{
     MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, RecordedEvents, Stores};
-use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
+use rookery_files::store::FileStore as _;
+use rookery_files::{
+    FileKey, FileKind, FilePurpose, Files, MemoryFileStore, StoredFile, UrlSigner,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 fn app() -> Router {
     app_mit_dateien().0
+}
+
+/// Das Geheimnis, mit dem die Tests signierte Adressen bauen.
+///
+/// Fest und im Test ausgeschrieben: die Adresse, die ein Test baut, muss
+/// die sein, die der Server nachrechnet — mit einem gewuerfelten Wert
+/// waere der Test genau dann gruen, wenn er nichts prueft.
+const TEST_GEHEIMNIS: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+fn signer() -> Arc<UrlSigner> {
+    Arc::new(UrlSigner::new(TEST_GEHEIMNIS).unwrap())
 }
 
 /// Wie [`app`], gibt aber den Dateidienst mit heraus.
@@ -30,6 +44,19 @@ fn app() -> Router {
 /// den Dienst ab und holt sie ueber HTTP — ohne den Weg ueber eine
 /// Hochlade-Route und deren Rechtepruefung.
 fn app_mit_dateien() -> (Router, Arc<Files>) {
+    let (app, files, _) = app_mit_dateispeicher();
+    (app, files)
+}
+
+/// Wie [`app_mit_dateien`], gibt aber auch den Speicher **unter** dem
+/// Dienst heraus.
+///
+/// Dafuer gibt es einen Grund: eine private Datei entsteht heute durch
+/// keinen Zweck — [`FilePurpose`] kennt nur Logo und Banner, und beide sind
+/// oeffentlich. Der erste private Zweck ist der Nachrichtenanhang. Bis
+/// dahin legt ein Test eine private Zeile direkt in den Speicher, und das
+/// ist ehrlicher als ein Zweck, den noch keine Route benutzt.
+fn app_mit_dateispeicher() -> (Router, Arc<Files>, Arc<MemoryFileStore>) {
     let auth = Arc::new(
         Auth::new(
             Arc::new(MemoryUserStore::new()),
@@ -45,7 +72,10 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
     // darueber ab, die REST-API liefert sie darueber aus. Zwei waeren der
     // Fehler, den dieser Aufbau unmoeglich machen soll — die Routen wuerden
     // dann in einen Speicher schreiben und aus einem anderen lesen.
-    let files = Arc::new(Files::new(Arc::new(MemoryFileStore::new())));
+    let dateispeicher = Arc::new(MemoryFileStore::new());
+    let files = Arc::new(Files::new(
+        Arc::clone(&dateispeicher) as Arc<dyn rookery_files::FileStore>
+    ));
     let chat = Arc::new(Chat::new(
         Stores {
             guilds: Arc::new(MemoryGuildStore::new()),
@@ -62,8 +92,9 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
         Arc::clone(&files),
     ));
     (
-        rookery_api::router(AppState::new(auth, chat, Arc::clone(&files))),
+        rookery_api::router(AppState::new(auth, chat, Arc::clone(&files), signer())),
         files,
+        dateispeicher,
     )
 }
 
@@ -1654,6 +1685,184 @@ async fn ein_passendes_if_none_match_ergibt_304_ohne_rumpf() {
     let (status, _, rumpf) = get_roh(&app, &pfad, Some("\"etwas anderes\"")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rumpf, png());
+}
+
+// ── Signierte Adressen fuer private Dateien ──────────────────────────────
+
+/// Jetzt, in Millisekunden seit der Unix-Epoche.
+///
+/// Die Route prueft gegen die Systemuhr und nicht gegen die eingesteckte
+/// `Clock` des Anmeldedienstes; der Grund steht am Handler. Ein Test, der
+/// signierte Adressen baut, muss darum dieselbe Uhr benutzen.
+fn jetzt_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// Legt eine Datei ab, die **nicht** oeffentlich ausgeliefert werden darf.
+///
+/// Direkt in den Speicher und nicht durch den Dienst: einen privaten Zweck
+/// gibt es noch nicht, siehe [`app_mit_dateispeicher`].
+async fn private_datei(speicher: &MemoryFileStore) -> FileKey {
+    let bytes = png();
+    let datei = StoredFile {
+        key: FileKey::from_content(&bytes),
+        kind: FileKind::Png,
+        bytes,
+        public_delivery: false,
+    };
+    let key = datei.key.clone();
+    speicher.put(datei).await.unwrap();
+    key
+}
+
+#[tokio::test]
+async fn ein_logo_kommt_weiter_ohne_signatur_heraus() {
+    // Der Test, der die signierte Auslieferung von einem Rueckschritt
+    // trennt. Ein Logo, das nur noch mit kurzlebiger Signatur laedt,
+    // bricht jede Einladungsseite und jeden Zwischenspeicher — und das
+    // faellt ohne diesen Test erst jemandem auf, der eine Einladung
+    // oeffnet.
+    let (app, files) = app_mit_dateien();
+    for zweck in FilePurpose::ALL.iter().copied() {
+        let datei = files.store(zweck, png()).await.unwrap();
+        let (status, _, rumpf) = get_roh(&app, &format!("/api/v1/files/{}", datei.key), None).await;
+        assert_eq!(status, StatusCode::OK, "{zweck:?}");
+        assert_eq!(rumpf, png(), "{zweck:?}");
+
+        // Und eine unbrauchbare Signatur an einer oeffentlichen Datei
+        // aendert daran nichts: geprueft wird sie dort gar nicht. Ein 400
+        // aus der Extraktion waere hier der Fehler — `exp` ist darum eine
+        // Zeichenkette und keine Zahl.
+        let (status, _, rumpf) = get_roh(
+            &app,
+            &format!("/api/v1/files/{}?exp=uebermorgen&sig=", datei.key),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{zweck:?}");
+        assert_eq!(rumpf, png(), "{zweck:?}");
+    }
+}
+
+#[tokio::test]
+async fn eine_private_datei_ohne_gueltige_signatur_ist_nicht_von_einer_fehlenden_zu_unterscheiden()
+{
+    let (app, _, speicher) = app_mit_dateispeicher();
+    let key = private_datei(&speicher).await;
+    let signer = signer();
+
+    // Die Antwort auf einen Schluessel, den niemand abgelegt hat. Alles
+    // Folgende muss **genau** so aussehen: wer einen Schluessel bilden
+    // kann, hat die Bytes, und ein unterscheidbarer Fehler sagt ihm, dass
+    // sie in dieser Rookery liegen. Genau diese Frage soll
+    // unbeantwortbar sein.
+    let unbekannt = FileKey::from_content(b"nie abgelegt");
+    let (status, koepfe, rumpf) = get_roh(&app, &format!("/api/v1/files/{unbekannt}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let vorbild: Value = serde_json::from_slice(&rumpf).unwrap();
+    let vorbild_typ = koepfe.get("content-type").unwrap().clone();
+
+    let abgelaufen = jetzt_ms() - 1;
+    let gueltig_bis = jetzt_ms() + 60_000;
+    let echte = signer.sign(&key, gueltig_bis);
+    for anhang in [
+        // Gar keine Signatur.
+        String::new(),
+        // Nur der Ablauf, nur die Signatur.
+        format!("?exp={gueltig_bis}"),
+        format!("?sig={echte}"),
+        // Abgelaufen, aber echt signiert.
+        format!("?exp={abgelaufen}&sig={}", signer.sign(&key, abgelaufen)),
+        // Echte Signatur, umgeschriebener Ablauf.
+        format!("?exp={}&sig={echte}", gueltig_bis + 1),
+        // Signatur eines fremden Geheimnisses.
+        format!(
+            "?exp={gueltig_bis}&sig={}",
+            UrlSigner::new(b"ffffffffffffffffffffffffffffffff")
+                .unwrap()
+                .sign(&key, gueltig_bis)
+        ),
+        // Unbrauchbarer Ablauf, unbrauchbare Signatur.
+        format!("?exp=bald&sig={echte}"),
+        format!("?exp={gueltig_bis}&sig=keine"),
+    ] {
+        let (status, koepfe, rumpf) =
+            get_roh(&app, &format!("/api/v1/files/{key}{anhang}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{anhang:?}");
+        assert_eq!(
+            koepfe.get("content-type").unwrap(),
+            &vorbild_typ,
+            "{anhang:?}"
+        );
+        let problem: Value = serde_json::from_slice(&rumpf).unwrap();
+        assert_eq!(problem, vorbild, "{anhang:?}");
+        // Und kein ETag: er ist der Schluessel, also waere er die
+        // Bestaetigung, nach der niemand fragen soll.
+        assert!(koepfe.get("etag").is_none(), "{anhang:?}");
+    }
+}
+
+#[tokio::test]
+async fn eine_private_datei_mit_signatur_kommt_mit_denselben_koepfen_heraus() {
+    let (app, _, speicher) = app_mit_dateispeicher();
+    let key = private_datei(&speicher).await;
+
+    let exp = jetzt_ms() + 60_000;
+    let sig = signer().sign(&key, exp);
+    let (status, koepfe, rumpf) = get_roh(
+        &app,
+        &format!("/api/v1/files/{key}?exp={exp}&sig={sig}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rumpf, png());
+
+    let kopf = |name: &str| koepfe.get(name).unwrap().to_str().unwrap().to_owned();
+    assert_eq!(kopf("content-type"), "image/png");
+    assert_eq!(kopf("x-content-type-options"), "nosniff");
+    // Die CSP traegt das, was die eigene Auslieferungsdomaene tragen
+    // wuerde, solange es sie nicht gibt.
+    assert_eq!(
+        kopf("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(kopf("content-disposition"), "inline");
+    // `immutable` bleibt richtig: der Inhalt unter diesem Schluessel kann
+    // sich nicht aendern. Dass die Adresse sich mit `exp` aendert und ein
+    // Zwischenspeicher darum je Zeitfenster eine Kopie haelt, ist der
+    // Preis und steht am Handler.
+    assert_eq!(kopf("cache-control"), "public, max-age=31536000, immutable");
+    assert_eq!(kopf("etag"), format!("\"{key}\""));
+}
+
+#[tokio::test]
+async fn etag_und_304_gelten_auch_hinter_einer_signatur() {
+    let (app, _, speicher) = app_mit_dateispeicher();
+    let key = private_datei(&speicher).await;
+    let etag = format!("\"{key}\"");
+
+    let exp = jetzt_ms() + 60_000;
+    let sig = signer().sign(&key, exp);
+    let pfad = format!("/api/v1/files/{key}?exp={exp}&sig={sig}");
+
+    let (status, koepfe, rumpf) = get_roh(&app, &pfad, Some(&etag)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(rumpf.is_empty());
+    assert_eq!(koepfe.get("etag").unwrap(), etag.as_str());
+
+    // Und ohne Signatur gibt derselbe `If-None-Match` **kein** 304: ein
+    // 304 ist die Auskunft "die Datei gibt es und sie ist unveraendert",
+    // und die steht hinter der Signatur. Darum prueft der Handler sie vor
+    // dem ETag.
+    let (status, _, _) = get_roh(&app, &format!("/api/v1/files/{key}"), Some(&etag)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 // ── Serverlogo, Serverbanner und die Vorlagen ────────────────────────────

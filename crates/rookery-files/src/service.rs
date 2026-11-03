@@ -36,6 +36,12 @@ impl Files {
     /// 3. **Schluessel** aus dem Inhalt.
     /// 4. **Ablegen**, idempotent.
     ///
+    /// Der Zweck entscheidet dabei nicht nur ueber die Grenze, sondern auch
+    /// darueber, ob die Datei spaeter ohne Signatur ausgeliefert werden
+    /// darf — [`FilePurpose::public_delivery`] wandert mit in die Zeile.
+    /// Beim Ausliefern ist nur noch der Schluessel bekannt, und der sagt
+    /// nichts darueber, wozu er gehoert.
+    ///
     /// # Fehler
     ///
     /// [`Error::PayloadTooLarge`], wenn die Datei fuer diesen Zweck zu gross
@@ -52,9 +58,21 @@ impl Files {
 
         let kind = model::sniff(&bytes)?;
         let key = FileKey::from_content(&bytes);
-        let file = StoredFile { key, kind, bytes };
+        let file = StoredFile {
+            key,
+            kind,
+            bytes,
+            public_delivery: purpose.public_delivery(),
+        };
         self.speicher.put(file.clone()).await?;
 
+        // Zurueckgegeben wird, was der Aufrufer uebergeben hat, und nicht,
+        // was in der Zeile steht: lag derselbe Inhalt schon oeffentlich,
+        // ist er es weiter, und dieses `file` sagt dann „privat". Ein
+        // zweites Lesen aus dem Speicher waere die genauere Antwort und
+        // eine Datenbankrunde fuer eine Angabe, die kein Aufrufer benutzt —
+        // ausgeliefert wird nach der Zeile, nicht nach diesem Wert. Wer ihn
+        // je braucht, holt die Datei mit `fetch`.
         tracing::info!(
             key = %file.key,
             art = kind.as_mime(),

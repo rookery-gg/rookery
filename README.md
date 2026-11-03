@@ -144,7 +144,28 @@ pnpm -r typecheck
 pnpm build
 ```
 
-Starten, ohne Datenbank:
+`ROOKERY_FILE_URL_SECRET` ist der einzige Wert, ohne den der Server **nicht
+startet**. Er signiert die Adressen privater Dateien, und ohne ihn gäbe es
+keine kleinere Fassung, die noch funktioniert — nur eine, in der sich
+Dateien hochladen und nie wieder lesen lassen. Erzeugt wird er nicht: ein je
+Prozess gewürfeltes Geheimnis ließe zwei Knoten einander die Adressen nicht
+glauben, und das sieht im Betrieb nach „manchmal 404" aus. Auf allen Knoten
+derselbe Wert, erzeugt mit `openssl rand -hex 32`.
+
+Also einmal erzeugen und dann behalten, nicht bei jedem Start neu:
+
+```bash
+# `.env` steht in .gitignore; das Geheimnis landet nicht im Repo.
+[ -f .env ] || echo "ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32)" > .env
+set -a; . ./.env; set +a
+```
+
+Das `[ -f .env ]` ist der Punkt: ein zweiter Lauf erzeugt nichts Neues. Ein
+`ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32)` im Startbefehl selbst
+würfelt dagegen bei jedem Aufruf — und dann sind nach einem Neustart alle
+ausgegebenen Adressen wertlos, mit zwei Knoten schon ohne Neustart.
+
+Starten, ohne Datenbank — das Geheimnis kommt aus der Umgebung:
 
 ```bash
 ROOKERY_NODE_ID=1 cargo run -p rookery-server

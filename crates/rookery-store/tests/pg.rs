@@ -1246,6 +1246,7 @@ async fn eine_datei_ueberlebt_den_weg_durch_die_bytea_spalte() {
         key: FileKey::from_content(&inhalt),
         kind: FileKind::Png,
         bytes: inhalt.clone(),
+        public_delivery: true,
     };
 
     assert!(store.by_key(&datei.key).await.unwrap().is_none());
@@ -1277,6 +1278,7 @@ async fn derselbe_inhalt_zweimal_ist_in_postgres_kein_konflikt() {
         key: FileKey::from_content(b"dieselben Bytes"),
         kind: FileKind::Webp,
         bytes: b"dieselben Bytes".to_vec(),
+        public_delivery: true,
     };
     store.put(datei.clone()).await.unwrap();
     store.put(datei.clone()).await.unwrap();
@@ -1303,6 +1305,79 @@ async fn derselbe_inhalt_zweimal_ist_in_postgres_kein_konflikt() {
 }
 
 #[tokio::test]
+async fn die_auslieferungsregel_steht_in_der_zeile_und_gewinnt_nach_oeffentlich() {
+    // Zwei Dinge auf einmal, weil sie dasselbe sind: `public_delivery`
+    // kommt unveraendert aus der Spalte zurueck — ohne das koennte die
+    // Auslieferungsroute nicht entscheiden, ob sie eine Signatur verlangt
+    // —, und ein zweites Ablegen derselben Bytes verschiebt die Regel nur
+    // nach oeffentlich.
+    //
+    // Die Richtung ist die Entscheidung: umgekehrt koennte jemand einem
+    // Serverlogo die oeffentliche Auslieferung nehmen, indem er dieselben
+    // Bytes als Anhang schickt, und jede Einladungsseite waere kaputt.
+    let db = db!("dateien_auslieferung");
+    let store = db.files();
+
+    let inhalt = b"ein Anhang".to_vec();
+    let privat = StoredFile {
+        key: FileKey::from_content(&inhalt),
+        kind: FileKind::Jpeg,
+        bytes: inhalt,
+        public_delivery: false,
+    };
+    let oeffentlich = StoredFile {
+        public_delivery: true,
+        ..privat.clone()
+    };
+
+    store.put(privat.clone()).await.unwrap();
+    assert_eq!(
+        store.by_key(&privat.key).await.unwrap(),
+        Some(privat.clone()),
+        "privat abgelegt, privat zurueck",
+    );
+
+    // Privat, dann oeffentlich: die Zeile wird oeffentlich.
+    store.put(oeffentlich.clone()).await.unwrap();
+    assert_eq!(
+        store.by_key(&privat.key).await.unwrap(),
+        Some(oeffentlich.clone()),
+    );
+
+    // Oeffentlich, dann privat: die Zeile bleibt oeffentlich.
+    store.put(privat.clone()).await.unwrap();
+    assert_eq!(store.by_key(&privat.key).await.unwrap(), Some(oeffentlich),);
+
+    // Und es ist die ganze Zeit eine Zeile: ON CONFLICT, nicht INSERT.
+    let zeilen: i64 = sqlx::query_scalar("SELECT count(*) FROM files")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(zeilen, 1, "drei Uploads, eine Zeile");
+
+    // Der Standardwert der Spalte ist fuer die Zeilen **vor** dieser
+    // Migration da, und die waren alle Logos oder Banner. Ein Insert
+    // ohne die Spalte muss darum oeffentlich ergeben; schriebe der Code
+    // sie je nicht mehr, waere das Ergebnis "oeffentlich" und nicht
+    // "privat", und das ist die harmlosere Richtung.
+    sqlx::query("INSERT INTO files (key, content_type, bytes) VALUES ($1, $2, $3)")
+        .bind(FileKey::from_content(b"vor der Migration").as_str())
+        .bind("image/png")
+        .bind(b"vor der Migration".to_vec())
+        .execute(db.store.pool())
+        .await
+        .unwrap();
+    let alt = store
+        .by_key(&FileKey::from_content(b"vor der Migration"))
+        .await
+        .unwrap()
+        .expect("gefunden");
+    assert!(alt.public_delivery);
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
 async fn loeschen_sagt_ob_es_die_datei_gab() {
     // `delete` benutzt heute kein Aufrufer — der Durchlauf, der
     // unreferenzierte Bytes aufraeumt, kommt mit den Anhaengen. Geprueft
@@ -1316,6 +1391,7 @@ async fn loeschen_sagt_ob_es_die_datei_gab() {
         key: FileKey::from_content(b"zum Loeschen"),
         kind: FileKind::Gif,
         bytes: b"zum Loeschen".to_vec(),
+        public_delivery: true,
     };
     assert!(!store.delete(&datei.key).await.unwrap(), "gab es nie");
 

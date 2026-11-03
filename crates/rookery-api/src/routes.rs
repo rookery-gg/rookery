@@ -1355,25 +1355,97 @@ where
 
 // ── Dateien ──────────────────────────────────────────────────────────────
 
+/// Die beiden Angaben, die eine Adresse zu einer signierten machen.
+///
+/// Beide als `String` und nicht als Zahl: ein `exp=heute` soll nicht die
+/// Extraktion scheitern lassen, sonst antwortete die Route auf eine
+/// unbrauchbare Signatur mit `400` und auf eine fehlende mit `404` — und
+/// dieser Unterschied waere wieder ein Hinweis darauf, dass es die Datei
+/// gibt. Umgerechnet wird im Handler, und jeder Fehler dabei fuehrt in
+/// denselben `404` wie alles andere.
+#[derive(serde::Deserialize)]
+struct FileSignatureQuery {
+    #[serde(default)]
+    exp: Option<String>,
+    #[serde(default)]
+    sig: Option<String>,
+}
+
 /// Liefert eine hochgeladene Datei aus.
 ///
-/// **Ohne Anmeldung**, und das ist eine Entscheidung und kein Versehen: ein
-/// `<img src="...">` schickt keinen `Authorization`-Kopf, und ein Cookie gibt
-/// es nicht — Rookery authentifiziert mit Bearer-Token. Ein Logo hinter einer
-/// Anmeldung muesste der Client also selbst laden, in Bytes verwandeln und
-/// als `blob:`-Adresse einsetzen; das kostet den Zwischenspeicher des
-/// Browsers und bringt nichts ein.
+/// # Oeffentlich oder signiert — und warum das an der Datei haengt
 ///
-/// Was Zugriff gibt, ist die Kenntnis des 256-Bit-Inhalts-Hashes — zu raten
-/// ist der nicht —, und ein Serverlogo sieht ohnehin jeder, der den Server
-/// sieht. Fuer Anhaenge, die wirklich privat sind, braucht es kurzlebig
-/// signierte Adressen und eine eigene Domaene, damit ein ausgeliefertes
-/// Dokument nicht im Ursprung der Anwendung landet
-/// (`rookery-docs/docs/08-sicherheit-recht.md`, §8.3). Das ist dann eine
-/// eigene Entscheidung und keine Verschaerfung dieser.
+/// Diese **eine** Route liefert beides aus. Ein Serverlogo und ein
+/// Serverbanner gehen **ohne Anmeldung und ohne Signatur** heraus, und das
+/// ist eine Entscheidung und kein Versehen: ein `<img src="...">` schickt
+/// keinen `Authorization`-Kopf, Cookies gibt es in Rookery nicht, und ein
+/// Logo sieht ohnehin jeder, der den Server sieht — auf der
+/// Einladungsseite auch, wer ihn nicht sieht.
+///
+/// Alles andere braucht `?exp=<ms>&sig=<hmac>`. Ob eine Datei zu „alles
+/// andere" gehoert, steht an der Datei und nicht an der Route
+/// (`rookery_files::FilePurpose::public_delivery`). Die Route
+/// signaturpflichtig zu machen waere kein Fortschritt: ein Logo, das nur
+/// mit einer Adresse laedt, die in Minuten ablaeuft, bricht jede
+/// Einladungsseite und jeden Zwischenspeicher.
+///
+/// # Was die Signatur kostet und was sie nicht kauft
+///
+/// Das gehoert hierher und nicht in einen Werbetext, weil es sonst als
+/// „Rechtepruefung" gelesen wird:
+///
+/// * **Sie ist weitergebbar.** Wer die Adresse hat, liest die Datei bis zum
+///   Ablauf, auch ohne Mitgliedschaft. Geprueft wird dort, wo die Adresse
+///   ausgegeben wird, nicht hier. Dieselbe Zusage macht Discord auch.
+/// * **`immutable` bleibt richtig, kostet aber je Zeitfenster eine Kopie.**
+///   Der Inhalt unter einem Schluessel kann sich nicht aendern, die Adresse
+///   aendert sich aber mit `exp` — ein Zwischenspeicher haelt damit je
+///   Fenster einen Eintrag fuer dieselben Bytes. Der Tausch ist bewusst:
+///   kurzes Fenster heisst wenig Schaden bei einer weitergegebenen Adresse
+///   und viele Eintraege, langes umgekehrt.
+/// * **Die eigene, Cookie-lose Auslieferungsdomaene fehlt.** Sie gehoert
+///   zur Entscheidung (`rookery-docs/docs/08-sicherheit-recht.md`, §8.3):
+///   eine ausgelieferte Datei soll nicht im Ursprung der Anwendung landen.
+///   Das ist aber eine Betriebsfrage — zweites Zertifikat, zweiter Name im
+///   Compose-Stack, CORS — und auf der Maschine, auf der dieser Schritt
+///   entstand, nicht pruefbar, weil dort keine Container-Laufzeit laeuft.
+///   Benannte Luecke; solange sie offen ist, traegt
+///   `default-src 'none'; sandbox` den Rest.
+/// * **Kein Orakel mehr fuer private Dateien, weiter eines fuer
+///   oeffentliche.** Weil der Schluessel der Inhalt ist, konnte bisher
+///   jeder, der eine Datei besitzt, pruefen, ob sie in dieser Rookery schon
+///   einmal hochgeladen wurde. Fuer Logos bleibt das so — die sind
+///   oeffentlich.
+///
+/// **Verworfen: die Datei durch eine gepruefte Route mit Bearer-Token
+/// ausliefern.** Ehrlicher, weil dann wirklich Rechte gelten und die
+/// Adresse nicht weitergebbar ist. Aber `<img src>` kann sie nicht
+/// aufrufen: der Client muesste jedes Bild per `fetch` holen, in einen Blob
+/// legen und eine `blob:`-Adresse setzen. Das bricht den Zwischenspeicher
+/// des Browsers vollstaendig und laedt jedes Bild bei jedem Seitenaufbau
+/// neu — bei einer Bildergalerie in einem Kanal der Unterschied zwischen
+/// benutzbar und nicht.
+///
+/// # Warum `404` und nicht `403`
+///
+/// Eine fehlende, abgelaufene oder falsche Signatur gibt **genau dieselbe**
+/// Antwort wie ein Schluessel, den niemand abgelegt hat: `404` mit
+/// demselben `problem+json` und demselben `code`. Das ist nicht nur die
+/// Hausregel „404 statt 403, damit die Antwort nicht verraet, dass es die
+/// Sache gibt" — hier ist es der halbe Zweck der Uebung. Wer einen
+/// Schluessel bilden kann, hat die Bytes; was ein `403` ihm sagen wuerde,
+/// ist „diese Bytes liegen in dieser Rookery", und genau diese Frage soll
+/// unbeantwortbar werden. Ein eigener Fehlercode fuer „Signatur
+/// abgelaufen" waere dasselbe Orakel in hoeflicher Form.
+///
+/// Der Client braucht die Auskunft auch nicht: `exp` steht in der Adresse,
+/// die er selbst haelt — er sieht am eigenen Wert, dass sie alt ist, und
+/// holt eine neue. Warum eine Signatur wirklich scheiterte, steht im
+/// Protokoll des Servers.
 async fn file<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     Path(raw): Path<String>,
+    Query(signatur): Query<FileSignatureQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError>
 where
@@ -1403,6 +1475,42 @@ where
         .fetch(&key)
         .await?
         .ok_or_else(|| Error::not_found("Datei"))?;
+
+    // Die Signaturpruefung steht **vor** dem ETag und dem 304: sonst
+    // bekaeme eine Anfrage ohne Signatur mit passendem `If-None-Match` ein
+    // 304, und damit die Auskunft, dass die Datei existiert und sich nicht
+    // geaendert hat.
+    if !datei.public_delivery {
+        // Die Uhr ist hier die des Systems und nicht die eingesteckte `C`:
+        // die gehoert dem Anmeldedienst, und sie von aussen erreichbar zu
+        // machen waere eine Aenderung an `rookery-auth` fuer eine Zeile.
+        // Was damit nicht pruefbar ist, ist das Ablaufen in der Zukunft —
+        // das prueft der Test der Signatur selbst, dem die Zeit ein
+        // Parameter ist.
+        let jetzt = rookery_auth::SystemClock.now_ms();
+        let gueltig = match (signatur.exp.as_deref(), signatur.sig.as_deref()) {
+            (Some(exp), Some(sig)) => match exp.parse::<u64>() {
+                Ok(exp) => state.file_signer.verify(&key, exp, sig, jetzt),
+                // Ein `exp`, das keine Zahl ist, ist keine abgelaufene
+                // Signatur, sondern gar keine.
+                Err(_) => Err(rookery_files::SignatureError::Mismatch),
+            },
+            // Nur eine der beiden Angaben ist dasselbe wie keine.
+            _ => Err(rookery_files::SignatureError::Mismatch),
+        };
+        if let Err(e) = gueltig {
+            // Auf `debug` und nicht auf `warn`: eine abgelaufene Adresse ist
+            // der Normalfall eines Clients, der sie zu lange gehalten hat,
+            // und ein Protokoll, das bei jedem alten Bild warnt, wird nicht
+            // gelesen.
+            tracing::debug!(
+                key = %key,
+                fehler = %e,
+                "Datei ohne gueltige Signatur angefragt",
+            );
+            return Err(Error::not_found("Datei").into());
+        }
+    }
 
     // Der ETag **ist** der Schluessel, also der Hash des Inhalts. Ein
     // schwacher ETag oder ein Zeitstempel waere hier schlechter: beides

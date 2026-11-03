@@ -50,6 +50,7 @@ fn file_from_row(row: &PgRow) -> Result<StoredFile, Error> {
     let key: String = row.try_get("key").map_err(lesefehler)?;
     let content_type: String = row.try_get("content_type").map_err(lesefehler)?;
     let bytes: Vec<u8> = row.try_get("bytes").map_err(lesefehler)?;
+    let public_delivery: bool = row.try_get("public_delivery").map_err(lesefehler)?;
 
     Ok(StoredFile {
         // Auch der Weg aus der Datenbank fuehrt durch die Pruefung. Ein
@@ -60,27 +61,41 @@ fn file_from_row(row: &PgRow) -> Result<StoredFile, Error> {
             .map_err(|_| Error::internal(format!("unbrauchbarer Schluessel {key} in files.key")))?,
         kind: kind_from_mime(&content_type)?,
         bytes,
+        public_delivery,
     })
 }
 
 #[async_trait]
 impl FileStore for PgFileStore {
     async fn put(&self, file: StoredFile) -> Result<(), Error> {
-        // ON CONFLICT DO NOTHING und nicht DO UPDATE: bei gleichem
-        // Schluessel sind die Bytes gleich — das ist die Zusage des
-        // Inhalts-Hashes —, ein Schreiben waere also Arbeit ohne Wirkung.
-        // Und `created_at` soll der erste Upload bleiben.
+        // Fast DO NOTHING: bei gleichem Schluessel sind die Bytes gleich —
+        // das ist die Zusage des Inhalts-Hashes —, ein Schreiben waere
+        // also Arbeit ohne Wirkung, und `created_at` soll der erste Upload
+        // bleiben.
+        //
+        // Das eine Feld, bei dem ein zweiter Upload etwas aendern **muss**,
+        // ist `public_delivery`, und nur in einer Richtung: nach
+        // oeffentlich. Die `WHERE`-Bedingung ist dabei nicht Zierde — ohne
+        // sie wuerde jeder weitere Upload derselben Bytes die Zeile
+        // schreiben, auch wenn sich nichts aendert, und das waere bei einem
+        // wiederholten Logo-Upload eine neue Zeilenfassung fuer nichts.
+        // Dass ein privater Upload eine oeffentliche Zeile **nicht**
+        // zurueckdreht, ist die Entscheidung, die in
+        // `rookery_files::FileStore::put` begruendet steht.
         //
         // Kein vorheriges SELECT: zwei gleichzeitige Uploads desselben
         // Bildes wuerden sich zwischen Pruefen und Schreiben ueberholen,
         // und der zweite bekaeme 23505 statt eines Erfolgs.
         sqlx::query(
-            "INSERT INTO files (key, content_type, bytes) VALUES ($1, $2, $3)
-             ON CONFLICT (key) DO NOTHING",
+            "INSERT INTO files (key, content_type, bytes, public_delivery)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (key) DO UPDATE SET public_delivery = true
+             WHERE NOT files.public_delivery AND excluded.public_delivery",
         )
         .bind(file.key.as_str())
         .bind(file.kind.as_mime())
         .bind(&file.bytes)
+        .bind(file.public_delivery)
         .execute(&self.pool)
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
@@ -88,11 +103,13 @@ impl FileStore for PgFileStore {
     }
 
     async fn by_key(&self, key: &FileKey) -> Result<Option<StoredFile>, Error> {
-        let row = sqlx::query("SELECT key, content_type, bytes FROM files WHERE key = $1")
-            .bind(key.as_str())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        let row = sqlx::query(
+            "SELECT key, content_type, bytes, public_delivery FROM files WHERE key = $1",
+        )
+        .bind(key.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
         row.as_ref().map(file_from_row).transpose()
     }
 

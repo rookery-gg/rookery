@@ -14,6 +14,11 @@
 //! - **Verweise.** Dass ein Server dieses Logo hat, steht in seiner Zeile
 //!   und nicht hier. Diese Kiste kennt nur Bytes unter einem Hash — darum
 //!   kennt sie auch keine Snowflakes und keine Mitgliedschaft.
+//! - **Wer eine private Datei lesen darf.** [`sign`] rechnet eine Signatur
+//!   und prueft sie; dass vor dem Ausgeben einer signierten Adresse ein
+//!   Recht geprueft wird, ist Sache des Aufrufers. Diese Kiste kennt keine
+//!   Nutzer, und eine halbe Rechtepruefung hier waere schlechter als
+//!   keine.
 //! - **Bildbearbeitung.** Keine Groessenaenderung, keine Vorschaubilder,
 //!   kein Umkodieren. Das verlangt einen Dekoder im Annahmepfad, und der
 //!   waere die groesste Angriffsflaeche des ganzen Uploads; bis dahin
@@ -28,10 +33,12 @@
 #![warn(missing_docs)]
 
 pub mod model;
+pub mod sign;
 pub mod store;
 
 mod service;
 
 pub use model::{sniff, FileKey, FileKind, FilePurpose, StoredFile};
 pub use service::Files;
+pub use sign::{SignatureError, UrlSigner};
 pub use store::{FileStore, MemoryFileStore};

@@ -11,6 +11,12 @@
 //! Prozesses — ein Gateway allein koennte sich anmelden und Kanaele lesen,
 //! bekaeme aber kein `DISPATCH`.
 //!
+//! `ROOKERY_FILE_URL_SECRET` ist der einzige Wert, ohne den dieser Prozess
+//! **nicht startet**. Er signiert die Adressen privater Dateien, und ohne
+//! ihn gibt es keine kleinere Fassung, die noch funktioniert — nur eine, in
+//! der sich Dateien hochladen und nie wieder lesen lassen. Die Begruendung
+//! steht bei der Stelle, die abbricht.
+//!
 //! Drei Werte, drei unabhaengige Entscheidungen, und sie haben nichts
 //! miteinander zu tun: in PostgreSQL liegt, was dauerhaft ist
 //! (`ROOKERY_DATABASE_URL`), in Redis, was Sekunden ueberbrueckt
@@ -220,6 +226,34 @@ where
     // Zwischenspeicher im Dienst nicht mehr.
     let dateien = Arc::new(Files::new(files));
 
+    // Das Geheimnis fuer die Adressen privater Dateien. **Hier wird
+    // abgebrochen und nicht gewarnt**, anders als bei Datenbank, Redis und
+    // NATS, und der Unterschied hat einen Grund: dort bleibt ohne den Wert
+    // eine kleinere, aber vollstaendige Anlage uebrig — alles im
+    // Arbeitsspeicher, ein Prozess. Ohne dieses Geheimnis dagegen gibt es
+    // keine Fassung, in der private Dateien funktionieren: sie liessen sich
+    // hochladen und nie wieder lesen, und das faellt erst beim ersten
+    // Anhang auf.
+    //
+    // Und erzeugt wird es nicht. Ein je Prozess gewuerfeltes Geheimnis
+    // bricht „kein Zustand im Prozess, der auch zwischen Knoten gelten
+    // muss": der erste Knoten gibt eine signierte Adresse heraus, der
+    // Lastverteiler schickt den Abruf zum zweiten, und der kennt die
+    // Signatur nicht. Das sieht nach „manchmal 404" aus und ist in der
+    // Entwicklung mit einem Prozess unsichtbar.
+    let file_signer = {
+        let roh = cfg.file_url_secret.as_deref().ok_or_else(|| {
+            "ROOKERY_FILE_URL_SECRET fehlt. Der Wert signiert die Adressen privater \
+             Dateien, muss auf allen Knoten derselbe sein und laesst sich mit \
+             `openssl rand -hex 32` erzeugen."
+                .to_owned()
+        })?;
+        Arc::new(
+            rookery_files::UrlSigner::new(roh.as_bytes())
+                .map_err(|e| format!("ROOKERY_FILE_URL_SECRET: {e}"))?,
+        )
+    };
+
     let chat = Arc::new(Chat::new(
         speicher,
         auth.ids_shared(),
@@ -231,6 +265,7 @@ where
         Arc::clone(&auth),
         Arc::clone(&chat),
         dateien,
+        file_signer,
     ));
     // Dieselbe lesende Haelfte, die der Dienst benutzt, und nicht der Dienst
     // selbst: das Gateway ist reiner Downstream und bekommt nichts, womit

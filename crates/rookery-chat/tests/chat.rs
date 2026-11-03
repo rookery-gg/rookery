@@ -461,15 +461,24 @@ async fn unbrauchbarer_text_wird_abgelehnt() {
 
     // Nullbreitenverbinder sind im Text erlaubt — sonst zerfaellt jede
     // Emoji-Familie in Einzelpersonen.
-    assert!(chat
-        .send_message(
-            kanal.id,
-            a,
-            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
-            ""
-        )
-        .await
-        .is_ok());
+    //
+    // Geprueft wird nicht nur, dass es durchgeht, sondern dass **genau
+    // dieselben** Zeichen zurueckkommen. Das ist die Naht, auf der das
+    // Auswahlfeld im Client sitzt: es setzt zusammengesetzte Folgen in
+    // den Text — Verbinder, Variationsselektor, Hautton, Keycap,
+    // Regionalindikatoren —, und jede davon ist kaputt, wenn der Server
+    // ein Zeichen daraus wegnimmt. Ein `is_ok` allein hiesse nur, dass
+    // er nicht nein sagt.
+    for folge in [
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", // Familie
+        "\u{2764}\u{fe0f}",                            // Herz mit Variationsselektor
+        "\u{1f44d}\u{1f3fd}",                          // Daumen mit Hautton
+        "\u{0023}\u{fe0f}\u{20e3}",                    // Rautezeichen als Keycap
+        "\u{1f1e9}\u{1f1ea}",                          // Flagge aus zwei Indikatoren
+    ] {
+        let m = chat.send_message(kanal.id, a, folge, "").await.unwrap();
+        assert_eq!(m.content, folge, "{folge:?}");
+    }
 }
 
 #[tokio::test]

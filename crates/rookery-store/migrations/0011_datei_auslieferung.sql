@@ -1,0 +1,37 @@
+-- Wie eine Datei ausgeliefert werden darf: oeffentlich oder nur mit einer
+-- kurzlebig signierten Adresse.
+--
+-- Die Auslieferungsroute GET /api/v1/files/{key} hat nur den Schluessel. Ob
+-- er zu einem Serverlogo gehoert, das jede Einladungsseite in ein <img>
+-- stellt, oder zu einem Anhang in einem Kanal, den eine Rechte-Ueberschreibung
+-- verbirgt, laesst sich dem Schluessel nicht ansehen -- er ist der SHA-256 des
+-- Inhalts und sonst nichts. Eine signaturpflichtige Route waere darum kein
+-- Fortschritt, sondern ein Rueckschritt: ein Logo, das nur mit Signatur laedt,
+-- bricht jede Einladungsseite und jeden Zwischenspeicher. Also haengt die
+-- Entscheidung am Zweck des Uploads, und der Zweck muss dafuer in der Zeile
+-- stehen.
+--
+-- Das ist **kein** Widerspruch zu 0005_files.sql, wo eine Spalte "wozu
+-- gehoert diese Datei" ausdruecklich abgelehnt wurde. Dort ging es um einen
+-- Besitzer -- welcher Server, welcher Nutzer, welche Nachricht --, und der
+-- waere falsch, weil zwei Server dieselbe Zeile teilen koennen. Hier steht
+-- kein Besitzer, sondern eine Auslieferungsregel: "diese Bytes duerfen ohne
+-- Signatur heraus". Der Verweis geht weiter von der Gilde zur Datei.
+--
+-- Verworfen: die Frage beim Ausliefern an die Verweistabellen stellen ("ist
+-- dieser Schluessel irgendwo ein Serverlogo oder ein Banner?"). Das waere die
+-- genauere Antwort, weil sie dem Verweis folgt statt ihn zu verdoppeln,
+-- kostet aber eine zweite Abfrage bei jedem Abruf und mit jedem neuen
+-- oeffentlichen Zweck eine weitere Tabelle in derselben Abfrage.
+--
+-- DEFAULT true ist fuer die vorhandenen Zeilen und nur fuer die: alles, was
+-- vor dieser Migration hochgeladen wurde, war ein Logo oder ein Banner, also
+-- oeffentlich. Der Code schreibt die Spalte danach immer ausdruecklich.
+--
+-- Die Regel bei einem zweiten Upload desselben Inhalts steht im Kommentar von
+-- rookery_files::FileStore::put und in PgFileStore::put: oeffentlich gewinnt.
+-- Umgekehrt koennte jemand einem Serverlogo die oeffentliche Auslieferung
+-- nehmen, indem er dieselben Bytes als Anhang schickt.
+
+ALTER TABLE files
+    ADD COLUMN public_delivery boolean NOT NULL DEFAULT true;
