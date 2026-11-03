@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, Message, Overwrite, Role};
+use crate::model::{Channel, Guild, GuildMember, Message, Overwrite, Role};
 use crate::relationship::Relationship;
 
 /// Wen ein Ereignis betrifft.
@@ -58,6 +58,62 @@ pub enum Event {
     ChannelUpdate(Channel),
     /// Der Kanal wurde geloescht.
     ChannelDelete(Channel),
+    /// Ein Mitglied ist dazugekommen.
+    ///
+    /// Traegt die **ganze** Mitgliedschaft und nicht nur die ID, damit die
+    /// Mitgliederliste eines Clients ohne REST-Nachfrage vollstaendig wird.
+    /// Den Namen holt er sich davon nicht — dieser Dienst kennt keine
+    /// Nutzer, nur IDen —, aber den Beitrittszeitpunkt und einen etwaigen
+    /// Timeout schon.
+    ///
+    /// Geht an die **Gilde** und nicht an den Beitretenden: der bekommt
+    /// [`Event::GuildCreate`], weil er das Gilden-Subject noch nicht hoert.
+    /// Zwei Ereignisse fuer einen Beitritt, und das ist kein Doppel — sie
+    /// sagen Verschiedenes: „hier ist ein neuer Server" gegen „hier ist ein
+    /// neues Mitglied".
+    MemberAdd(GuildMember),
+    /// An einer Mitgliedschaft hat sich etwas geaendert — heute ist das
+    /// genau der Timeout.
+    ///
+    /// Traegt die ganze Mitgliedschaft, aus demselben Grund wie
+    /// [`Event::RoleUpdate`]: welches Feld sich geaendert hat, interessiert
+    /// keinen Empfaenger, und ein Teilstueck muesste er gegen einen Stand
+    /// verrechnen, den er nach einem verpassten Ereignis nicht mehr hat.
+    ///
+    /// **Nicht** die Rollen. Die haben ihr eigenes
+    /// [`Event::MemberRolesUpdate`], weil sie eine vollstaendige Liste
+    /// tragen und nicht eine Mitgliedschaft — und weil ein Client sie
+    /// anders einsortiert.
+    MemberUpdate(GuildMember),
+    /// Ein Mitglied ist weg: verlassen, gekickt oder gebannt.
+    ///
+    /// **Ein** Ereignis fuer alle drei, weil der Empfaenger in allen drei
+    /// Faellen dasselbe tut: die Zeile aus der Mitgliederliste nehmen. Drei
+    /// Ereignisse mit gleicher Wirkung waeren drei Namen fuer einen Vorgang
+    /// — und beim Ban waere der Name selbst eine Auskunft an alle
+    /// Mitglieder darueber, dass jemand gebannt wurde. Der Grund steht in
+    /// der Ban-Liste, und die liest nur, wer den Server verwaltet.
+    ///
+    /// Geht an **zwei** Empfaengerkreise, und das ist kein Sonderfall,
+    /// sondern dieselbe Tatsache aus zwei Richtungen: an die Gilde
+    /// ([`Envelope::to_guild`]), damit die Mitgliederliste stimmt, und an
+    /// den Betroffenen ([`Envelope::to_user`]), damit er den Server aus
+    /// seiner Liste nimmt. Das zweite ist noetig, weil er das
+    /// Gilden-Subject nach dem Entfernen nicht mehr lange hoert — ein
+    /// Client, der es nur von dort erfuehre, zeigte einen Server, in dem er
+    /// nichts mehr tun darf.
+    ///
+    /// Darum leitet `subject()` das Subject hier aus dem
+    /// **Empfaengerkreis** ab und nicht aus dem Ereignis, anders als bei
+    /// [`Event::RelationshipDelete`] und [`Event::ChannelSettingsUpdate`]:
+    /// dort ist genau ein Empfaenger richtig und jeder andere ein Fehler,
+    /// hier sind **beide** Umschlaege gewollt.
+    MemberRemove {
+        /// Aus welcher Gilde.
+        guild_id: Snowflake,
+        /// Welches Mitglied.
+        user_id: Snowflake,
+    },
     /// Eine Rolle ist entstanden.
     RoleCreate(Role),
     /// Eine Rolle hat sich geaendert: Name, Farbe, Position oder Rechte.

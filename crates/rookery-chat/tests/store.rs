@@ -11,10 +11,10 @@
 //! beobachtet.
 
 use rookery_chat::store::{
-    GuildStore as _, MemoryGuildStore, MemoryOverwriteStore, MemoryRoleStore, OverwriteStore as _,
-    RoleStore as _,
+    BanStore as _, GuildStore as _, InviteStore as _, MemoryBanStore, MemoryGuildStore,
+    MemoryInviteStore, MemoryOverwriteStore, MemoryRoleStore, OverwriteStore as _, RoleStore as _,
 };
-use rookery_chat::{Guild, Overwrite, OverwriteKind, Permissions, Role};
+use rookery_chat::{Ban, Guild, Invite, Overwrite, OverwriteKind, Permissions, Role};
 use rookery_id::{Generator, Snowflake};
 
 fn ids() -> Generator {
@@ -300,6 +300,7 @@ async fn die_mitgliederliste_ist_nach_user_id_sortiert() {
                 description: String::new(),
                 icon: None,
                 banner: None,
+                rules: String::new(),
             })
             .await
             .unwrap();
@@ -326,4 +327,250 @@ async fn die_mitgliederliste_ist_nach_user_id_sortiert() {
     );
     assert_eq!(store.members(andere).await.unwrap().len(), 1);
     assert!(store.members(g.next_id()).await.unwrap().is_empty());
+}
+
+// ── Verwaltung: Inhaber, Regeln, Auszeit, Sperren, Einladungen ───────────────
+
+/// Ein Server mit genau diesem Inhaber, sonst leer.
+///
+/// `guild` und nicht `gilde`: kein neuer Code heisst so, auch kein
+/// Testhelfer. Die `gilde_id`-Namen darueber sind der Bestand dieser Datei
+/// und werden nicht in einem Durchgang mitgezogen -- das waere ein Diff
+/// quer durch jede parallele Arbeit an ihr.
+fn guild(id: Snowflake, owner_id: Snowflake) -> Guild {
+    Guild {
+        id,
+        name: "Die Kraehen".to_owned(),
+        owner_id,
+        description: String::new(),
+        icon: None,
+        banner: None,
+        rules: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn inhaber_und_regeln_werden_gesetzt_und_nicht_erfunden() {
+    let g = ids();
+    let alt = g.next_id();
+    let neu = g.next_id();
+    let gilde_id = g.next_id();
+    let store = MemoryGuildStore::new();
+    store.insert(guild(gilde_id, alt)).await.unwrap();
+
+    let nach = store.set_owner(gilde_id, neu).await.unwrap();
+    assert_eq!(nach.owner_id, neu);
+    assert_eq!(store.by_id(gilde_id).await.unwrap().unwrap().owner_id, neu);
+
+    let nach = store.set_rules(gilde_id, "Sei freundlich.").await.unwrap();
+    assert_eq!(nach.rules, "Sei freundlich.");
+    // Und leer heisst wieder „keine Regeln" und nicht „ein leerer Absatz":
+    // an dieser Unterscheidung haengt in `join_guild`, ob ueberhaupt eine
+    // Zustimmung verlangt wird.
+    assert!(store
+        .set_rules(gilde_id, "")
+        .await
+        .unwrap()
+        .rules
+        .is_empty());
+
+    // Auf eine Gilde, die es nicht gibt, 404 — und nicht stillschweigend
+    // eine anlegen.
+    for e in [
+        store.set_owner(g.next_id(), neu).await.unwrap_err(),
+        store.set_rules(g.next_id(), "x").await.unwrap_err(),
+    ] {
+        assert_eq!(e.status().as_u16(), 404, "{e}");
+    }
+}
+
+#[tokio::test]
+async fn eine_auszeit_steht_in_der_mitgliedschaft_und_legt_keine_an() {
+    let g = ids();
+    let besitzer = g.next_id();
+    let fremder = g.next_id();
+    let gilde_id = g.next_id();
+    let store = MemoryGuildStore::new();
+    store.insert(guild(gilde_id, besitzer)).await.unwrap();
+    store.add_member(gilde_id, besitzer).await.unwrap();
+
+    let bis = 1_767_225_600_000 + 60_000;
+    let member = store
+        .set_timeout(gilde_id, besitzer, Some(bis))
+        .await
+        .unwrap();
+    assert_eq!(member.timeout_until_ms, Some(bis));
+    assert!(member.timed_out_at(bis - 1));
+    // Genau zum Ablauf ist sie vorbei und nicht erst danach: `>` und nicht
+    // `>=`, damit „bis jetzt" nicht noch eine Millisekunde laenger gilt.
+    assert!(!member.timed_out_at(bis));
+
+    // Der Beitrittszeitpunkt bleibt, was er war — eine Auszeit ist keine
+    // neue Mitgliedschaft. Genau darum ist sie ein Zeitstempel in der Zeile
+    // und nicht ein Hinauswurf mit Wiederaufnahme: so behaelt sie Rollen und
+    // Beitrittsdatum.
+    let gelesen = store.member(gilde_id, besitzer).await.unwrap().unwrap();
+    assert_eq!(gelesen, member);
+
+    // Aufheben heisst `None` und nicht „in die Vergangenheit setzen".
+    let frei = store.set_timeout(gilde_id, besitzer, None).await.unwrap();
+    assert_eq!(frei.timeout_until_ms, None);
+    assert!(!frei.timed_out_at(0));
+
+    // Und auf eine Mitgliedschaft, die es nicht gibt: 404, und danach ist
+    // sie auch nicht da. Eine Auszeit, die ein Mitglied **anlegt**, waere
+    // ein Beitritt durch die Hintertuer.
+    let e = store
+        .set_timeout(gilde_id, fremder, Some(bis))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status().as_u16(), 404, "{e}");
+    assert!(store.member(gilde_id, fremder).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sperren_ersetzen_sich_und_entbannen_ist_idempotent() {
+    let g = ids();
+    let gilde_id = g.next_id();
+    let urheber = g.next_id();
+    let erster = g.next_id();
+    let zweiter = g.next_id();
+    let store = MemoryBanStore::new();
+
+    let ban = |user_id: Snowflake, grund: &str, zeit: u64| Ban {
+        guild_id: gilde_id,
+        user_id,
+        banned_by: urheber,
+        reason: grund.to_owned(),
+        created_at_ms: zeit,
+    };
+
+    store.insert(ban(erster, "Spam", 1_000)).await.unwrap();
+    store.insert(ban(zweiter, "", 2_000)).await.unwrap();
+
+    assert_eq!(
+        store.by_id(gilde_id, erster).await.unwrap(),
+        Some(ban(erster, "Spam", 1_000))
+    );
+    assert!(store.by_id(gilde_id, g.next_id()).await.unwrap().is_none());
+    // Eine Sperre gilt je Server. Dieselbe Nutzer-ID in einer anderen Gilde
+    // ist eine andere Zeile — sonst sperrte ein Server fuer alle.
+    assert!(store.by_id(g.next_id(), erster).await.unwrap().is_none());
+
+    // Neueste zuerst: das ist die Reihenfolge, die die Liste zusagt.
+    let liste = store.for_guild(gilde_id).await.unwrap();
+    assert_eq!(
+        liste.iter().map(|b| b.user_id).collect::<Vec<_>>(),
+        vec![zweiter, erster]
+    );
+
+    // Zweimal sperren ist ein Ersetzen und kein Konflikt: der Aufrufer
+    // kennt den Unterschied nicht und soll ihn nicht kennen muessen.
+    store
+        .insert(ban(erster, "weiter Spam", 3_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.by_id(gilde_id, erster).await.unwrap(),
+        Some(ban(erster, "weiter Spam", 3_000))
+    );
+    assert_eq!(store.for_guild(gilde_id).await.unwrap().len(), 2);
+
+    assert!(store.delete(gilde_id, erster).await.unwrap());
+    // Und noch einmal: `false`, kein Fehler. Wer nicht gesperrt war, ist
+    // danach genauso frei.
+    assert!(!store.delete(gilde_id, erster).await.unwrap());
+    assert!(store.by_id(gilde_id, erster).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn eine_einladung_wird_genau_so_oft_verbraucht_wie_sie_erlaubt() {
+    let g = ids();
+    let gilde_id = g.next_id();
+    let einlader = g.next_id();
+    let store = MemoryInviteStore::new();
+
+    let jetzt = 1_767_225_600_000;
+    let einladung = |code: &str, max_uses: u32, expires_at_ms: Option<u64>| Invite {
+        code: code.to_owned(),
+        guild_id: gilde_id,
+        inviter_id: einlader,
+        max_uses,
+        uses: 0,
+        expires_at_ms,
+        created_at_ms: jetzt,
+    };
+
+    store.insert(einladung("zweimal", 2, None)).await.unwrap();
+    store.insert(einladung("endlos", 0, None)).await.unwrap();
+    store
+        .insert(einladung("abgelaufen", 0, Some(jetzt)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.by_code("zweimal").await.unwrap().map(|i| i.uses),
+        Some(0)
+    );
+    assert!(store.by_code("gibtsnicht").await.unwrap().is_none());
+
+    // Zweimal heisst zweimal, und das dritte Mal ist `None` und kein
+    // dritter Beitritt. Hier sitzt die Regel, auf die es ankommt: zwei
+    // gleichzeitige Beitritte duerfen aus einer Einladung mit einer
+    // Verwendung nicht zwei machen, und darum zaehlt `consume` im selben
+    // Zug, in dem es prueft.
+    assert_eq!(
+        store
+            .consume("zweimal", jetzt)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(1)
+    );
+    assert_eq!(
+        store
+            .consume("zweimal", jetzt)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(2)
+    );
+    assert!(store.consume("zweimal", jetzt).await.unwrap().is_none());
+    // Und die Zeile bleibt stehen, verbraucht: wer den Code eintippt, soll
+    // „aufgebraucht" lesen koennen und nicht „gibt es nicht".
+    assert_eq!(
+        store.by_code("zweimal").await.unwrap().map(|i| i.uses),
+        Some(2)
+    );
+
+    // `max_uses == 0` ist unbegrenzt und nicht „null Mal".
+    for erwartet in 1..=3 {
+        assert_eq!(
+            store
+                .consume("endlos", jetzt)
+                .await
+                .unwrap()
+                .map(|i| i.uses),
+            Some(erwartet)
+        );
+    }
+
+    // Die Grenze des Ablaufs, genau an der Millisekunde: `expires_at_ms`
+    // ist der Augenblick, in dem sie **nicht** mehr gilt.
+    assert_eq!(
+        store
+            .consume("abgelaufen", jetzt - 1)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(1)
+    );
+    assert!(store.consume("abgelaufen", jetzt).await.unwrap().is_none());
+    assert!(store.consume("gibtsnicht", jetzt).await.unwrap().is_none());
+
+    assert_eq!(store.for_guild(gilde_id).await.unwrap().len(), 3);
+
+    assert!(store.delete("endlos").await.unwrap());
+    assert!(!store.delete("endlos").await.unwrap());
+    assert!(store.by_code("endlos").await.unwrap().is_none());
 }

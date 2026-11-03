@@ -141,6 +141,38 @@ impl Interest {
         self.folgen(subject::guild_pattern(id)).await
     }
 
+    /// Gibt eine Gilde wieder her.
+    ///
+    /// Das Gegenstueck zu [`follow_guild`](Self::follow_guild), und es gibt
+    /// es erst jetzt: bis zur Verwaltung konnte eine Mitgliedschaft
+    /// waehrend einer offenen Sitzung nicht verloren gehen, also fiel ein
+    /// Abonnement nur mit der ganzen Sitzung zurueck. Mit Kicken und Bannen
+    /// kann sie es, und ein Abonnement, das ohne Mitgliedschaft
+    /// weiterlaeuft, truege Ereignisse an einen, der sie nicht mehr sehen
+    /// darf.
+    ///
+    /// Nicht gefolgt und doch vergessen ist kein Fehler, sondern nichts:
+    /// der Aufrufer bekommt ein `MemberRemove` unter Umstaenden fuer eine
+    /// Gilde, die diese Sitzung noch nie gehoert hat (zwei Sitzungen
+    /// desselben Nutzers, eine davon jung), und das ist kein Grund, ihm
+    /// einen Fehler zu geben.
+    ///
+    /// Nicht `async`, denn das kommt aus demselben Grund wie
+    /// [`EventBus::unfollow`] ohne `await` aus: das Zuruecknehmen darf nicht
+    /// daran haengen, dass gerade jemand `await` sagen kann.
+    pub fn forget_guild(&mut self, id: Snowflake) {
+        let muster = subject::guild_pattern(id);
+        // `retain` statt `position` + `remove`: es kann nach `folgen` kein
+        // zweites gleiches Muster in der Liste stehen, und wenn doch, dann
+        // soll auch das zweite weg sein, statt beim naechsten `Drop` ein
+        // `unfollow` zu viel abzugeben.
+        let vorher = self.muster.len();
+        self.muster.retain(|m| m != &muster);
+        if self.muster.len() < vorher {
+            self.bus.unfollow(&muster);
+        }
+    }
+
     /// Wie viele Muster. Fuer Tests und Metriken.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -284,5 +316,35 @@ mod tests {
 
         drop(eine);
         assert_eq!(bus.stand(&muster), 0);
+    }
+
+    #[tokio::test]
+    async fn eine_vergessene_gilde_wird_zurueckgegeben_und_nur_einmal() {
+        let bus = Arc::new(ZaehlBus::default());
+        let muster = subject::guild_pattern(id(3));
+        let anderes = subject::guild_pattern(id(4));
+        {
+            let mut interesse = Interest::new(Arc::clone(&bus) as Arc<dyn EventBus>);
+            interesse.follow_guild(id(3)).await.unwrap();
+            interesse.follow_guild(id(4)).await.unwrap();
+
+            interesse.forget_guild(id(3));
+            assert_eq!(interesse.len(), 1);
+            assert_eq!(bus.stand(&muster), 0);
+            assert_eq!(bus.stand(&anderes), 1, "die andere Gilde bleibt");
+
+            // Zweimal vergessen darf den Zaehler nicht unter null druecken:
+            // sonst hoerte der Knoten die Gilde fuer eine **andere** Sitzung
+            // nicht mehr, und das waere im Betrieb nicht zu finden.
+            interesse.forget_guild(id(3));
+            assert_eq!(bus.stand(&muster), 0);
+
+            // Und was nie gefolgt wurde, ist kein Fehler, sondern nichts.
+            interesse.forget_guild(id(9));
+            assert_eq!(bus.stand(&subject::guild_pattern(id(9))), 0);
+        }
+        // Und das `Drop` gibt nicht noch ein zweites Mal zurueck.
+        assert_eq!(bus.stand(&muster), 0);
+        assert_eq!(bus.stand(&anderes), 0);
     }
 }

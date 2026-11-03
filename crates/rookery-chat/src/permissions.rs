@@ -14,8 +14,10 @@
 //! darum die eine Stelle, an der `Role::position` sicherheitsrelevant ist.
 //!
 //! Was hier **fehlt** und in [`effective`] ausfuehrlich begruendet ist: es
-//! gibt keinen Rechte-Cache, und es gibt keinen Timeout- und keinen
-//! Server-Mute-Schritt.
+//! gibt keinen Rechte-Cache, und von Schritt 6 der Rechnung in §2.4 gibt es
+//! nur die eine Haelfte — den **Timeout** ([`Permissions::TIMEOUT_ENTZIEHT`]),
+//! nicht den Server-Mute. Dem fehlt eine Sprachuebertragung, die man
+//! stummschalten koennte.
 //!
 //! Zwei Aufrufer, eine Rechnung: der Dienst ([`crate::Chat`]) fuer die
 //! REST-Pfade und [`crate::Visibility`] fuer die Frage, welche Kanaele
@@ -156,6 +158,40 @@ impl Permissions {
     pub const OHNE_SERVER: Self = Self(
         Self::VIEW_CHANNEL.0
             | Self::SEND_MESSAGES.0
+            | Self::ADD_REACTIONS.0
+            | Self::ATTACH_FILES.0
+            | Self::EMBED_LINKS.0
+            | Self::SPEAK.0
+            | Self::VIDEO.0
+            | Self::SCREENSHARE.0,
+    );
+
+    /// Was ein Timeout entzieht.
+    ///
+    /// Schreiben, reagieren, anhaengen, einbetten und die drei
+    /// Sprachrechte — also genau das, was ein Teilnehmer **tut**. Lesen
+    /// bleibt: ein Timeout ist keine Verbannung, und wer nichts mehr sehen
+    /// darf, kann auch nicht lesen, worum es ging. Dass `VIEW_CHANNEL` nicht
+    /// darin steht, ist darum nicht nur fachlich richtig — es ist auch der
+    /// Grund, warum ein Timeout die Kanalsichtbarkeit nicht entwertet und
+    /// das Gateway ihn als `Sicht::Egal` behandeln darf.
+    ///
+    /// Dieselben Bits wie [`Permissions::EVERYONE_DEFAULT`] ohne
+    /// `VIEW_CHANNEL`, aber **ausgeschrieben und nicht abgeleitet**: was die
+    /// Standardrolle vorgibt, ist eine Entscheidung ueber Server und darf
+    /// sich aendern, ohne dass sich damit stillschweigend aendert, was ein
+    /// Timeout entzieht. Dieselbe Begruendung wie bei
+    /// [`Permissions::OHNE_SERVER`], das daneben steht und zufaellig
+    /// dieselben Bits traegt.
+    ///
+    /// Was ausdruecklich **nicht** darin steht: nichts, was verwaltet. Ein
+    /// Timeout gegen jemanden mit `MANAGE_GUILD` nimmt ihm das Verwalten
+    /// nicht — und muss es nicht, weil ihn der Timeout ueberhaupt nicht
+    /// erreicht, sobald er `ADMINISTRATOR` traegt oder der Inhaber ist. Wer
+    /// hier `MANAGE_*` ergaenzt, baut ein zweites, halbes Rechtesystem
+    /// neben dem vorhandenen.
+    pub const TIMEOUT_ENTZIEHT: Self = Self(
+        Self::SEND_MESSAGES.0
             | Self::ADD_REACTIONS.0
             | Self::ATTACH_FILES.0
             | Self::EMBED_LINKS.0
@@ -455,6 +491,18 @@ pub struct PermissionContext<'a> {
     pub everyone: &'a Role,
     /// Aus wessen Sicht gerechnet wird.
     pub viewpoint: Viewpoint<'a>,
+    /// Ob dieses Mitglied **jetzt** einen laufenden Timeout hat.
+    ///
+    /// Ein `bool` und nicht der Zeitstempel, weil diese Rechnung rein ist:
+    /// sie liest keine Uhr, keinen Speicher und gibt keinen Fehler. Wer sie
+    /// aufruft, hat den Vergleich mit der Uhr schon gemacht —
+    /// [`crate::visibility::Zugang::sicht`] tut das an genau einer Stelle,
+    /// und das ist der Punkt: ein Pfad, der den Timeout vergisst, ist die
+    /// Luecke, gegen die diese Naht gebaut ist.
+    ///
+    /// Bei [`Viewpoint::Role`] ist das Feld immer `false`: eine
+    /// Rollenvorschau hat kein Mitglied, dessen Timeout laufen koennte.
+    pub timed_out: bool,
     /// Der Kanal, um den es geht, samt **seinen** Ueberschreibungen. `None`
     /// heisst: Gildenebene, und dort gibt es kein `VIEW_CHANNEL` zu pruefen.
     ///
@@ -482,13 +530,15 @@ pub struct PermissionContext<'a> {
 /// Problem. Der Cache kommt, wenn er gemessen noetig ist, und dann mit einem
 /// Test fuer die Invalidierung.
 ///
-/// **Kein Timeout und kein Server-Mute.** Schritt 6 der Rechnung in §2.4
-/// entzieht einem stummgeschalteten Mitglied Schreib- und Sprechrechte. Die
-/// Stelle dafuer ist das Ende dieser Funktion, hinter Schritt 6 und vor der
-/// `VIEW_CHANNEL`-Sperre. Weder Timeout noch Server-Mute gibt es, also fehlt
-/// der Schritt: ein Feld in [`PermissionContext`], das heute nie gesetzt
-/// waere, ist eine Zusage ohne Deckung, und ein Aufrufer wuerde es fuer eine
-/// Pruefung halten, die stattfindet.
+/// **Der Timeout ist da, der Server-Mute nicht.** Schritt 6 der Rechnung in
+/// §2.4 entzieht einem stummgeschalteten Mitglied Schreib- und Sprechrechte,
+/// und das sind zwei Dinge: ein Timeout (ein Zeitstempel an der
+/// Mitgliedschaft) und ein Server-Mute (ein Zustand in einem Sprachkanal).
+/// Der Timeout steht unten, zwischen Schritt 6 und der
+/// `VIEW_CHANNEL`-Sperre; der Server-Mute fehlt weiter, weil es keine
+/// Sprachuebertragung gibt, die man stummschalten koennte. Ein Feld dafuer in
+/// [`PermissionContext`] waere eine Zusage ohne Deckung, und ein Aufrufer
+/// hielte es fuer eine Pruefung, die stattfindet.
 #[must_use]
 pub fn effective(ctx: &PermissionContext<'_>) -> Permissions {
     // Schritt 1 — der Inhaber umgeht die Auswertung **vollstaendig**, auch
@@ -534,9 +584,13 @@ pub fn effective(ctx: &PermissionContext<'_>) -> Permissions {
 
     // Ab hier geht es um einen Kanal. `None` heisst Gildenebene: dort gibt
     // es keine Ueberschreibungen und keinen Kanal, dessen Sichtbarkeit
-    // zaehlen koennte. Die Gildenrechte sind das Ergebnis von Schritt 2.
+    // zaehlen koennte. Die Gildenrechte sind das Ergebnis von Schritt 2 —
+    // und von Schritt 6, denn ein Timeout gilt auf beiden Ebenen. Was ein
+    // Client als „meine Rechte in diesem Server" liest, kommt hier heraus,
+    // und ein Timeout, der dort nicht sichtbar waere, ergaebe einen
+    // Schreibkasten, den der Server ablehnt.
     let Some(ueberschreibungen) = ctx.channel else {
-        return basis;
+        return ohne_timeout(ctx, basis);
     };
 
     // Schritt 4 — die Ueberschreibung von @everyone, also die breiteste.
@@ -626,9 +680,10 @@ pub fn effective(ctx: &PermissionContext<'_>) -> Permissions {
         }
     }
 
-    // Hierhin gehoerte Schritt 6 der Rechnung in §2.4 — Timeout und
-    // Server-Mute. Siehe den Doc-Kommentar: beides gibt es nicht, also
-    // steht hier eine benannte Luecke und kein Feld, das immer leer waere.
+    // Schritt 6 der Rechnung in §2.4, die Haelfte davon, die es jetzt gibt.
+    // Siehe [`ohne_timeout`] — dort steht, was er entzieht und warum er
+    // hier und nicht vor Schritt 4 steht.
+    basis = ohne_timeout(ctx, basis);
 
     // Schritt 7 — ohne VIEW_CHANNEL sind alle anderen Rechte in diesem Kanal
     // wirkungslos. `NONE` und nicht „alles ausser VIEW_CHANNEL": ein
@@ -646,6 +701,43 @@ pub fn effective(ctx: &PermissionContext<'_>) -> Permissions {
         return Permissions::NONE;
     }
 
+    basis
+}
+
+/// Schritt 6 der Rechnung in §2.4: ein laufender Timeout entzieht
+/// [`Permissions::TIMEOUT_ENTZIEHT`] — schreiben, reagieren, anhaengen,
+/// einbetten, sprechen. Lesen bleibt.
+///
+/// **In [`effective`] und nicht im Dienst.** Ein Timeout, der nur dort
+/// geprueft wuerde, wo gerade jemand daran gedacht hat, ist kein Timeout:
+/// jeder Schreibpfad geht ueber diese Rechnung, und also geht er hier durch
+/// oder nirgends.
+///
+/// **Hinter Schritt 6 und nicht vor Schritt 4.** Eine Kanal-Ueberschreibung
+/// mit `allow: SEND_MESSAGES` darf einen Timeout nicht aufheben — sonst
+/// waere ein Kanal, in dem `@everyone` ausdruecklich schreiben darf, der Weg
+/// daran vorbei.
+///
+/// Den **Inhaber** und einen **`ADMINISTRATOR`** erreicht er nicht: beide
+/// sind in Schritt 1 bzw. 3 schon mit [`Permissions::ALL`] heraus und kommen
+/// hier nie an. Das ist Absicht und dieselbe Lesart wie bei Discord — ein
+/// Timeout ist eine Moderationsmassnahme, und wer den Server verwaltet,
+/// moderiert sich nicht selbst. Dass er gegen sie nicht wirkt, heisst nicht,
+/// dass er gegen sie *gesetzt* werden kann: wer wen anfassen darf,
+/// entscheidet [`Rank`], und gegen den Inhaber reicht niemand.
+///
+/// Die andere Haelfte von Schritt 6, der **Server-Mute**, fehlt weiter: es
+/// gibt keine Sprachuebertragung, die man stummschalten koennte.
+///
+/// Eine eigene Funktion und zwei Aufrufstellen, und das ist hier kein
+/// Verstoss gegen „eine Entscheidung, eine Stelle": [`effective`] hat zwei
+/// Ausgaenge — die Gildenebene und den Kanal —, und der Timeout gilt auf
+/// beiden. Die Entscheidung steht trotzdem einmal da, hier. Zweimal
+/// ausgeschrieben waere sie zweimal zu aendern.
+const fn ohne_timeout(ctx: &PermissionContext<'_>, basis: Permissions) -> Permissions {
+    if ctx.timed_out {
+        return basis.difference(Permissions::TIMEOUT_ENTZIEHT);
+    }
     basis
 }
 

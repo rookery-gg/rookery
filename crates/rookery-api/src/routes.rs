@@ -496,7 +496,14 @@ where
     C: Clock,
 {
     let (user, _) = authenticate(&state, &headers).await?;
-    let member = state.chat.join_guild(guild_id, user.id).await?;
+    // `rules_accepted: false`, und das ist hier kein Platzhalter, sondern
+    // die ehrliche Antwort: diese Route hat kein Feld, in dem eine Zustimmung
+    // stehen koennte, und eine zu erfinden waere ein Haken, den niemand
+    // gesetzt hat. Ein Server **mit** Regeln ist darum ueber diese Route
+    // nicht zu betreten — sie gibt 400 zurueck. Betreten wird kuenftig
+    // ueber einen Einladungscode, und dort steht die Zustimmung im Rumpf;
+    // diese Route verschwindet mit ihm.
+    let member = state.chat.join_guild(guild_id, user.id, false).await?;
     // Die Rollen werden nachgelesen und nicht als leer angenommen: wer
     // gerade beigetreten ist, hat nur `@everyone` — aber der zweite,
     // idempotente Aufruf trifft ein Mitglied, das welche haben kann, und

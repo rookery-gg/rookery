@@ -87,9 +87,9 @@ impl ErrorCode {
 }
 /// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
 ///
-/// Rollen, Rechte, Einladungen, Emojis und die Deckel fuer Video stehen noch
-/// nicht hier. Sie sind eigene Schritte der Roadmap, und jedes Feld, das
-/// heute leer bliebe, waere ein Versprechen ohne Deckung.
+/// Emojis und die Deckel fuer Video stehen noch nicht hier. Sie sind eigene
+/// Schritte der Roadmap, und jedes Feld, das heute leer bliebe, waere ein
+/// Versprechen ohne Deckung.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Guild {
@@ -114,6 +114,18 @@ pub struct Guild {
     /// Das Serverbanner, derselbe Aufbau wie `icon`.
     #[prost(string, tag="6")]
     pub banner: ::prost::alloc::string::String,
+    /// Die Serverregeln, frei formatiert. Leerstring heisst "keine".
+    ///
+    /// Sie stehen an der Gilde und nicht in einer eigenen Nachricht, weil sie
+    /// eine Eigenschaft des Servers sind wie Name und Beschreibung — dieselbe
+    /// Entscheidung wie bei Logo und Banner. Eine Fassung tragen sie **nicht**:
+    /// dafuer braeuchte es eine Mitgliedschaft im Zustand "wartet, bis die
+    /// neuen Regeln angenommen sind", und die gibt es nicht. Angenommen werden
+    /// sie genau einmal, beim Beitritt.
+    ///
+    /// Neue Nummer, hinten angehaengt: 1 bis 6 bleiben, wo sie sind.
+    #[prost(string, tag="7")]
+    pub rules: ::prost::alloc::string::String,
 }
 /// Die Mitgliedschaft eines Nutzers in einer Gilde.
 ///
@@ -130,6 +142,38 @@ pub struct GuildMember {
     /// keine eigene, sie ist das Paar aus Gilde und Nutzer.
     #[prost(uint64, tag="3")]
     pub joined_at_ms: u64,
+    /// Bis wann dieses Mitglied stummgestellt ist; **0 heisst "kein Timeout"**.
+    /// Millisekunden seit Unix-Epoche, wie `joined_at_ms`.
+    ///
+    /// Eine 0 ist eindeutig und kostet darum kein `optional`: ein Timeout in
+    /// der Vergangenheit wird nie gesetzt — der Dienst lehnt ihn ab, weil
+    /// "Timeout aufheben" seinen eigenen Weg hat. Dieselbe Konvention wie bei
+    /// `parent_id` und `guild_id` in `Channel`, nur mit einem Zeitpunkt statt
+    /// einer ID.
+    ///
+    /// Ein Timeout ist ein **Zeitstempel an der Mitgliedschaft** und kein
+    /// Loeschen und Wiederanlegen: die Rollen, der Beitrittszeitpunkt und die
+    /// Mitgliedschaft selbst bleiben stehen. Durchgesetzt wird er auf dem
+    /// Schreibpfad, in der Rechteberechnung — eine Pruefung nur in der
+    /// Oberflaeche ist keine.
+    #[prost(uint64, tag="4")]
+    pub timeout_until_ms: u64,
+}
+/// Ein Mitglied ist weg: verlassen, gekickt oder gebannt.
+///
+/// **Ein** Ereignis fuer alle drei, weil der Empfaenger in allen drei Faellen
+/// dasselbe tut: die Zeile aus der Mitgliederliste nehmen. Drei Ereignisse
+/// mit gleicher Wirkung waeren drei Namen fuer einen Vorgang — und beim Ban
+/// waere der Name selbst eine Auskunft an alle Mitglieder darueber, dass
+/// jemand gebannt wurde. Der Grund steht in der Ban-Liste, und die liest nur,
+/// wer den Server verwaltet.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct GuildMemberRemove {
+    #[prost(fixed64, tag="1")]
+    pub guild_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub user_id: u64,
 }
 /// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
 ///
@@ -963,7 +1007,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 22, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -1007,6 +1051,39 @@ pub mod dispatch {
         ChannelUpdate(super::ChannelUpdate),
         #[prost(message, tag="13")]
         ChannelDelete(super::ChannelDelete),
+        /// Schritt 2, Serververwaltung: Bereich 20-29. Hinten angehaengt und
+        /// nicht zwischen 13 und 30 eingeschoben — eine Feldnummer identifiziert
+        /// in Protobuf das Feld, der Name tut es nicht, und 14-19 wie 30-59
+        /// gehoeren anderen Schritten.
+        ///
+        /// 23-29 bleiben frei und werden **nicht** vorsorglich belegt: eine
+        /// Nummer, die schon dasteht, verleitet dazu, sie mit dem naechsten Typ
+        /// zu belegen, der gerade passt (dieselbe Begruendung steht unten bei
+        /// 56-59).
+        ///
+        /// Alle drei gehen auf das Meta-Subject der Gilde: sie aendern die
+        /// Struktur eines Servers, und §3.4 nennt fuer `meta` ausdruecklich
+        /// "Kanaele, Rollen, Emojis, Member".
+        ///
+        /// `member_add` traegt die **ganze** Mitgliedschaft und nicht nur die ID,
+        /// damit die Mitgliederliste eines Clients ohne REST-Nachfrage
+        /// vollstaendig wird. `member_update` ist heute **nur** der Timeout; die
+        /// Rollen haben ihr eigenes `member_roles_update` (Feld 33), weil sie
+        /// eine vollstaendige Liste tragen und nicht eine Mitgliedschaft.
+        ///
+        /// **Kein Ereignis fuer Einladungen und fuer Sperren.** Beides sieht nur,
+        /// wer den Server verwaltet, und beides holt er per REST, wenn er die
+        /// Liste oeffnet. Ein Ereignis an die ganze Gilde waere eine Preisgabe
+        /// ohne Zweck; eines nur an die Verwalter braeuchte einen Empfaengerkreis
+        /// "alle mit Recht X", und den gibt es im Bus nicht. Dass eine
+        /// Mitgliedschaft dabei endet, sagt `member_remove` — und zwar ohne zu
+        /// sagen, warum.
+        #[prost(message, tag="20")]
+        MemberAdd(super::GuildMember),
+        #[prost(message, tag="21")]
+        MemberUpdate(super::GuildMember),
+        #[prost(message, tag="22")]
+        MemberRemove(super::GuildMemberRemove),
         /// Schritt 3, Rollen und Rechte: Bereich 30-39, vergeben in
         /// 10-featureliste.md, "Feldnummern im Protobuf — reservierte Bereiche".
         /// Hinten angehaengt und nicht bei den verwandten Ereignissen
@@ -1141,7 +1218,8 @@ pub struct ReactionUpdate {
     #[prost(bool, tag="5")]
     pub added: bool,
 }
-/// Die Gilde wurde aktualisiert: Name, Beschreibung, Logo oder Banner.
+/// Die Gilde wurde aktualisiert: Name, Beschreibung, Logo, Banner, Inhaber
+/// oder Regeln.
 ///
 /// Traegt die ganze Gilde, nicht nur die geaenderten Felder.
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -1175,6 +1253,26 @@ pub struct GuildUpdate {
     pub icon: ::prost::alloc::string::String,
     #[prost(string, tag="5")]
     pub banner: ::prost::alloc::string::String,
+    /// Der Inhaber des Servers.
+    ///
+    /// Am Rumpf dieser Nachricht stand bis zu diesem Schritt, `owner_id`
+    /// gehoere nicht hierher, solange es keine Eigentumsuebergabe gibt. Genau
+    /// die gibt es jetzt — also gehoert sie hierher, und zwar in **dieses**
+    /// Ereignis und nicht in ein eigenes `GuildOwnerUpdate` im Dispatch-Oneof.
+    /// Der Grund ist derselbe, aus dem Logo und Banner hier gelandet sind:
+    /// diese Nachricht traegt laut ihrem eigenen Kommentar die ganze Gilde, und
+    /// ein zweiter Weg fuer dieselbe Tatsache muesste von jedem Client gegen
+    /// denselben Zustand zusammengefuehrt werden — wer einen vergisst, zeigt
+    /// ein veraltetes Bild, ohne dass etwas auffaellt.
+    ///
+    /// Dasselbe gilt fuer `rules` daneben. Damit bleibt der Bereich 20-29 im
+    /// Dispatch-Oneof fuer die Ereignisse frei, die wirklich neu sind: die
+    /// Mitgliedschaft.
+    #[prost(fixed64, tag="6")]
+    pub owner_id: u64,
+    /// Die Serverregeln, Leerstring heisst "keine". Wie `Guild.rules`.
+    #[prost(string, tag="7")]
+    pub rules: ::prost::alloc::string::String,
 }
 /// Die Gilde wurde geloescht.
 #[allow(clippy::derive_partial_eq_without_eq)]

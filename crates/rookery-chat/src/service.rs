@@ -25,7 +25,8 @@ use crate::model::{
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::relationship::{Relationship, RelationshipState};
 use crate::store::{
-    ChannelStore, GuildStore, MessageStore, OverwriteStore, RelationshipStore, RoleStore,
+    BanStore, ChannelStore, GuildStore, InviteStore, MessageStore, OverwriteStore,
+    RelationshipStore, RoleStore,
 };
 use crate::visibility::{Visibility, Zugang};
 
@@ -188,10 +189,10 @@ pub const fn guild_templates() -> &'static [GuildTemplate] {
 /// anfassen, ohne gleichzeitig `@everyone` anfassen zu duerfen.
 const ROLE_POSITION_MIN: i32 = 1;
 
-/// Die sechs Speicher des Chat-Dienstes, in einem Buendel.
+/// Die acht Speicher des Chat-Dienstes, in einem Buendel.
 ///
-/// Zusammen und nicht als sechs Parameter, und das ist keine Kosmetik gegen
-/// die Laenge der Signatur: sie sind **ein** Speicher. Alle sechs kommen aus
+/// Zusammen und nicht als acht Parameter, und das ist keine Kosmetik gegen
+/// die Laenge der Signatur: sie sind **ein** Speicher. Alle acht kommen aus
 /// derselben Datenbank oder demselben Arbeitsspeicher, und eine Mischung
 /// waere ein Zustand ohne gemeinsame Transaktion -- eine Gilde im einen
 /// Speicher, ihre Rollen im anderen. Benannte Felder machen daraus
@@ -210,6 +211,10 @@ pub struct Stores {
     pub overwrites: Arc<dyn OverwriteStore>,
     /// Freundschaften und Blocks.
     pub relationships: Arc<dyn RelationshipStore>,
+    /// Sperren je Server.
+    pub bans: Arc<dyn BanStore>,
+    /// Einladungslinks.
+    pub invites: Arc<dyn InviteStore>,
 }
 
 /// Der Dienst hinter den Gilden-, Kanal-, Nachrichten- und Rollenpfaden.
@@ -245,6 +250,24 @@ pub struct Chat {
     roles: Arc<dyn RoleStore>,
     overwrites: Arc<dyn OverwriteStore>,
     relationships: Arc<dyn RelationshipStore>,
+    bans: Arc<dyn BanStore>,
+    /// Einladungslinks.
+    ///
+    /// Noch ohne Lesestelle in diesem Dienst: die Einladungsmethoden sind
+    /// der naechste Teilschritt. Das Feld steht trotzdem schon hier, weil
+    /// [`Stores`] die acht Speicher als **einen** uebergibt — ein Speicher,
+    /// den das Buendel traegt und der Dienst wegwirft, waere beim naechsten
+    /// Schritt ein zweiter aus einer anderen Quelle.
+    ///
+    /// `expect` und nicht `allow`: sobald die erste Methode ihn liest,
+    /// meldet der Compiler diese Zeile als unnoetig, und sie verschwindet.
+    /// Ein `allow` bliebe stehen und wuerde spaeter einen echten
+    /// ungenutzten Speicher verdecken.
+    #[expect(
+        dead_code,
+        reason = "Aufrufer kommen mit den Einladungsmethoden im naechsten Teilschritt"
+    )]
+    invites: Arc<dyn InviteStore>,
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
     files: Arc<Files>,
@@ -283,6 +306,8 @@ impl Chat {
             roles,
             overwrites,
             relationships,
+            bans,
+            invites,
         } = speicher;
         // Nicht mehr `const`: die lesende Haelfte wird hier gebaut und nicht
         // hereingegeben. Sie aus denselben Speichern aufzubauen ist der
@@ -301,6 +326,8 @@ impl Chat {
             roles,
             overwrites,
             relationships,
+            bans,
+            invites,
             ids,
             events,
             files,
@@ -371,6 +398,13 @@ impl Chat {
             // anlegt, sondern als Rumpf seiner eigenen Anfrage.
             icon: None,
             banner: None,
+            // Ohne Regeln. Ein neuer Server verlangt beim Beitritt also
+            // keine Annahme — wer Regeln will, setzt sie danach, und wer
+            // keine setzt, hat einen Server, in den man ohne Haken
+            // hineinkommt. Eine Vorgabe hier („Seid nett zueinander") waere
+            // ein Text, den niemand geschrieben hat und den jeder
+            // bestaetigen muesste.
+            rules: String::new(),
         };
         self.guilds.insert(guild.clone()).await?;
 
@@ -719,7 +753,15 @@ impl Chat {
 
     /// Nutzer verlaesst die Gilde.
     ///
-    /// Der Besitzer kann nicht verlassen, solange er Besitzer ist.
+    /// Der Besitzer kann nicht verlassen, solange er Besitzer ist. Seit es
+    /// eine Eigentumsuebergabe gibt, ist das kein Sackgassen-Zustand mehr:
+    /// er uebergibt und geht dann.
+    ///
+    /// Verteilt [`Event::MemberRemove`] an die Gilde **und** an den
+    /// Verlassenden. Bis zu diesem Schritt verteilte diese Methode
+    /// **nichts** — eine Luecke, die erst mit der Mitgliederliste sichtbar
+    /// geworden waere: wer geht, bliebe in jeder offenen Liste stehen. Warum
+    /// zwei Umschlaege, steht am Ereignis.
     ///
     /// # Fehler
     ///
@@ -734,37 +776,102 @@ impl Chat {
         }
         self.guilds.remove_member(guild_id, user_id).await?;
         tracing::info!(%guild_id, %user_id, "Gilde verlassen");
+        self.mitglied_weg_verteilen(guild_id, user_id).await;
         Ok(())
     }
 
-    /// Nimmt einen Nutzer in eine Gilde auf.
+    /// Verteilt, dass ein Mitglied weg ist — an die Gilde und an den
+    /// Betroffenen.
     ///
-    /// Es gibt noch keine Einladungen und keine Sperren: wer die ID kennt,
-    /// kommt hinein. Das ist Absicht und nicht Nachlaessigkeit — Invites,
-    /// Bans und Verifizierungsstufen stehen in derselben Roadmap-Zeile, und
-    /// ein halbes Einladungssystem waere schlechter als keines.
+    /// Eine Stelle fuer alle drei Wege hinaus (verlassen, gekickt, gebannt),
+    /// weil der **zweite** Umschlag der ist, den man vergisst: ohne ihn
+    /// erfaehrt der Betroffene es nur ueber das Gilden-Subject, das er gleich
+    /// nicht mehr hoert, und sein Client zeigt weiter einen Server, in dem er
+    /// nichts mehr tun darf. Drei Aufrufstellen mit je zwei `publish` waeren
+    /// sechs Gelegenheiten, eine davon zu verlieren.
+    async fn mitglied_weg_verteilen(&self, guild_id: Snowflake, user_id: Snowflake) {
+        let ereignis = Event::MemberRemove { guild_id, user_id };
+        self.events
+            .publish(Envelope::to_guild(guild_id, ereignis.clone()))
+            .await;
+        self.events
+            .publish(Envelope::to_user(user_id, ereignis))
+            .await;
+    }
+
+    /// Nimmt einen Nutzer in eine Gilde auf — **die eine Tuer hinein**.
+    ///
+    /// **Die REST-Schicht ruft diese Methode nicht direkt.** Hinein kommt
+    /// man nur mit einem Einladungscode, und das ist der Grund, aus dem
+    /// `POST /api/v1/guilds/{id}/members/@me` verschwunden ist: eine
+    /// Einladung mit „hoechstens fuenf Verwendungen" waere wertlos, solange
+    /// jeder mit der Server-ID an ihr vorbeikommt. Ein Weg hinein ist eine
+    /// Grenze; zwei sind keine.
+    ///
+    /// Darum stehen die beiden Pruefungen **hier** und nicht beim Einlösen
+    /// der Einladung — ein zweiter Weg hinein kann sie dann nicht
+    /// uebergehen:
+    ///
+    /// 1. **Ist der Nutzer gebannt?** Dann `404` auf den **Server** und
+    ///    nicht `403`: fuer einen Gebannten existiert dieser Server nicht,
+    ///    und ein `403` verriete ihm, dass er noch da ist. Dieselbe
+    ///    Entscheidung wie bei der Mitgliedschaft, und aus demselben Grund.
+    /// 2. **Hat der Server Regeln und sind sie nicht angenommen?** Dann
+    ///    [`Error::InvalidArgument`] mit dem Feld `rules_accepted` — ein
+    ///    `403` waere hier falsch, weil es nichts gibt, was der Nutzer nicht
+    ///    darf: er hat nur etwas nicht getan, und ein Client soll die Regeln
+    ///    zeigen und erneut fragen koennen.
     ///
     /// Wer beitritt, hat `@everyone` und sonst nichts. Das ist richtig so:
     /// eine Rolle bekommt er von jemandem, der `MANAGE_ROLES` hat.
     ///
-    /// Idempotent: zweimal beitreten ist kein Fehler.
+    /// Idempotent: zweimal beitreten ist kein Fehler. Die Regelannahme wird
+    /// dabei **wieder verlangt**, auch von einem, der schon Mitglied ist —
+    /// das ist kein Komfortverlust, denn der normale Pfad dorthin
+    /// (`redeem_invite`) prueft die Mitgliedschaft vorher und kommt gar nicht
+    /// hier an.
     ///
     /// # Fehler
     ///
-    /// [`Error::NotFound`], wenn es die Gilde nicht gibt;
-    /// [`Error::Internal`] bei Speicherfehlern.
+    /// [`Error::NotFound`], wenn es die Gilde nicht gibt oder der Nutzer
+    /// dort gesperrt ist; [`Error::InvalidArgument`], wenn der Server Regeln
+    /// hat und sie nicht angenommen sind; [`Error::Internal`] bei
+    /// Speicherfehlern.
     pub async fn join_guild(
         &self,
         guild_id: Snowflake,
         user_id: Snowflake,
+        rules_accepted: bool,
     ) -> Result<GuildMember, Error> {
         let Some(guild) = self.guilds.by_id(guild_id).await? else {
             return Err(Error::not_found("Server"));
         };
+        // Vor den Regeln: einem Gebannten die Regeln zu zeigen hiesse, ihm
+        // zu sagen, dass es den Server gibt.
+        if self.bans.by_id(guild_id, user_id).await?.is_some() {
+            tracing::info!(%guild_id, %user_id, "Beitritt eines Gesperrten abgewiesen");
+            return Err(Error::not_found("Server"));
+        }
+        if !guild.rules.is_empty() && !rules_accepted {
+            return Err(Error::invalid(
+                "rules_accepted",
+                "die Serverregeln muessen angenommen werden",
+            ));
+        }
         let member = self.guilds.add_member(guild_id, user_id).await?;
         tracing::info!(%guild_id, %user_id, "Gilde betreten");
+        // Zwei Ereignisse, und sie sagen Verschiedenes: der Beitretende
+        // hoert das Gilden-Subject noch nicht und braucht darum ein
+        // `GuildCreate` auf seinem eigenen; die Gilde braucht die neue Zeile
+        // ihrer Mitgliederliste.
         self.events
             .publish(Envelope::to_user(user_id, Event::GuildCreate(guild)))
+            .await;
+        self.events
+            .publish(Envelope::to_guild(
+                guild_id,
+                Event::MemberAdd(member.clone()),
+            ))
             .await;
         Ok(member)
     }
@@ -3014,6 +3121,18 @@ impl Chat {
                 roles: &rollen,
             },
             channel: None,
+            // `false`, und zwar **unabhaengig davon**, ob dieses Mitglied
+            // gerade einen Timeout hat. Hier wird ein Rang gerechnet und
+            // kein Recht: [`Rank::of`] liest aus diesem Kontext nur Inhaber
+            // und Rollenpositionen, und ein Timeout verschiebt keine davon.
+            //
+            // Das ist auch fachlich die richtige Antwort und nicht bloss
+            // eine, die hier nichts kostet: ein Timeout senkt niemandes
+            // Rang. Wer stummgestellt ist, kann nichts schreiben — aber er
+            // wird dadurch nicht anfassbar fuer jemanden, der sonst nicht an
+            // ihn heranreicht. Sonst waere ein Timeout der erste Zug, mit
+            // dem man einen Gleichrangigen hinterher doch kicken kann.
+            timed_out: false,
         }))
     }
 
@@ -3176,6 +3295,14 @@ fn rollensicht<'a>(
         everyone: &zugang.everyone,
         viewpoint: Viewpoint::Role(role),
         channel: kanal,
+        // `false`, immer: eine Rollenvorschau hat kein Mitglied, dessen
+        // Timeout laufen koennte. Den des **Betrachters** hier einzusetzen
+        // waere derselbe Fehler, den Schritt 1 und Schritt 6 in
+        // [`effective`] fuer den Inhaber und die Nutzer-Ueberschreibung
+        // vermeiden: die Vorschau zeigte dann seine Rechte und nicht die der
+        // Rolle — und einem stummgestellten Moderator saehe jede Rolle des
+        // Servers stummgestellt aus.
+        timed_out: false,
     }
 }
 

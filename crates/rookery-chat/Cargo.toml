@@ -10,6 +10,11 @@ authors.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+# Fuer den Einladungscode: er kommt aus dem CSPRNG des Betriebssystems und
+# nicht aus einer Snowflake -- die traegt ihren Entstehungszeitpunkt und
+# waere damit erratbar. Dieselbe Quelle, aus der das Argon2-Salz der
+# Anmeldung kommt; die ganze Begruendung steht an `model::invite_code`.
+getrandom = { workspace = true }
 rookery-core = { workspace = true }
 # Fuer FileKey in Guild: Logo und Banner tragen den echten Typ und nicht
 # eine ungepruefte Zeichenkette. Kein Zyklus -- rookery-files kennt

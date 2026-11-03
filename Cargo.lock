@@ -1507,6 +1507,7 @@ name = "rookery-chat"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "getrandom 0.2.17",
  "rookery-core",
  "rookery-files",
  "rookery-id",

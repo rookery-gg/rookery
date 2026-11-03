@@ -20,8 +20,8 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, Publisher};
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore,
+    MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryMessageStore,
+    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, Stores};
 use rookery_gateway::{close_code, GatewayState};
@@ -70,6 +70,8 @@ async fn welt() -> Welt {
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
             relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),

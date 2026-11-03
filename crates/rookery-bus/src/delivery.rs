@@ -1,6 +1,8 @@
 //! Was auf dem Bus liegt.
 
-use rookery_chat::model::{Channel, ChannelKind, Guild, Message, Overwrite, OverwriteKind, Role};
+use rookery_chat::model::{
+    Channel, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind, Role,
+};
 use rookery_chat::relationship::{Relationship, RelationshipState};
 use rookery_chat::{Audience, Event};
 use rookery_files::FileKey;
@@ -64,6 +66,14 @@ pub fn dispatch(event: &Event) -> v1::Dispatch {
         Event::ChannelCreate(c) => v1::dispatch::Event::ChannelCreate(channel(c)),
         Event::ChannelUpdate(c) => v1::dispatch::Event::ChannelUpdate(channel_update(c)),
         Event::ChannelDelete(c) => v1::dispatch::Event::ChannelDelete(channel_delete(c)),
+        Event::MemberAdd(m) => v1::dispatch::Event::MemberAdd(guild_member(m)),
+        Event::MemberUpdate(m) => v1::dispatch::Event::MemberUpdate(guild_member(m)),
+        Event::MemberRemove { guild_id, user_id } => {
+            v1::dispatch::Event::MemberRemove(v1::GuildMemberRemove {
+                guild_id: guild_id.raw(),
+                user_id: user_id.raw(),
+            })
+        }
         Event::RoleCreate(r) => v1::dispatch::Event::RoleCreate(role(r)),
         Event::RoleUpdate(r) => v1::dispatch::Event::RoleUpdate(role(r)),
         Event::RoleDelete { guild_id, role_id } => {
@@ -187,19 +197,41 @@ fn guild(g: &Guild) -> v1::Guild {
         description: g.description.clone(),
         icon: bild(g.icon.as_ref()),
         banner: bild(g.banner.as_ref()),
+        rules: g.rules.clone(),
+    }
+}
+
+/// Eine Mitgliedschaft in der Drahtform.
+///
+/// Hier steht die **eine** Umrechnungsstelle fuer den Timeout nach draussen,
+/// wie [`server`] fuer die Server-ID und [`eltern`] fuer die Kategorie: im
+/// Modell ein `Option<u64>`, auf dem Draht eine 0 fuer „kein Timeout". Eine
+/// zweite Stelle waere der Weg, auf dem ein fehlender Timeout als
+/// `1970-01-01` beim Client ankommt — also als einer, der eben ablief.
+fn guild_member(m: &GuildMember) -> v1::GuildMember {
+    v1::GuildMember {
+        guild_id: m.guild_id.raw(),
+        user_id: m.user_id.raw(),
+        joined_at_ms: m.joined_at_ms,
+        timeout_until_ms: m.timeout_until_ms.unwrap_or(0),
     }
 }
 
 /// Eine geaenderte Gilde in der Drahtform.
 ///
 /// Eigene Nachricht und nicht `Guild`, weil eine Aenderung nur die Felder
-/// traegt, die sich aendern koennen: `owner_id` gehoert nicht dazu, solange
-/// es keine Eigentumsuebergabe gibt. Eine volle `Guild` zu schicken waere
-/// die Zusage, dass jedes Feld darin aktuell ist.
+/// traegt, die sich aendern koennen — und inzwischen gehoert `owner_id` dazu:
+/// bis zu diesem Schritt stand hier, sie gehoere nicht hierher, solange es
+/// keine Eigentumsuebergabe gibt. Genau die gibt es jetzt.
 ///
-/// Logo und Banner gehoeren dagegen hierher: sie aendern sich, und es gibt
-/// darum kein eigenes Ereignis fuer sie — die Begruendung steht an den
-/// Feldern in `gateway.proto`.
+/// Dass die Nachricht damit jedes Feld von `Guild` traegt und trotzdem nicht
+/// `Guild` **ist**, bleibt richtig: `Guild` ist, was es gibt, `GuildUpdate`
+/// ist, was sich aendern kann. Faellt spaeter ein Feld dazu, das nur beim
+/// Anlegen gesetzt wird, steht die Grenze schon.
+///
+/// Logo, Banner und Regeln gehoeren aus demselben Grund hierher: sie aendern
+/// sich, und es gibt darum kein eigenes Ereignis fuer sie — die Begruendung
+/// steht an den Feldern in `gateway.proto`.
 fn guild_update(g: &Guild) -> v1::GuildUpdate {
     v1::GuildUpdate {
         id: g.id.raw(),
@@ -207,6 +239,8 @@ fn guild_update(g: &Guild) -> v1::GuildUpdate {
         description: g.description.clone(),
         icon: bild(g.icon.as_ref()),
         banner: bild(g.banner.as_ref()),
+        owner_id: g.owner_id.raw(),
+        rules: g.rules.clone(),
     }
 }
 
@@ -401,6 +435,7 @@ mod tests {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         }));
         let geliefert = delivery(&subject::meta(id(3)), d.clone()).unwrap();
         assert_eq!(geliefert.audience, Audience::Guild(id(3)));

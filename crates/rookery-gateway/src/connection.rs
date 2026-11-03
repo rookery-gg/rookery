@@ -592,6 +592,25 @@ const fn sicht(event: &v1::dispatch::Event) -> Sicht {
         E::PresenceUpdate(_) | E::GuildCreate(_) | E::GuildUpdate(_) | E::GuildDelete(_) => {
             Sicht::Egal
         }
+        // Eine Mitgliedschaft haengt an keinem Kanal: sie traegt keinen
+        // Kanalinhalt, und die Mitgliederliste eines Servers sieht jedes
+        // Mitglied. Darum `Sicht::Egal` und nicht `Sicht::Kanal`.
+        //
+        // **Nicht** `Sicht::Entwertet`, und das ist die Entscheidung, auf
+        // die es hier ankommt. Ein `MemberUpdate` traegt heute genau eine
+        // Aenderung, die Rechte beruehrt — eine Auszeit —, und
+        // `Permissions::TIMEOUT_ENTZIEHT` enthaelt **kein**
+        // `VIEW_CHANNEL`: eine Auszeit nimmt das Schreiben, nicht das
+        // Sehen. Die Menge der sichtbaren Kanaele bleibt also richtig, und
+        // sie wegzuwerfen waere ein Nachladen ohne Ergebnis. Kommt einmal
+        // ein Feld dazu, das die Sichtbarkeit aendert, gehoert dieser Zweig
+        // zu den entwertenden darueber.
+        //
+        // `MemberRemove` ist schon in `annehmen` behandelt, und zwar
+        // schaerfer, als `Sicht::Entwertet` es koennte: dort faellt fuer den
+        // Betroffenen der ganze Server aus Filter und Abonnement, nicht nur
+        // die Kanalmenge.
+        E::MemberAdd(_) | E::MemberUpdate(_) | E::MemberRemove(_) => Sicht::Egal,
         // Ein Pin passiert **in** einem Kanal. Bei einem Server-Kanal geht er
         // auf dessen Kanal-Subject, also genau wie `MessageCreate` -- und
         // genau wie dort darf er nur durch, wenn der Kanal sichtbar ist.
@@ -655,13 +674,17 @@ struct Sitzung {
     /// Zeitfenster, in dem jemand ein Recht behaelt, das ihm genommen wurde.
     /// Eine Uhr wuerde dieses Fenster erst einbauen.
     ///
+    /// Die **entzogene Mitgliedschaft** (Kicken, Bannen) stand hier lange
+    /// als Luecke, weil es das Ereignis dazu nicht gab. Jetzt gibt es
+    /// `MemberRemove`, und [`Sitzung::annehmen`] raeumt damit beides: diesen
+    /// Cache fuer den verlorenen Server **und** `guilds`, den groben Filter.
+    /// Das zweite ist das wichtigere — ohne es bliebe die Gildenliste auf
+    /// dem Stand des `IDENTIFY`, und der Server ginge dieser Verbindung
+    /// weiter durch.
+    ///
     /// Was das **nicht** deckt, und zwar jedes Mal, weil es das Ereignis
     /// dazu nicht gibt:
     ///
-    /// - **Entzogene Mitgliedschaft** (Kicken, Bannen). Gibt es nicht; wenn
-    ///   es kommt, gehoert sein Ereignis in [`sicht`] zu den entwertenden,
-    ///   und es muss zusaetzlich `guilds` raeumen — sonst bliebe der grobe
-    ///   Filter auf dem Stand des `IDENTIFY`.
     /// - **Ein geloeschter Kanal.** Gibt es als Ereignis nicht. Harmlos: eine
     ///   Menge, die eine ID zu viel enthaelt, laesst nur Inhalt durch, den
     ///   niemand mehr schreibt.
@@ -746,6 +769,46 @@ impl Sitzung {
             let id = Snowflake::from_raw(guild.id);
             if self.guilds.insert(id) {
                 self.interest.follow_guild(id).await?;
+            }
+        }
+        // Das Gegenstueck dazu, und genau so weit gespiegelt: ein verlorener
+        // Server verengt beides wieder, den Filter dieser Verbindung und das
+        // Abonnement dieses Knotens. Ohne das erste bekaeme ein Gekickter
+        // bis zum naechsten Verbinden weiter alles aus einem Server, in dem
+        // er nicht mehr ist; ohne das zweite hoerte der Knoten eine Gilde,
+        // fuer die er niemanden mehr hat.
+        //
+        // Nur wenn es **diesen** Nutzer betrifft. Geht ein anderer, aendert
+        // sich fuer diese Verbindung nichts ausser der Mitgliederliste, und
+        // die ist Sache des Clients.
+        //
+        // Der Rahmen geht trotzdem hinaus, und das ist der Punkt: er ist
+        // die einzige Auskunft, aus der der Client erfaehrt, dass er den
+        // Server nicht mehr hat. Ihn hier zu verwerfen, weil die
+        // Mitgliedschaft schon weg ist, waere die Nachricht ueber den
+        // eigenen Hinauswurf an den einen, den sie angeht, zu
+        // unterschlagen.
+        if let Some(v1::dispatch::Event::MemberRemove(ref weg)) = geliefert.dispatch.event {
+            if Snowflake::from_raw(weg.user_id) == self.user_id {
+                let id = Snowflake::from_raw(weg.guild_id);
+                let war_drin = self.guilds.remove(&id);
+                self.sichtbar.remove(&id);
+                self.interest.forget_guild(id);
+                // Dieses Ereignis kommt **zweimal** an, denn der Dienst
+                // verteilt es an zwei Empfaengerkreise: an die Gilde fuer
+                // die Mitgliederliste und an den Betroffenen, der die Gilde
+                // in dem Augenblick nicht mehr hoert, in dem er sie
+                // verliert. Fuer eine Verbindung, die die Gilde noch hoert,
+                // sind beide Lieferungen dieselbe Nachricht.
+                //
+                // Dass die Mitgliedschaft schon weg ist, ist genau das
+                // Zeichen, dass die andere Lieferung sie schon mitgenommen
+                // hat — der Umschlag an die Gilde kaeme danach ohnehin nicht
+                // mehr durch den groben Filter, der an diesen gerichtete
+                // schon. Also hier: einmal sagen, nicht zweimal.
+                if !war_drin {
+                    return Ok(None);
+                }
             }
         }
         if !self.durchlaesst(geliefert).await? {

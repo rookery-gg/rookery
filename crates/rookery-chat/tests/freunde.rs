@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore, RelationshipStore,
+    MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryMessageStore,
+    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore, RelationshipStore,
 };
 use rookery_chat::{
     Chat, Envelope, Event, RecordedEvents, Relationship, RelationshipState, Stores,
@@ -43,6 +43,11 @@ fn chat() -> (Chat, Arc<RecordedEvents>, Arc<MemoryRelationshipStore>) {
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
             relationships: Arc::clone(&relationships) as Arc<dyn RelationshipStore>,
+            // Sperren und Einladungen gehoeren zu einem Server; eine
+            // Freundschaft kennt keinen. Hier stehen sie nur, weil
+            // `Chat::new` sie verlangt.
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,

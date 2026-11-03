@@ -28,8 +28,8 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, Publisher};
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore,
+    MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryMessageStore,
+    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, Permissions, Stores};
 use rookery_gateway::resume::{Replay, ResumeBuffer as _};
@@ -104,6 +104,8 @@ async fn welt_mit(laenge: usize, fenster: Duration) -> Welt {
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
             relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         auth.ids_shared(),
         Arc::new(Publisher::new(Arc::clone(&bus))),
@@ -697,6 +699,72 @@ async fn wer_waehrend_der_verbindung_beitritt_sieht_die_gilde_sofort() {
     let (seq, m) = message(&mut sb).await;
     assert_eq!(seq, 3);
     assert_eq!(m.content, "willkommen");
+}
+
+#[tokio::test]
+async fn wer_waehrend_der_verbindung_geht_verliert_die_gilde_sofort() {
+    // Das Gegenstueck zum Beitritt, und die schaerfere Haelfte: ohne das
+    // Raeumen bliebe der Filter der Verbindung auf dem Stand des IDENTIFY,
+    // und b bekaeme bis zum naechsten Verbinden weiter jede Nachricht eines
+    // Servers, in dem er nicht mehr ist. Das ist der Fehler, den kein Test
+    // bemerkt, der nur das Beitreten prueft.
+    let w = welt().await;
+    let a = w.nutzer("kraehe").await;
+    let b = w.nutzer("dohle").await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
+    w.post(
+        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+        Some(&b),
+        json!({}),
+    )
+    .await;
+    let b_id = w.eigene_id(&b).await;
+
+    let (mut sa, _) = w.verbinden(&a).await;
+    let (mut sb, ready) = w.verbinden(&b).await;
+    assert_eq!(ready.guild_ids.len(), 1);
+
+    let (status, _) = w
+        .mit(
+            "DELETE",
+            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
+            Some(&b),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Der Betroffene erfaehrt es — und **einmal**, obwohl der Dienst das
+    // Ereignis an zwei Empfaengerkreise verteilt: an die Gilde fuer die
+    // Mitgliederliste und an ihn selbst, weil er die Gilde in diesem
+    // Augenblick nicht mehr hoert. Fuer eine Verbindung, die beide
+    // Lieferungen sieht, ist das dieselbe Nachricht.
+    let (_, e) = dispatch(&mut sb).await;
+    let v1::dispatch::Event::MemberRemove(weg) = e else {
+        panic!("kein MEMBER_REMOVE: {e:?}");
+    };
+    assert_eq!(weg.guild_id.to_string(), gilde_id);
+    assert_eq!(weg.user_id.to_string(), b_id);
+    nichts_anliegend(&mut sb).await;
+
+    // Und die Gilde ist fuer ihn weg: eine Nachricht darin erreicht ihn
+    // nicht mehr. Geprueft wird beides — dass bei b nichts ankommt **und**
+    // dass bei a etwas ankommt; ein Test, der nur das Erste prueft, wird
+    // auch von einem Gateway gruen, das gar nichts mehr zustellt.
+    let (_, e) = dispatch(&mut sa).await;
+    assert!(
+        matches!(e, v1::dispatch::Event::MemberRemove(_)),
+        "die Gilde erfaehrt es auch: {e:?}"
+    );
+    w.post(
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        Some(&a),
+        json!({"content": "unter uns"}),
+    )
+    .await;
+    let (_, m) = message(&mut sa).await;
+    assert_eq!(m.content, "unter uns");
+    nichts_anliegend(&mut sb).await;
 }
 
 #[tokio::test]

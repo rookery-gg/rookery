@@ -5,8 +5,8 @@
 //! [`crate::Chat`] merkt den Unterschied nicht.
 //!
 //! Ein Unterschied ist Absicht. `UserStore` und `SessionStore` werden als
-//! Typparameter durchgereicht; diese vier stehen hinter `dyn`. Statisch
-//! waeren es sechs Typparameter an jedem Handler der REST-API, und der
+//! Typparameter durchgereicht; die hier stehen hinter `dyn`. Statisch waeren
+//! es inzwischen acht Typparameter an jedem Handler der REST-API, und der
 //! virtuelle Aufruf ist neben einer Datenbankrunde nicht messbar.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -19,7 +19,8 @@ use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
 use crate::model::{
-    Channel, ChannelSettings, Guild, GuildMember, Message, Overwrite, OverwriteKind, Page, Role,
+    Ban, Channel, ChannelSettings, Guild, GuildMember, Invite, Message, Overwrite, OverwriteKind,
+    Page, Role,
 };
 use crate::relationship::{Relationship, RelationshipState};
 
@@ -73,6 +74,62 @@ pub trait GuildStore: Send + Sync + 'static {
     ///
     /// Wie [`GuildStore::set_icon`].
     async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error>;
+
+    /// Setzt den Inhaber einer Gilde und gibt sie zurueck.
+    ///
+    /// Dass der neue Inhaber Mitglied ist, prueft der Dienst — der Speicher
+    /// kann es, weil er die Mitgliedschaften kennt, aber dann stuende die
+    /// Regel an zwei Stellen, und eine davon haette irgendwann eine andere.
+    /// Der Hinweis steht hier, damit niemand den Speicher direkt hinter eine
+    /// Route haengt: eine Gilde mit einem Inhaber, der nicht drin ist, ist
+    /// eine, die niemand mehr verwalten kann.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn die Gilde nicht existiert;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_owner(&self, id: Snowflake, owner_id: Snowflake) -> Result<Guild, Error>;
+
+    /// Setzt die Serverregeln und gibt die Gilde zurueck.
+    ///
+    /// Eine eigene Methode und nicht ein dritter Parameter an
+    /// [`GuildStore::update`]: dieselbe Begruendung wie bei
+    /// [`GuildStore::set_banner`] — Regeln werden einzeln gesetzt und
+    /// einzeln geleert, und `update` haette damit einen Parameter, den jeder
+    /// Aufrufer mitschleppt, der nur den Namen aendert.
+    ///
+    /// Der Leerstring ist erlaubt und heisst „keine Regeln"; das ist der
+    /// Weg, sie wieder abzuschaffen.
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`GuildStore::set_owner`].
+    async fn set_rules(&self, id: Snowflake, rules: &str) -> Result<Guild, Error>;
+
+    /// Setzt oder entfernt den Timeout eines Mitglieds und gibt die
+    /// Mitgliedschaft zurueck.
+    ///
+    /// `None` hebt ihn auf. **Kein** Loeschen und Wiederanlegen der Zeile:
+    /// Rollen, Beitrittszeitpunkt und die Mitgliedschaft selbst bleiben
+    /// stehen — das ist der ganze Unterschied zwischen einem Timeout und
+    /// einem Kick.
+    ///
+    /// Dass der Zeitpunkt in der Zukunft liegt, prueft
+    /// [`crate::model::check_timeout`] und nicht dieser Speicher: ein
+    /// Timeout in der Vergangenheit ist keine unbrauchbare Zeile, sondern
+    /// eine abgelaufene — der Speicher darf sie schreiben, der Dienst nimmt
+    /// sie nicht an.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Mitgliedschaft nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_timeout(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        until_ms: Option<u64>,
+    ) -> Result<GuildMember, Error>;
 
     /// Loescht eine Gilde.
     ///
@@ -746,6 +803,143 @@ pub trait OverwriteStore: Send + Sync + 'static {
     ) -> Result<u64, Error>;
 }
 
+/// Sperren je Server.
+///
+/// Ein eigener Trait und kein Anhang am [`GuildStore`], anders als bei den
+/// Kanaleinstellungen am [`ChannelStore`] — und der Unterschied ist die
+/// Leserichtung. Eine Kanaleinstellung wird **immer** mit dem Kanal
+/// gebraucht, also auf demselben Pfad; eine Sperre wird auf zwei ganz
+/// verschiedenen gebraucht: einmal bei jedem Beitritt (eine Zeile, nach ihr
+/// wird gefragt) und einmal in der Verwaltungsoberflaeche (die ganze Liste,
+/// die sonst niemand oeffnet). Der [`GuildStore`] hat schon elf Methoden; vier
+/// weitere fuer eine Tabelle, die mit Gilden und Mitgliedern nichts teilt
+/// ausser dem Fremdschluessel, waeren der Punkt, an dem er alles ist.
+#[async_trait]
+pub trait BanStore: Send + Sync + 'static {
+    /// Legt eine Sperre an oder ersetzt sie.
+    ///
+    /// Ersetzt heisst: derselbe Nutzer, neuer Grund, neuer Urheber, neuer
+    /// Zeitpunkt. Anlegen und Ersetzen in einer Methode, weil der Aufrufer
+    /// den Unterschied nicht kennt und nicht kennen soll — dieselbe
+    /// Entscheidung wie bei [`OverwriteStore::put`]: eine Sperre ist der
+    /// Zustand „dieser Nutzer kommt hier nicht herein" und nicht eine Reihe
+    /// von Aenderungen daran.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern — darunter der Fall, dass es
+    /// den Server oder den Nutzer nicht gibt.
+    async fn insert(&self, ban: Ban) -> Result<(), Error>;
+
+    /// Die Sperre eines Nutzers in diesem Server, falls es eine gibt.
+    ///
+    /// Das ist die Pruefung in [`crate::Chat::join_guild`] und damit der
+    /// eine Lesepfad, der bei jedem Beitritt laeuft.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn by_id(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Option<Ban>, Error>;
+
+    /// Die Sperren eines Servers, **neueste zuerst**.
+    ///
+    /// Ohne Seitenweise, wie [`GuildStore::members`] und mit demselben
+    /// Vorbehalt: das ist die Liste einer Verwaltungsoberflaeche, und ein
+    /// `before`/`limit` hier waere heute ein Mechanismus ohne Aufrufer.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Ban>, Error>;
+
+    /// Hebt eine Sperre auf und gibt zurueck, ob es sie gab.
+    ///
+    /// `false` ist kein Fehler: Entbannen ist idempotent, und wer nicht
+    /// gesperrt war, ist danach genauso frei. Der Aufrufer darf daraus einen
+    /// `404` machen, wenn er will — aber er muss nicht, und der Speicher
+    /// entscheidet es nicht fuer ihn.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<bool, Error>;
+}
+
+/// Einladungslinks.
+#[async_trait]
+pub trait InviteStore: Send + Sync + 'static {
+    /// Legt eine Einladung an.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Conflict`], wenn der Code schon vergeben ist — bei 40 Bit
+    /// aus dem CSPRNG ist das kein Fall, mit dem jemand rechnet, und darum
+    /// genau der, den niemand still verschlucken soll;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn insert(&self, invite: Invite) -> Result<(), Error>;
+
+    /// Sucht eine Einladung nach ihrem Code.
+    ///
+    /// Gibt sie zurueck, **auch wenn sie abgelaufen oder aufgebraucht ist**:
+    /// das ist die Form fuer die Verwaltungsliste und fuer die Vorschau, und
+    /// ob sie noch gilt, entscheidet [`Invite::valid_at`]. Fuer den
+    /// **Beitritt** ist das die falsche Methode — dafuer gibt es
+    /// [`InviteStore::consume`], und warum, steht dort.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn by_code(&self, code: &str) -> Result<Option<Invite>, Error>;
+
+    /// Die Einladungen eines Servers, **neueste zuerst**.
+    ///
+    /// Auch die aufgebrauchten und abgelaufenen. Eine aufgebrauchte
+    /// Einladung wird nicht geloescht — so sieht ein Verwalter in der
+    /// Liste, dass sein Link benutzt wurde, statt dass er verschwindet.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Invite>, Error>;
+
+    /// Widerruft eine Einladung und gibt zurueck, ob es sie gab.
+    ///
+    /// Hier **wird** geloescht, anders als beim Aufbrauchen: ein Widerruf
+    /// ist die Aussage „diesen Link soll es nicht mehr geben", und eine
+    /// widerrufene Einladung in der Liste stehen zu lassen waere ein
+    /// Eintrag, an dem niemand sieht, ob er noch wirkt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn delete(&self, code: &str) -> Result<bool, Error>;
+
+    /// Verbraucht eine Verwendung — **pruefend und erhoehend in einem
+    /// Schritt**.
+    ///
+    /// `None` heisst: es gibt sie nicht, sie ist abgelaufen oder sie ist
+    /// aufgebraucht. Die drei Faelle fallen zusammen, weil der Aufrufer auf
+    /// alle drei dieselbe Antwort gibt (`404`) und eine Unterscheidung ein
+    /// Orakel darueber waere, welche Codes es einmal gab.
+    ///
+    /// Zurueck kommt der Zustand **nach** dem Erhoehen — ein Verwalter soll
+    /// sehen, dass der Link gerade benutzt wurde, und der Aufrufer braucht
+    /// den Server, in den die Einladung fuehrt.
+    ///
+    /// Warum nicht [`InviteStore::by_code`] lesen, [`Invite::valid_at`]
+    /// fragen und dann erhoehen: zwei Beitritte im selben Augenblick lesen
+    /// beide `uses = 4` bei `max_uses = 5`, beide bestehen die Pruefung, und
+    /// beide erhoehen — der Link traegt danach sechs Mitglieder. In **einem**
+    /// `UPDATE … WHERE uses < max_uses` kann das nicht passieren, und darum
+    /// ist das hier eine Methode und nicht eine Regel, an die sich jeder
+    /// Aufrufer halten muss.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn consume(&self, code: &str, jetzt_ms: u64) -> Result<Option<Invite>, Error>;
+}
+
 // Ein geteilter Speicher ist der Normalfall. Ohne diese Weiterleitungen
 // muesste jeder Aufrufer ihn in einen eigenen Typ wickeln.
 #[async_trait]
@@ -768,6 +962,23 @@ impl<T: GuildStore> GuildStore for std::sync::Arc<T> {
 
     async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
         (**self).set_banner(id, key).await
+    }
+
+    async fn set_owner(&self, id: Snowflake, owner_id: Snowflake) -> Result<Guild, Error> {
+        (**self).set_owner(id, owner_id).await
+    }
+
+    async fn set_rules(&self, id: Snowflake, rules: &str) -> Result<Guild, Error> {
+        (**self).set_rules(id, rules).await
+    }
+
+    async fn set_timeout(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        until_ms: Option<u64>,
+    ) -> Result<GuildMember, Error> {
+        (**self).set_timeout(guild_id, user_id, until_ms).await
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
@@ -1030,8 +1241,57 @@ impl<T: OverwriteStore> OverwriteStore for std::sync::Arc<T> {
     }
 }
 
+#[async_trait]
+impl<T: BanStore> BanStore for std::sync::Arc<T> {
+    async fn insert(&self, ban: Ban) -> Result<(), Error> {
+        (**self).insert(ban).await
+    }
+
+    async fn by_id(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Option<Ban>, Error> {
+        (**self).by_id(guild_id, user_id).await
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Ban>, Error> {
+        (**self).for_guild(guild_id).await
+    }
+
+    async fn delete(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        (**self).delete(guild_id, user_id).await
+    }
+}
+
+#[async_trait]
+impl<T: InviteStore> InviteStore for std::sync::Arc<T> {
+    async fn insert(&self, invite: Invite) -> Result<(), Error> {
+        (**self).insert(invite).await
+    }
+
+    async fn by_code(&self, code: &str) -> Result<Option<Invite>, Error> {
+        (**self).by_code(code).await
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Invite>, Error> {
+        (**self).for_guild(guild_id).await
+    }
+
+    async fn delete(&self, code: &str) -> Result<bool, Error> {
+        (**self).delete(code).await
+    }
+
+    async fn consume(&self, code: &str, jetzt_ms: u64) -> Result<Option<Invite>, Error> {
+        (**self).consume(code, jetzt_ms).await
+    }
+}
+
 /// Jetzt, in Millisekunden seit der Unix-Epoche.
-fn now_ms() -> u64 {
+///
+/// `pub(crate)`, weil [`crate::visibility::Zugang::sicht`] dieselbe Uhr
+/// braucht: der Timeout wird dort gegen sie verglichen, damit
+/// [`crate::permissions::effective`] rein bleibt. Eine zweite Uhr daneben
+/// waere eine zweite Antwort auf „wie spaet ist es" — und im Test die
+/// Gelegenheit, dass ein Speicher einen Timeout setzt, den die Rechnung
+/// schon fuer abgelaufen haelt.
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -1104,6 +1364,42 @@ impl GuildStore for MemoryGuildStore {
         Ok(guild.clone())
     }
 
+    async fn set_owner(&self, id: Snowflake, owner_id: Snowflake) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Server"))?;
+        guild.owner_id = owner_id;
+        Ok(guild.clone())
+    }
+
+    async fn set_rules(&self, id: Snowflake, rules: &str) -> Result<Guild, Error> {
+        let mut guilds = self.guilds.write().map_err(poisoned)?;
+        let guild = guilds
+            .get_mut(&id.raw())
+            .ok_or_else(|| Error::not_found("Server"))?;
+        guild.rules = rules.to_owned();
+        Ok(guild.clone())
+    }
+
+    async fn set_timeout(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        until_ms: Option<u64>,
+    ) -> Result<GuildMember, Error> {
+        let mut members = self.members.write().map_err(poisoned)?;
+        // `get_mut` und nicht `entry(..).or_insert_with(..)`: anders als
+        // `add_member` legt diese Methode keine Mitgliedschaft an. Ein
+        // Timeout gegen jemanden, der nicht Mitglied ist, waere eine Zeile
+        // mit einem Beitrittszeitpunkt, den es nie gab.
+        let member = members
+            .get_mut(&(guild_id.raw(), user_id.raw()))
+            .ok_or_else(|| Error::not_found("Mitglied"))?;
+        member.timeout_until_ms = until_ms;
+        Ok(member.clone())
+    }
+
     async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
         let mut guilds = self.guilds.write().map_err(poisoned)?;
         let guild = guilds
@@ -1127,6 +1423,12 @@ impl GuildStore for MemoryGuildStore {
                 guild_id,
                 user_id,
                 joined_at_ms: now_ms(),
+                // Wer beitritt, hat keinen Timeout. Ein alter wird damit
+                // **nicht** zurueckgesetzt, und das ist der Punkt an
+                // `or_insert_with`: wer schon Mitglied ist, bekommt seine
+                // Zeile unveraendert zurueck. Sonst waere ein zweiter
+                // Beitritt der Weg, einen Timeout loszuwerden.
+                timeout_until_ms: None,
             });
         Ok(member.clone())
     }
@@ -1913,5 +2215,152 @@ impl OverwriteStore for MemoryOverwriteStore {
         let vorher = overwrites.len();
         overwrites.retain(|(_, k, t), _| !(*k == kind.as_db() && *t == target_id.raw()));
         Ok(u64::try_from(vorher - overwrites.len()).unwrap_or(u64::MAX))
+    }
+}
+
+/// Sperren im Arbeitsspeicher.
+///
+/// Eine Abbildung vom Paar auf die Zeile, genau wie `guild_bans` in
+/// PostgreSQL ihren Primaerschluessel `(guild_id, user_id)` hat.
+#[derive(Debug, Default)]
+pub struct MemoryBanStore {
+    sperren: RwLock<HashMap<(u64, u64), Ban>>,
+}
+
+impl MemoryBanStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl BanStore for MemoryBanStore {
+    async fn insert(&self, ban: Ban) -> Result<(), Error> {
+        self.sperren
+            .write()
+            .map_err(poisoned)?
+            .insert((ban.guild_id.raw(), ban.user_id.raw()), ban);
+        Ok(())
+    }
+
+    async fn by_id(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Option<Ban>, Error> {
+        Ok(self
+            .sperren
+            .read()
+            .map_err(poisoned)?
+            .get(&(guild_id.raw(), user_id.raw()))
+            .cloned())
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Ban>, Error> {
+        let sperren = self.sperren.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Ban> = sperren
+            .values()
+            .filter(|b| b.guild_id == guild_id)
+            .cloned()
+            .collect();
+        // Neueste zuerst, wie in PostgreSQL. Bei gleichem Zeitpunkt
+        // entscheidet die Nutzer-ID — ohne sie haenge die Reihenfolge an der
+        // Laune der HashMap, und ein Test gegen diesen Speicher pruefte dann
+        // etwas anderes als einer gegen die Datenbank.
+        gefunden.sort_by_key(|b| (std::cmp::Reverse(b.created_at_ms), b.user_id));
+        Ok(gefunden)
+    }
+
+    async fn delete(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        Ok(self
+            .sperren
+            .write()
+            .map_err(poisoned)?
+            .remove(&(guild_id.raw(), user_id.raw()))
+            .is_some())
+    }
+}
+
+/// Einladungen im Arbeitsspeicher.
+///
+/// Abgebildet vom Code auf die Zeile, genau wie `invites` in PostgreSQL ihn
+/// zum Primaerschluessel hat — und nicht von einer Snowflake: eine Einladung
+/// hat keine, und warum, steht an [`crate::model::invite_code`].
+#[derive(Debug, Default)]
+pub struct MemoryInviteStore {
+    einladungen: RwLock<HashMap<String, Invite>>,
+}
+
+impl MemoryInviteStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl InviteStore for MemoryInviteStore {
+    async fn insert(&self, invite: Invite) -> Result<(), Error> {
+        let mut alle = self.einladungen.write().map_err(poisoned)?;
+        if alle.contains_key(&invite.code) {
+            return Err(Error::Conflict("Einladung existiert schon".to_owned()));
+        }
+        alle.insert(invite.code.clone(), invite);
+        Ok(())
+    }
+
+    async fn by_code(&self, code: &str) -> Result<Option<Invite>, Error> {
+        Ok(self
+            .einladungen
+            .read()
+            .map_err(poisoned)?
+            .get(code)
+            .cloned())
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Invite>, Error> {
+        let alle = self.einladungen.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Invite> = alle
+            .values()
+            .filter(|i| i.guild_id == guild_id)
+            .cloned()
+            .collect();
+        // Neueste zuerst; bei gleichem Zeitpunkt der Code, aus demselben
+        // Grund wie bei den Sperren.
+        gefunden.sort_by(|a, b| {
+            b.created_at_ms
+                .cmp(&a.created_at_ms)
+                .then_with(|| a.code.cmp(&b.code))
+        });
+        Ok(gefunden)
+    }
+
+    async fn delete(&self, code: &str) -> Result<bool, Error> {
+        Ok(self
+            .einladungen
+            .write()
+            .map_err(poisoned)?
+            .remove(code)
+            .is_some())
+    }
+
+    async fn consume(&self, code: &str, jetzt_ms: u64) -> Result<Option<Invite>, Error> {
+        // **Eine** Sperre fuer Pruefen und Erhoehen, aus demselben Grund, aus
+        // dem es in PostgreSQL ein einzelnes `UPDATE … WHERE` ist: zwischen
+        // der Pruefung und dem Erhoehen darf niemand dieselbe Einladung
+        // verbrauchen. Mit `by_code` und einem zweiten Aufruf truege ein Link
+        // mit fuenf erlaubten Verwendungen sechs Mitglieder.
+        let mut alle = self.einladungen.write().map_err(poisoned)?;
+        let Some(einladung) = alle.get_mut(code) else {
+            return Ok(None);
+        };
+        if !einladung.valid_at(jetzt_ms) {
+            return Ok(None);
+        }
+        // `saturating_add` und kein `+`: ein Zaehler, der ueberlaeuft, waere
+        // eine Einladung, die sich selbst zurueckstellt. Erreichbar ist das
+        // nur ohne Obergrenze (`max_uses == 0`), und dort steht ihm sonst
+        // nichts im Weg.
+        einladung.uses = einladung.uses.saturating_add(1);
+        Ok(Some(einladung.clone()))
     }
 }

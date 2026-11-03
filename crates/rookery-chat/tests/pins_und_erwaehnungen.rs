@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use rookery_chat::model::{ChannelAttrs, ChannelKind, Page, PINS_MAX};
 use rookery_chat::store::{
-    ChannelStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore,
+    ChannelStore, MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore,
+    MemoryMessageStore, MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{
     mentions_in, Audience, Chat, Envelope, Event, OverwriteKind, Permissions, RecordedEvents,
@@ -45,6 +45,8 @@ fn chat() -> (Chat, Arc<RecordedEvents>) {
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
             relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         Arc::new(Generator::new(6).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
@@ -80,7 +82,7 @@ async fn server_kanal(
         .await
         .unwrap();
     for wer in weitere {
-        chat.join_guild(gilde.id, *wer).await.unwrap();
+        chat.join_guild(gilde.id, *wer, false).await.unwrap();
     }
     let kanal = chat
         .channels(gilde.id, besitzer)
