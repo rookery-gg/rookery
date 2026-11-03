@@ -152,12 +152,23 @@ Prozess gewürfeltes Geheimnis ließe zwei Knoten einander die Adressen nicht
 glauben, und das sieht im Betrieb nach „manchmal 404" aus. Auf allen Knoten
 derselbe Wert, erzeugt mit `openssl rand -hex 32`.
 
-Starten, ohne Datenbank:
+Also einmal erzeugen und dann behalten, nicht bei jedem Start neu:
 
 ```bash
-ROOKERY_NODE_ID=1 \
-ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32) \
-  cargo run -p rookery-server
+# `.env` steht in .gitignore; das Geheimnis landet nicht im Repo.
+[ -f .env ] || echo "ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32)" > .env
+set -a; . ./.env; set +a
+```
+
+Das `[ -f .env ]` ist der Punkt: ein zweiter Lauf erzeugt nichts Neues. Ein
+`ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32)` im Startbefehl selbst
+würfelt dagegen bei jedem Aufruf — und dann sind nach einem Neustart alle
+ausgegebenen Adressen wertlos, mit zwei Knoten schon ohne Neustart.
+
+Starten, ohne Datenbank — das Geheimnis kommt aus der Umgebung:
+
+```bash
+ROOKERY_NODE_ID=1 cargo run -p rookery-server
 ```
 
 Starten mit PostgreSQL — die Migrationen laufen beim Start selbst:
@@ -166,7 +177,6 @@ Starten mit PostgreSQL — die Migrationen laufen beim Start selbst:
 docker compose -f deploy/docker-compose.dev.yml up -d postgres
 ROOKERY_NODE_ID=1 \
 ROOKERY_DATABASE_URL=postgres://rookery:rookery@localhost:5432/rookery \
-ROOKERY_FILE_URL_SECRET=$(openssl rand -hex 32) \
   cargo run -p rookery-server
 ```
 
