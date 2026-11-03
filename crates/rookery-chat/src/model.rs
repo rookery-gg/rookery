@@ -1,8 +1,11 @@
-//! Gilde, Mitgliedschaft, Kanal, Nachricht — und die Pruefung der Eingaben.
+//! Gilde, Mitgliedschaft, Kanal, Nachricht, Rolle — und die Pruefung der
+//! Eingaben.
 
 use rookery_core::Error;
 use rookery_files::FileKey;
 use rookery_id::Snowflake;
+
+use crate::permissions::Permissions;
 
 /// Kuerzester erlaubter Gildenname.
 pub const GUILD_NAME_MIN: usize = 2;
@@ -44,6 +47,14 @@ pub const GROUP_DM_OTHERS_MIN: usize = 2;
 pub const CONTENT_MAX: usize = 4000;
 /// Laengste erlaubte Client-Kennung einer Nachricht.
 pub const NONCE_MAX: usize = 64;
+/// Kuerzester erlaubter Rollenname.
+pub const ROLE_NAME_MIN: usize = 1;
+/// Laengster erlaubter Rollenname.
+pub const ROLE_NAME_MAX: usize = 100;
+/// Groesster erlaubter Farbwert: `0xRRGGBB`.
+pub const COLOR_MAX: u32 = 0x00FF_FFFF;
+/// Name der Standardrolle. Nicht aenderbar.
+pub const EVERYONE_NAME: &str = "@everyone";
 
 /// Wie viele Nachrichten eine Seite liefert, wenn der Client nichts sagt.
 pub const PAGE_LIMIT_DEFAULT: u32 = 50;
@@ -73,8 +84,10 @@ pub struct Guild {
     pub id: Snowflake,
     /// Angezeigter Name, nicht eindeutig.
     pub name: String,
-    /// Wer die Gilde angelegt hat. Darf alles — bis es Rollen gibt, ist das
-    /// die einzige Unterscheidung, die es ueberhaupt gibt.
+    /// Wer die Gilde angelegt hat. Darf alles, und zwar an der Auswertung
+    /// vorbei: `effective` gibt dem Eigentuemer alle Rechte, bevor eine
+    /// Rolle oder eine Ueberschreibung gelesen wird. Sonst koennte er sich
+    /// mit einer Ueberschreibung aus seiner eigenen Gilde aussperren.
     pub owner_id: Snowflake,
     /// Beschreibung der Gilde, frei formatiert.
     pub description: String,
@@ -286,6 +299,184 @@ pub struct ChannelAttrs<'a> {
     pub parent_id: Option<Snowflake>,
 }
 
+/// Eine Rolle einer Gilde.
+///
+/// Eine Rolle traegt einen Satz Rechte, eine Farbe und eine Position. Die
+/// Position entscheidet die Hierarchie — wer wen anfassen darf — und die
+/// Ordnung in der Liste; fuer die Vereinigung der Rechte ist sie
+/// gleichgueltig.
+///
+/// Die Standardrolle `@everyone` ist eine Zeile wie jede andere und hat
+/// `id == guild_id`. Das spart die Sonderbehandlung an jeder Stelle, die
+/// Rollen laedt: sie kann Ziel einer Kanal-Ueberschreibung sein, braucht
+/// keine Zuweisung — jedes Mitglied hat sie — und ist an
+/// [`Role::is_everyone`] erkennbar, ohne den Namen zu vergleichen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    /// Snowflake, enthaelt den Zeitpunkt der Erstellung. Bei `@everyone` ist
+    /// das die ID der Gilde, und damit ihr Gruendungszeitpunkt.
+    pub id: Snowflake,
+    /// Zu welcher Gilde.
+    pub guild_id: Snowflake,
+    /// Angezeigter Name, nicht eindeutig.
+    pub name: String,
+    /// `0xRRGGBB`. 0 heisst **keine** Farbe, nicht Schwarz — dieselbe
+    /// Bedeutung wie bei Discord, und eine Oberflaeche erbt dann die Farbe
+    /// der naechsten Rolle, die eine hat.
+    pub color: u32,
+    /// Reihenfolge in der Liste. `@everyone` sitzt definitionsgemaess auf 0,
+    /// alles andere darueber.
+    pub position: i32,
+    /// Die Rechte dieser Rolle.
+    pub permissions: Permissions,
+}
+
+impl Role {
+    /// Die Standardrolle einer Gilde, mit der Vorgabe aus
+    /// [`Permissions::EVERYONE_DEFAULT`].
+    ///
+    /// Der Name wird hier gesetzt und laeuft **nicht** durch
+    /// [`normalize_role_name`] — die Pruefung verbietet `@everyone` gerade,
+    /// damit keine zweite Rolle so heissen kann.
+    #[must_use]
+    pub fn everyone(guild_id: Snowflake) -> Self {
+        Self {
+            id: guild_id,
+            guild_id,
+            name: EVERYONE_NAME.to_owned(),
+            color: 0,
+            position: 0,
+            permissions: Permissions::EVERYONE_DEFAULT,
+        }
+    }
+
+    /// Ob das die Standardrolle ist.
+    ///
+    /// Geprueft wird die ID und nicht der Name: der Name steht in der
+    /// Datenbank und koennte dort — durch eine Migration, ein Werkzeug, eine
+    /// spaetere Nachlaessigkeit — etwas anderes sein. Die ID kann es nicht.
+    #[must_use]
+    pub const fn is_everyone(&self) -> bool {
+        self.id.raw() == self.guild_id.raw()
+    }
+
+    /// Zeitpunkt der Erstellung, aus der Snowflake gelesen.
+    #[must_use]
+    pub const fn created_at_ms(&self) -> u64 {
+        self.id.timestamp_ms()
+    }
+}
+
+/// Was eine Kanal-Ueberschreibung meint: eine Rolle oder ein Mitglied.
+///
+/// Die Zahlen hinter [`OverwriteKind::as_db`] sind die der `smallint`-Spalte
+/// und gleichzeitig die Drahtkodierung von `rookery.v1.OverwriteKind`. Sie
+/// aendern sich nie.
+// Ausdruecklich nicht `#[non_exhaustive]`, wie [`ChannelKind`] und aus
+// demselben Grund: eine neue Zielart soll jede Stelle, die Arten abbildet —
+// Datenbank, Drahtform, JSON —, als Uebersetzungsfehler treffen und nicht als
+// stillen Standardfall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverwriteKind {
+    /// Das Ziel ist eine Rolle.
+    Role,
+    /// Das Ziel ist ein einzelnes Mitglied.
+    Member,
+}
+
+impl OverwriteKind {
+    /// Der Wert fuer die `smallint`-Spalte und fuer die Leitung.
+    #[must_use]
+    pub const fn as_db(self) -> i16 {
+        match self {
+            Self::Role => 1,
+            Self::Member => 2,
+        }
+    }
+
+    /// Die Art aus dem Spaltenwert.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`], wenn die Zahl zu keiner bekannten Art gehoert —
+    /// das heisst, eine neuere Fassung des Dienstes hat in diese Datenbank
+    /// geschrieben.
+    pub fn from_db(raw: i16) -> Result<Self, Error> {
+        match raw {
+            1 => Ok(Self::Role),
+            2 => Ok(Self::Member),
+            other => Err(Error::internal(format!(
+                "unbekannte Art einer Ueberschreibung {other}"
+            ))),
+        }
+    }
+
+    /// Der Name in JSON, klein geschrieben.
+    #[must_use]
+    pub const fn as_name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Member => "member",
+        }
+    }
+
+    /// Die Art aus ihrem JSON-Namen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::InvalidArgument`] mit dem Feld `kind`.
+    pub fn from_name(raw: &str) -> Result<Self, Error> {
+        match raw {
+            "role" => Ok(Self::Role),
+            "member" => Ok(Self::Member),
+            other => Err(Error::invalid(
+                "kind",
+                format!("{other} ist kein Ziel einer Ueberschreibung; role oder member"),
+            )),
+        }
+    }
+}
+
+/// Eine Kanal-Ueberschreibung: was in **diesem** Kanal erlaubt und was
+/// verboten ist.
+///
+/// Drei Zustaende je Recht und nicht zwei: ein Recht steht in `allow`, in
+/// `deny` oder in keinem von beiden. Nur das Letzte laesst die naechsthoehere
+/// Ebene stehen, und genau daran haengt, dass eine Ueberschreibung ein Recht
+/// aendern kann, ohne alle anderen mitzuentscheiden.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overwrite {
+    /// In welchem Kanal.
+    pub channel_id: Snowflake,
+    /// Ob `target_id` eine Rolle oder ein Mitglied meint.
+    pub kind: OverwriteKind,
+    /// Die Rolle oder der Nutzer. Welche Tabelle gemeint ist, sagt `kind` —
+    /// darum traegt die Spalte auch keinen Fremdschluessel.
+    pub target_id: Snowflake,
+    /// Was dieser Kanal zusaetzlich erlaubt.
+    pub allow: Permissions,
+    /// Was dieser Kanal verbietet.
+    pub deny: Permissions,
+}
+
+/// Die Aenderung an einer Rolle: nur die Felder, die mitkommen.
+///
+/// `None` heisst „nicht angefasst" und nicht „leeren". Ohne diese
+/// Unterscheidung muesste ein Client, der nur die Farbe aendert, den Namen
+/// und die Rechte mitschicken — und ueberschriebe damit, was zwischen seinem
+/// Laden und seinem Speichern jemand anders geaendert hat.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RolePatch {
+    /// Neuer Name.
+    pub name: Option<String>,
+    /// Neue Farbe, `0xRRGGBB`.
+    pub color: Option<u32>,
+    /// Neue Rechte.
+    pub permissions: Option<Permissions>,
+    /// Neue Position.
+    pub position: Option<i32>,
+}
+
 /// Eine Nachricht in einem Kanal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -359,8 +550,11 @@ impl Message {
 /// Luecke**, kein Versehen.
 ///
 /// Was es ausdruecklich nicht gibt: `@everyone` und Erwaehnungen von Rollen.
-/// Rollen gibt es in diesem Projekt noch nicht, und `@everyone` ist kein
-/// Name, sondern ein Recht — beides gehoert dem Schritt mit den Rollen.
+/// Rollen **gibt** es inzwischen, aber eine Rollenerwaehnung ist nicht
+/// dasselbe wie eine Nutzererwaehnung: sie braucht die Rollenliste des
+/// Servers zum Aufloesen, und `@everyone` waere eine Erwaehnung aller, also
+/// eine, die hinter ein Recht gehoert. Beides gehoert in den Schritt, der
+/// Erwaehnungen anzeigt und zaehlt.
 /// `rookery.v1.Message.mention_roles` (Feld 13) bleibt darum leer.
 ///
 /// Und es gibt **keinen Erwaehnungszaehler**.
@@ -634,7 +828,50 @@ pub fn normalize_channel_topic(raw: &str) -> Result<String, Error> {
     Ok(topic)
 }
 
-/// Der gemeinsame Teil beider Namenspruefungen.
+/// Prueft und normalisiert einen Rollennamen.
+///
+/// `@everyone` ist ausgeschlossen, in jeder Schreibweise: zwei Rollen mit
+/// diesem Namen waeren fuer jeden Leser der Rollenliste eine Faelschung —
+/// die eine ist die Untergrenze aller Rechte, die andere eine beliebige
+/// Rolle, und in der Oberflaeche sehen sie gleich aus.
+/// [`Role::everyone`] baut den Namen selbst und geht nicht durch diese
+/// Pruefung.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `name`.
+pub fn normalize_role_name(raw: &str) -> Result<String, Error> {
+    let name = normalize_name(raw, ROLE_NAME_MIN, ROLE_NAME_MAX)?;
+    if name.eq_ignore_ascii_case(EVERYONE_NAME) {
+        return Err(Error::invalid(
+            "name",
+            format!("{EVERYONE_NAME} ist der Name der Standardrolle"),
+        ));
+    }
+    Ok(name)
+}
+
+/// Prueft einen Farbwert.
+///
+/// Ueber `0xRRGGBB` hinaus wird abgelehnt und nicht abgeschnitten: ein
+/// Alphakanal, den jemand mitschickt, ist eine Erwartung, die diese
+/// Oberflaeche nicht erfuellt, und eine stillschweigend halbierte Farbe
+/// sieht nach einem Fehler in der Anzeige aus.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `color`.
+pub fn check_color(raw: u32) -> Result<u32, Error> {
+    if raw > COLOR_MAX {
+        return Err(Error::invalid(
+            "color",
+            format!("hoechstens {COLOR_MAX:#08x}, also 0xRRGGBB"),
+        ));
+    }
+    Ok(raw)
+}
+
+/// Der gemeinsame Teil aller Namenspruefungen.
 fn normalize_name(raw: &str, min: usize, max: usize) -> Result<String, Error> {
     let name = raw.trim();
     let invalid = |msg: String| Error::invalid("name", msg);

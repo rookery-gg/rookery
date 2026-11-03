@@ -13,17 +13,21 @@ use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
-use rookery_chat::model::{ChannelAttrs, ChannelKind, Page};
+use rookery_chat::model::{ChannelAttrs, ChannelKind, OverwriteKind, Page, RolePatch};
+use rookery_chat::Permissions;
 use rookery_core::{ApiError, Error};
 use rookery_files::{FileKey, FilePurpose};
 use rookery_id::Snowflake;
 use serde_json::{json, Value};
 
+use crate::dto::OverwriteBody;
 use crate::dto::{
-    ChannelBody, ChannelSettingsBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody,
-    CreateMessageBody, CreateRelationshipBody, DisplayNameBody, GuildBody, GuildTemplateBody,
-    LoginBody, LoginResponse, MemberBody, MessageBody, PageQuery, PasswordBody, RegisterBody,
-    RelationshipBody, SessionBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody,
+    ChannelBody, ChannelPermissionsBody, ChannelSettingsBody, CreateChannelBody,
+    CreateDmChannelBody, CreateGuildBody, CreateMessageBody, CreateRelationshipBody,
+    CreateRoleBody, DisplayNameBody, GuildBody, GuildTemplateBody, LoginBody, LoginResponse,
+    MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody,
+    PermissionsBody, PutOverwriteBody, RegisterBody, RelationshipBody, RoleBody, RolePositionBody,
+    RoleViewBody, SessionBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody,
     UserBody,
 };
 use crate::state::AppState;
@@ -181,6 +185,50 @@ where
         .route(
             "/channels/{channel_id}/messages",
             get(messages::<U, S, C>).post(create_message::<U, S, C>),
+        )
+        // Rollen und Rechte. Die Umsortierung ist ein `PATCH` auf die
+        // Sammlung und nicht eine Reihe von Einzelaenderungen: einzeln waere
+        // es eine Folge von Zustaenden, in denen zwei Rollen dieselbe
+        // Position haben.
+        .route(
+            "/guilds/{guild_id}/roles",
+            get(roles::<U, S, C>)
+                .post(create_role::<U, S, C>)
+                .patch(reorder_roles::<U, S, C>),
+        )
+        .route(
+            "/guilds/{guild_id}/roles/{role_id}",
+            patch(update_role::<U, S, C>).delete(delete_role::<U, S, C>),
+        )
+        .route(
+            "/guilds/{guild_id}/roles/{role_id}/view",
+            get(view_as_role::<U, S, C>),
+        )
+        .route("/guilds/{guild_id}/members", get(members::<U, S, C>))
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/roles/{role_id}",
+            put(assign_role::<U, S, C>).delete(unassign_role::<U, S, C>),
+        )
+        .route(
+            "/guilds/{guild_id}/permissions/@me",
+            get(my_permissions::<U, S, C>),
+        )
+        .route(
+            "/channels/{channel_id}/permissions",
+            get(channel_overwrites::<U, S, C>),
+        )
+        // `@me` steht **vor** `{target_id}` an derselben Stelle, und das geht:
+        // ein festes Stueck schlaegt einen Platzhalter, wie bei
+        // `members/@me` neben `members/{user_id}` weiter oben. Ein Nutzer
+        // kann nicht `@me` heissen — `@` ist in einem Nutzernamen nicht
+        // erlaubt —, also verdeckt die Route kein Ziel.
+        .route(
+            "/channels/{channel_id}/permissions/@me",
+            get(my_channel_permissions::<U, S, C>),
+        )
+        .route(
+            "/channels/{channel_id}/permissions/{target_id}",
+            put(set_overwrite::<U, S, C>).delete(delete_overwrite::<U, S, C>),
         )
         // Pins. Die Liste liegt auf dem Pfad, die Uebergaenge an der ID der
         // Nachricht -- dieselbe Form wie bei den Beziehungen, und aus
@@ -449,7 +497,14 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let member = state.chat.join_guild(guild_id, user.id).await?;
-    Ok((StatusCode::OK, Json(MemberBody::from(&member))))
+    // Die Rollen werden nachgelesen und nicht als leer angenommen: wer
+    // gerade beigetreten ist, hat nur `@everyone` — aber der zweite,
+    // idempotente Aufruf trifft ein Mitglied, das welche haben kann, und
+    // eine Antwort, die sie dann verschweigt, luegt.
+    let rollen = state.chat.member_roles(guild_id, user.id).await?;
+    // 200 und nicht 201: Beitreten ist idempotent, und ein zweiter Aufruf
+    // legt nichts an. Welcher der beiden Faelle vorlag, sagt joined_at_ms.
+    Ok((StatusCode::OK, Json(MemberBody::new(&member, rollen))))
 }
 
 /// Die Vorlagen, mit denen ein Server angelegt werden kann.
@@ -786,8 +841,8 @@ where
 /// `PUT` und nicht `POST`: der Aufruf ist idempotent — wer schon dabei ist,
 /// bleibt dabei, und der Kanal kommt unveraendert zurueck.
 ///
-/// Darf jeder Teilnehmer. Eine Besitzerrolle fuer Gruppen gibt es nicht; das
-/// waere eine Rechtepruefung, und die gehoert dem Schritt mit den Rollen.
+/// Darf jeder Teilnehmer. Eine Besitzerrolle fuer Gruppen gibt es nicht:
+/// Rollen gibt es nur in einem Server, und dieser Kanal hat keinen.
 async fn add_dm_recipient<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
@@ -882,9 +937,9 @@ where
 /// angepinnte Nachricht anpinnt, bekommt sie unveraendert zurueck, und es
 /// gibt kein zweites Ereignis.
 ///
-/// Darf jeder mit Zugang zum Kanal. Keine Rechtepruefung, wie ueberall im
-/// Bestand — solange es keine Rollen gibt, ist Mitgliedschaft bzw. Teilnahme
-/// die einzige Pruefung.
+/// Darf jeder, der den Kanal sehen darf: `VIEW_CHANNEL`, und mehr nicht.
+/// Dass in einem Server eigentlich `MANAGE_MESSAGES` davorgehoerte, ist eine
+/// benannte Luecke — die Begruendung steht an `Chat::pin_message`.
 ///
 /// Dass die Nachricht wirklich in **diesem** Kanal liegt, prueft
 /// `Chat::pin_message`, und die Antwort darauf ist 404. Die Begruendung steht
@@ -1421,4 +1476,330 @@ fn if_none_match_trifft(headers: &HeaderMap, etag: &str) -> bool {
     roh.split(',').map(str::trim).any(|kandidat| {
         kandidat == "*" || kandidat == etag || kandidat.strip_prefix("W/") == Some(etag)
     })
+}
+
+// ── Rollen und Rechte ────────────────────────────────────────────────────────
+//
+// Die Pruefungen stecken samt ihrer Begruendung im Dienst und nicht hier: ein
+// Handler, der selbst ein Recht prueft, ist eine zweite Stelle, an der ueber
+// 403 und 404 entschieden wird. Diese Handler uebersetzen nur Pfad und
+// Koerper in einen Aufruf und das Ergebnis in eine Antwortform.
+
+async fn roles<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<Vec<RoleBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let rollen = state.chat.roles(guild_id, user.id).await?;
+    Ok(Json(rollen.iter().map(RoleBody::from).collect()))
+}
+
+async fn create_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<CreateRoleBody>,
+) -> Result<(StatusCode, Json<RoleBody>), ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let role = state
+        .chat
+        .create_role(
+            guild_id,
+            user.id,
+            &body.name,
+            body.color,
+            body.permissions.unwrap_or(Permissions::NONE),
+            // Ohne Angabe direkt ueber `@everyone`. Nicht „oben": eine neue
+            // Rolle soll nicht ueber allem sitzen, was es schon gibt, und
+            // der Handelnde duerfte sie dort ohnehin meist nicht anlegen.
+            body.position.unwrap_or(1),
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(RoleBody::from(&role))))
+}
+
+async fn update_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, role_id)): Path<(Snowflake, Snowflake)>,
+    Json(body): Json<PatchRoleBody>,
+) -> Result<Json<RoleBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let role = state
+        .chat
+        .update_role(
+            guild_id,
+            user.id,
+            role_id,
+            RolePatch {
+                name: body.name,
+                color: body.color,
+                permissions: body.permissions,
+                position: body.position,
+            },
+        )
+        .await?;
+    Ok(Json(RoleBody::from(&role)))
+}
+
+async fn reorder_roles<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<Vec<RolePositionBody>>,
+) -> Result<Json<Vec<RoleBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let positionen: Vec<(Snowflake, i32)> = body.iter().map(|p| (p.id, p.position)).collect();
+    let rollen = state
+        .chat
+        .reorder_roles(guild_id, user.id, &positionen)
+        .await?;
+    Ok(Json(rollen.iter().map(RoleBody::from).collect()))
+}
+
+async fn delete_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, role_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.delete_role(guild_id, user.id, role_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn view_as_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, role_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<RoleViewBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let (permissions, kanaele) = state.chat.view_as_role(guild_id, user.id, role_id).await?;
+    Ok(Json(RoleViewBody {
+        role_id,
+        permissions,
+        channels: kanaele
+            .into_iter()
+            .map(|(channel_id, permissions)| ChannelPermissionsBody::new(channel_id, permissions))
+            .collect(),
+    }))
+}
+
+async fn my_channel_permissions<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<Json<ChannelPermissionsBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let permissions = state.chat.channel_permissions(channel_id, user.id).await?;
+    Ok(Json(ChannelPermissionsBody::new(channel_id, permissions)))
+}
+
+async fn members<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<Vec<MemberBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let mitglieder = state.chat.members(guild_id, user.id).await?;
+    Ok(Json(
+        mitglieder
+            .iter()
+            .map(|(m, rollen)| MemberBody::new(m, rollen.clone()))
+            .collect(),
+    ))
+}
+
+async fn assign_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, member_id, role_id)): Path<(Snowflake, Snowflake, Snowflake)>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let role_ids = state
+        .chat
+        .assign_role(guild_id, user.id, member_id, role_id)
+        .await?;
+    mitgliedsantwort(&state, guild_id, member_id, role_ids).await
+}
+
+async fn unassign_role<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, member_id, role_id)): Path<(Snowflake, Snowflake, Snowflake)>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let role_ids = state
+        .chat
+        .unassign_role(guild_id, user.id, member_id, role_id)
+        .await?;
+    mitgliedsantwort(&state, guild_id, member_id, role_ids).await
+}
+
+/// Die Mitgliedschaft samt ihren Rollen, nach einer Zuweisung.
+///
+/// Der Beitrittszeitpunkt kommt aus dem Speicher: `assign_role` gibt die
+/// Rollen zurueck und nicht die Mitgliedschaft, weil der Dienst dort nur die
+/// Rollen geaendert hat. Eine Mitgliedschaft, die beide Haelften traegt, ist
+/// aber die Form, die der Client in seinem Zustand fuehrt.
+async fn mitgliedsantwort<U, S, C>(
+    state: &AppState<U, S, C>,
+    guild_id: Snowflake,
+    member_id: Snowflake,
+    role_ids: Vec<Snowflake>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let Some(member) = state.chat.guild_store().member(guild_id, member_id).await? else {
+        // Zwischen der Zuweisung und dieser Abfrage kann das Mitglied die
+        // Gilde verlassen haben. Die Zuweisung ist geschehen; dass die
+        // Antwort sie nicht mehr belegen kann, ist kein Fehler des
+        // Aufrufers, aber auch nichts, was sich erfinden laesst.
+        return Err(Error::not_found("Mitglied").into());
+    };
+    Ok(Json(MemberBody::new(&member, role_ids)))
+}
+
+async fn my_permissions<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<PermissionsBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let permissions = state.chat.permissions(guild_id, user.id).await?;
+    Ok(Json(PermissionsBody {
+        guild_id,
+        permissions,
+        names: permissions
+            .names()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
+    }))
+}
+
+async fn channel_overwrites<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<Json<Vec<OverwriteBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let regeln = state.chat.channel_overwrites(channel_id, user.id).await?;
+    Ok(Json(regeln.iter().map(OverwriteBody::from).collect()))
+}
+
+async fn set_overwrite<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
+    Json(body): Json<PutOverwriteBody>,
+) -> Result<Json<OverwriteBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let overwrite = state
+        .chat
+        .set_overwrite(
+            channel_id,
+            user.id,
+            OverwriteKind::from_name(&body.kind)?,
+            target_id,
+            body.allow.unwrap_or(Permissions::NONE),
+            body.deny.unwrap_or(Permissions::NONE),
+        )
+        .await?;
+    // 200 und nicht 201: eine Ueberschreibung ist der Zustand „hier gilt
+    // das" und nicht eine Reihe von Anlagen. Ein `PUT` darauf ersetzt oder
+    // legt an, und den Client interessiert der Unterschied nicht.
+    Ok(Json(OverwriteBody::from(&overwrite)))
+}
+
+async fn delete_overwrite<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, target_id)): Path<(Snowflake, Snowflake)>,
+    Query(query): Query<OverwriteKindQuery>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state
+        .chat
+        .delete_overwrite(
+            channel_id,
+            user.id,
+            OverwriteKind::from_name(&query.kind)?,
+            target_id,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

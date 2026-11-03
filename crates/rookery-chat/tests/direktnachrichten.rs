@@ -19,9 +19,10 @@ use std::sync::Arc;
 
 use rookery_chat::model::{ChannelKind, Page, GROUP_DM_RECIPIENTS_MAX};
 use rookery_chat::store::{
-    ChannelStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryRelationshipStore,
+    ChannelStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
+    MemoryRelationshipStore, MemoryRoleStore,
 };
-use rookery_chat::{Audience, Channel, Chat, Envelope, Event, RecordedEvents};
+use rookery_chat::{Audience, Channel, Chat, Envelope, Event, RecordedEvents, Stores};
 use rookery_files::{FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
 
@@ -35,10 +36,14 @@ fn chat() -> (Chat, Arc<RecordedEvents>, Arc<MemoryChannelStore>) {
     let events = Arc::new(RecordedEvents::new());
     let channels = Arc::new(MemoryChannelStore::new());
     let chat = Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::clone(&channels) as Arc<dyn ChannelStore>,
-        Arc::new(MemoryMessageStore::new()),
-        Arc::new(MemoryRelationshipStore::new()),
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::clone(&channels) as Arc<dyn ChannelStore>,
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+            relationships: Arc::new(MemoryRelationshipStore::new()),
+        },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         // Der Dateidienst gehoert zum Chat-Dienst, seit Serverlogo und

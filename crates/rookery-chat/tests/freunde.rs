@@ -14,9 +14,13 @@
 
 use std::sync::Arc;
 
-use rookery_chat::store::{MemoryChannelStore, MemoryGuildStore, MemoryMessageStore};
-use rookery_chat::store::{MemoryRelationshipStore, RelationshipStore};
-use rookery_chat::{Chat, Envelope, Event, RecordedEvents, Relationship, RelationshipState};
+use rookery_chat::store::{
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
+    MemoryRelationshipStore, MemoryRoleStore, RelationshipStore,
+};
+use rookery_chat::{
+    Chat, Envelope, Event, RecordedEvents, Relationship, RelationshipState, Stores,
+};
 use rookery_core::Error;
 use rookery_files::{FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -30,10 +34,16 @@ fn chat() -> (Chat, Arc<RecordedEvents>, Arc<MemoryRelationshipStore>) {
     let events = Arc::new(RecordedEvents::new());
     let relationships = Arc::new(MemoryRelationshipStore::new());
     let chat = Chat::new(
-        Arc::new(MemoryGuildStore::new()),
-        Arc::new(MemoryChannelStore::new()),
-        Arc::new(MemoryMessageStore::new()),
-        Arc::clone(&relationships) as Arc<dyn RelationshipStore>,
+        Stores {
+            guilds: Arc::new(MemoryGuildStore::new()),
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            // Rollen und Ueberschreibungen spielen hier keine Rolle: eine
+            // Freundschaft kennt keinen Server.
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+            relationships: Arc::clone(&relationships) as Arc<dyn RelationshipStore>,
+        },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         // Der Dateidienst gehoert zum Chat-Dienst, seit Serverlogo und

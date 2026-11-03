@@ -8,19 +8,40 @@
 
 import {
   direktbeschriftung,
+  hat,
   istApiFehler,
   istOhneServer,
+  KEINE_RECHTE,
   offenerKanal,
 } from "@rookery/client-core";
+import { Permission } from "@rookery/proto";
 import { useState, type KeyboardEvent } from "react";
 
 import { sitzung, useSpeicher } from "./sitzung";
+
+const SENDEN = BigInt(Permission.SEND_MESSAGES);
 
 export function Verfassen() {
   const kanal = useSpeicher((z) => z.offen.kanal);
   const offener = useSpeicher(offenerKanal);
   const leute = useSpeicher((z) => z.leute);
   const ich = useSpeicher((z) => z.nutzer);
+  // Die Rechte **im Kanal**, mit den Ueberschreibungen gerechnet, so wie
+  // der Server sie geschickt hat (`channels/{id}/permissions/@me`).
+  // Fehlt der Eintrag, ist er noch nicht gefragt -- dann gilt die
+  // Serverebene, und das Feld bleibt eher offen als zu Unrecht gesperrt.
+  //
+  // In einem Kanal **ohne Server** gibt es keine Serverebene, auf die man
+  // zurueckfallen koennte: dort steht im Eintrag die feste Menge, die ein
+  // Teilnehmer hat, und `SEND_MESSAGES` ist darin.
+  const rechte = useSpeicher((z) => {
+    const kanal = z.offen.kanal;
+    if (kanal !== null) {
+      const imKanal = z.kanalRechte[kanal];
+      if (imKanal !== undefined) return imKanal;
+    }
+    return z.offen.gilde === null ? KEINE_RECHTE : (z.rechte[z.offen.gilde] ?? KEINE_RECHTE);
+  });
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
 
@@ -42,9 +63,16 @@ export function Verfassen() {
         ? direktbeschriftung(offener, ich.id, (id) => leute[id]?.display_name)
         : `#${offener.name}`;
 
+  // Gerechnet wird nicht: der Client liest, was der Server ausgewertet
+  // hat. Eine zweite Auswertung hier liefe mit der ersten auseinander,
+  // und dann sperrt die Oberflaeche etwas, das erlaubt ist, oder zeigt
+  // als erlaubt, was der Server ablehnt.
+  const darfSenden = hat(rechte, SENDEN);
+  const gesperrt = kanal === null || !darfSenden;
+
   async function schicken() {
     const inhalt = text.trim();
-    if (inhalt.length === 0 || kanal === null) return;
+    if (inhalt.length === 0 || kanal === null || !darfSenden) return;
     // Das Feld sofort leeren: wer getippt hat, will weitertippen. Geht
     // es schief, kommt der Text zurueck -- verloren ist er nie.
     setText("");
@@ -67,11 +95,26 @@ export function Verfassen() {
   return (
     <div className="verfassen">
       {fehler !== null ? <p className="fehler">{fehler}</p> : null}
+      {/* Eine Begruendung statt stillem Nichtstun: ein Feld, das sich
+          nicht bedienen laesst und nicht sagt, warum, sieht wie ein
+          Fehler aus. */}
+      {kanal !== null && !darfSenden ? (
+        <p className="leise sperre">
+          Hier darfst du nicht schreiben: dir fehlt in diesem Kanal das Recht
+          "Nachrichten senden". Lesen darfst du weiter.
+        </p>
+      ) : null}
       <textarea
         rows={1}
         value={text}
-        disabled={kanal === null}
-        placeholder={name === null ? "Kein Kanal offen" : `Nachricht an ${name}`}
+        disabled={gesperrt}
+        placeholder={
+          kanal === null || name === null
+            ? "Kein Kanal offen"
+            : darfSenden
+              ? `Nachricht an ${name}`
+              : "Nachrichten senden fehlt"
+        }
         onChange={(e) => setText(e.target.value)}
         onKeyDown={taste}
       />

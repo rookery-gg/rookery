@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiI6ChVDaGFubmVsU2V0dGluZ3NVcGRhdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhINCgVtdXRlZBgCIAEoCCqHAQoLQ2hhbm5lbEtpbmQSFQoRQ0hBTk5FTF9LSU5EX1RFWFQQABITCg9DSEFOTkVMX0tJTkRfRE0QARIWChJDSEFOTkVMX0tJTkRfVk9JQ0UQAhIZChVDSEFOTkVMX0tJTkRfR1JPVVBfRE0QAxIZChVDSEFOTkVMX0tJTkRfQ0FURUdPUlkQBEJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiI6ChVDaGFubmVsU2V0dGluZ3NVcGRhdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhINCgVtdXRlZBgCIAEoCCJoCgRSb2xlEgoKAmlkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEgwKBG5hbWUYAyABKAkSDQoFY29sb3IYBCABKA0SEAoIcG9zaXRpb24YBSABKAUSEwoLcGVybWlzc2lvbnMYBiABKAYiggEKE1Blcm1pc3Npb25PdmVyd3JpdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhInCgRraW5kGAIgASgOMhkucm9va2VyeS52MS5PdmVyd3JpdGVLaW5kEhEKCXRhcmdldF9pZBgDIAEoBhINCgVhbGxvdxgEIAEoBhIMCgRkZW55GAUgASgGIioKClJvbGVEZWxldGUSEAoIZ3VpbGRfaWQYASABKAYSCgoCaWQYAiABKAYiQgoLTWVtYmVyUm9sZXMSEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIQCghyb2xlX2lkcxgDIAMoBiJuChFDaGFubmVsT3ZlcndyaXRlcxIQCghndWlsZF9pZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEjMKCm92ZXJ3cml0ZXMYAyADKAsyHy5yb29rZXJ5LnYxLlBlcm1pc3Npb25PdmVyd3JpdGUqhwEKC0NoYW5uZWxLaW5kEhUKEUNIQU5ORUxfS0lORF9URVhUEAASEwoPQ0hBTk5FTF9LSU5EX0RNEAESFgoSQ0hBTk5FTF9LSU5EX1ZPSUNFEAISGQoVQ0hBTk5FTF9LSU5EX0dST1VQX0RNEAMSGQoVQ0hBTk5FTF9LSU5EX0NBVEVHT1JZEAQqvQQKClBlcm1pc3Npb24SGgoWUEVSTUlTU0lPTl9VTlNQRUNJRklFRBAAEhsKF1BFUk1JU1NJT05fTUFOQUdFX0dVSUxEEAESGwoXUEVSTUlTU0lPTl9NQU5BR0VfUk9MRVMQAhIeChpQRVJNSVNTSU9OX01BTkFHRV9DSEFOTkVMUxAEEhsKF1BFUk1JU1NJT05fS0lDS19NRU1CRVJTEAgSGgoWUEVSTUlTU0lPTl9CQU5fTUVNQkVSUxAQEhsKF1BFUk1JU1NJT05fVklFV19DSEFOTkVMECASHAoYUEVSTUlTU0lPTl9TRU5EX01FU1NBR0VTEEASHwoaUEVSTUlTU0lPTl9NQU5BR0VfTUVTU0FHRVMQgAESHAoXUEVSTUlTU0lPTl9BVFRBQ0hfRklMRVMQgAISGwoWUEVSTUlTU0lPTl9FTUJFRF9MSU5LUxCABBIdChhQRVJNSVNTSU9OX0FERF9SRUFDVElPTlMQgAgSFQoQUEVSTUlTU0lPTl9TUEVBSxCAEBIVChBQRVJNSVNTSU9OX1ZJREVPEIAgEhsKFlBFUk1JU1NJT05fU0NSRUVOU0hBUkUQgEASHQoXUEVSTUlTU0lPTl9NT1ZFX01FTUJFUlMQgIABEh0KF1BFUk1JU1NJT05fTVVURV9NRU1CRVJTEICAAhIhChtQRVJNSVNTSU9OX1BSSU9SSVRZX1NQRUFLRVIQgIAEEh4KGFBFUk1JU1NJT05fQURNSU5JU1RSQVRPUhCAgAgqYwoNT3ZlcndyaXRlS2luZBIeChpPVkVSV1JJVEVfS0lORF9VTlNQRUNJRklFRBAAEhcKE09WRVJXUklURV9LSU5EX1JPTEUQARIZChVPVkVSV1JJVEVfS0lORF9NRU1CRVIQAkJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -252,6 +252,201 @@ export const ChannelSettingsUpdateSchema: GenMessage<ChannelSettingsUpdate> = /*
   messageDesc(file_rookery_v1_guild, 3);
 
 /**
+ * Eine Rolle einer Gilde.
+ *
+ * Eine eigene Nachricht und kein Feld an Guild oder GuildMember: in dieser
+ * Datei arbeiten mehrere Schritte parallel, und ein hinten angehaengtes Feld
+ * an einer bestehenden Nachricht greift in die Nummer, die ein anderer
+ * Schritt gerade belegt. In einer neuen Nachricht beginnt die Zaehlung bei 1
+ * und kollidiert mit nichts.
+ *
+ * @generated from message rookery.v1.Role
+ */
+export type Role = Message<"rookery.v1.Role"> & {
+  /**
+   * @generated from field: fixed64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: fixed64 guild_id = 2;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: string name = 3;
+   */
+  name: string;
+
+  /**
+   * 0xRRGGBB. 0 heisst **keine** Farbe, nicht Schwarz.
+   *
+   * @generated from field: uint32 color = 4;
+   */
+  color: number;
+
+  /**
+   * Reihenfolge in der Rollenliste. @everyone sitzt definitionsgemaess auf 0.
+   *
+   * @generated from field: int32 position = 5;
+   */
+  position: number;
+
+  /**
+   * Bitweise Oder aus Permission. Als fixed64 und nicht als wiederholtes
+   * Permission, damit die Menge auf dem Draht eine Zahl ist und bleibt.
+   *
+   * @generated from field: fixed64 permissions = 6;
+   */
+  permissions: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.Role.
+ * Use `create(RoleSchema)` to create a new message.
+ */
+export const RoleSchema: GenMessage<Role> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 4);
+
+/**
+ * Was ein Kanal gegenueber der Gildenebene zusaetzlich erlaubt oder verbietet.
+ *
+ * Eigene Nachricht, aus demselben Grund wie bei Role: Channel wird nicht
+ * angefasst.
+ *
+ * @generated from message rookery.v1.PermissionOverwrite
+ */
+export type PermissionOverwrite = Message<"rookery.v1.PermissionOverwrite"> & {
+  /**
+   * @generated from field: fixed64 channel_id = 1;
+   */
+  channelId: bigint;
+
+  /**
+   * @generated from field: rookery.v1.OverwriteKind kind = 2;
+   */
+  kind: OverwriteKind;
+
+  /**
+   * Eine Rolle oder ein Nutzer, je nach `kind`.
+   *
+   * @generated from field: fixed64 target_id = 3;
+   */
+  targetId: bigint;
+
+  /**
+   * @generated from field: fixed64 allow = 4;
+   */
+  allow: bigint;
+
+  /**
+   * @generated from field: fixed64 deny = 5;
+   */
+  deny: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.PermissionOverwrite.
+ * Use `create(PermissionOverwriteSchema)` to create a new message.
+ */
+export const PermissionOverwriteSchema: GenMessage<PermissionOverwrite> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 5);
+
+/**
+ * Eine Rolle ist verschwunden. Nur die beiden IDs, weil der Client nach dem
+ * Loeschen nichts anderes mehr mit ihr tun kann, als sie zu vergessen.
+ *
+ * @generated from message rookery.v1.RoleDelete
+ */
+export type RoleDelete = Message<"rookery.v1.RoleDelete"> & {
+  /**
+   * @generated from field: fixed64 guild_id = 1;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: fixed64 id = 2;
+   */
+  id: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.RoleDelete.
+ * Use `create(RoleDeleteSchema)` to create a new message.
+ */
+export const RoleDeleteSchema: GenMessage<RoleDelete> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 6);
+
+/**
+ * Die Rollen eines Mitglieds, **vollstaendig**.
+ *
+ * Nicht "dazu" und "weg": ein Client, der ein Ereignis verpasst, haette
+ * sonst einen Zustand, den kein weiteres Ereignis heilt. @everyone steht
+ * nicht in der Liste — jedes Mitglied hat sie, und eine Liste, die sie
+ * manchmal traegt, waere genau die Mehrdeutigkeit, die das Ganze vermeiden
+ * soll.
+ *
+ * @generated from message rookery.v1.MemberRoles
+ */
+export type MemberRoles = Message<"rookery.v1.MemberRoles"> & {
+  /**
+   * @generated from field: fixed64 guild_id = 1;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: fixed64 user_id = 2;
+   */
+  userId: bigint;
+
+  /**
+   * @generated from field: repeated fixed64 role_ids = 3;
+   */
+  roleIds: bigint[];
+};
+
+/**
+ * Describes the message rookery.v1.MemberRoles.
+ * Use `create(MemberRolesSchema)` to create a new message.
+ */
+export const MemberRolesSchema: GenMessage<MemberRoles> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 7);
+
+/**
+ * Die Ueberschreibungen eines Kanals, **vollstaendig**. Aus demselben Grund
+ * wie bei MemberRoles: eine Teilmenge laesst sich nicht heilen.
+ *
+ * `guild_id` steht dabei, obwohl sie aus dem Kanal folgt: das Gateway
+ * entscheidet anhand der Gilde, welche Sockets das Ereignis betrifft, und
+ * soll dafuer nicht den Kanal nachschlagen muessen.
+ *
+ * @generated from message rookery.v1.ChannelOverwrites
+ */
+export type ChannelOverwrites = Message<"rookery.v1.ChannelOverwrites"> & {
+  /**
+   * @generated from field: fixed64 guild_id = 1;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: fixed64 channel_id = 2;
+   */
+  channelId: bigint;
+
+  /**
+   * @generated from field: repeated rookery.v1.PermissionOverwrite overwrites = 3;
+   */
+  overwrites: PermissionOverwrite[];
+};
+
+/**
+ * Describes the message rookery.v1.ChannelOverwrites.
+ * Use `create(ChannelOverwritesSchema)` to create a new message.
+ */
+export const ChannelOverwritesSchema: GenMessage<ChannelOverwrites> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 8);
+
+/**
  * Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
  * damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
  * Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
@@ -301,4 +496,162 @@ export enum ChannelKind {
  */
 export const ChannelKindSchema: GenEnum<ChannelKind> = /*@__PURE__*/
   enumDesc(file_rookery_v1_guild, 0);
+
+/**
+ * Ein Recht ist ein Bit. Die Werte sind Bitmasken und nicht Indizes —
+ * dasselbe Muster wie MessageFlag in message.proto —, weil eine Rechtemenge
+ * als ein einziges fixed64 uebertragen wird und nicht als Liste.
+ *
+ * Die Werte sind Drahtkodierung und aendern sich nie. Eine Bitnummer neu zu
+ * belegen hiesse, dass jede gespeicherte Rechtemenge ab diesem Augenblick
+ * etwas anderes bedeutet, und niemand saehe es: die Zahl bleibt dieselbe.
+ *
+ * PERMISSION_VIEW_CHANNEL und PERMISSION_ADMINISTRATOR stehen nicht in der
+ * Featureliste und sind trotzdem da, weil die Auswertung in
+ * 02-datenmodell.md §2.4 ohne sie nicht aufschreibbar ist: ohne
+ * VIEW_CHANNEL haette eine Kanal-Ueberschreibung nichts, womit sie einen
+ * Kanal verbergen koennte, und ohne ADMINISTRATOR gaebe es die
+ * "Administratoren ueber Rollen" aus Abschnitt 2 der Featureliste nicht.
+ *
+ * Die sechs Sprachrechte — SPEAK, VIDEO, SCREENSHARE, MOVE_MEMBERS,
+ * MUTE_MEMBERS, PRIORITY_SPEAKER — sind definiert und werden von niemandem
+ * geprueft: es gibt keine Sprachuebertragung. Sie stehen hier, damit ihre
+ * Bitnummern von Anfang an festliegen und nicht spaeter zwischen die
+ * gewachsene Liste gequetscht werden muessen. Das Recht ist da, die
+ * Uebertragung nicht.
+ *
+ * @generated from enum rookery.v1.Permission
+ */
+export enum Permission {
+  /**
+   * @generated from enum value: PERMISSION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: PERMISSION_MANAGE_GUILD = 1;
+   */
+  MANAGE_GUILD = 1,
+
+  /**
+   * @generated from enum value: PERMISSION_MANAGE_ROLES = 2;
+   */
+  MANAGE_ROLES = 2,
+
+  /**
+   * @generated from enum value: PERMISSION_MANAGE_CHANNELS = 4;
+   */
+  MANAGE_CHANNELS = 4,
+
+  /**
+   * @generated from enum value: PERMISSION_KICK_MEMBERS = 8;
+   */
+  KICK_MEMBERS = 8,
+
+  /**
+   * @generated from enum value: PERMISSION_BAN_MEMBERS = 16;
+   */
+  BAN_MEMBERS = 16,
+
+  /**
+   * @generated from enum value: PERMISSION_VIEW_CHANNEL = 32;
+   */
+  VIEW_CHANNEL = 32,
+
+  /**
+   * @generated from enum value: PERMISSION_SEND_MESSAGES = 64;
+   */
+  SEND_MESSAGES = 64,
+
+  /**
+   * @generated from enum value: PERMISSION_MANAGE_MESSAGES = 128;
+   */
+  MANAGE_MESSAGES = 128,
+
+  /**
+   * @generated from enum value: PERMISSION_ATTACH_FILES = 256;
+   */
+  ATTACH_FILES = 256,
+
+  /**
+   * @generated from enum value: PERMISSION_EMBED_LINKS = 512;
+   */
+  EMBED_LINKS = 512,
+
+  /**
+   * @generated from enum value: PERMISSION_ADD_REACTIONS = 1024;
+   */
+  ADD_REACTIONS = 1024,
+
+  /**
+   * @generated from enum value: PERMISSION_SPEAK = 2048;
+   */
+  SPEAK = 2048,
+
+  /**
+   * @generated from enum value: PERMISSION_VIDEO = 4096;
+   */
+  VIDEO = 4096,
+
+  /**
+   * @generated from enum value: PERMISSION_SCREENSHARE = 8192;
+   */
+  SCREENSHARE = 8192,
+
+  /**
+   * @generated from enum value: PERMISSION_MOVE_MEMBERS = 16384;
+   */
+  MOVE_MEMBERS = 16384,
+
+  /**
+   * @generated from enum value: PERMISSION_MUTE_MEMBERS = 32768;
+   */
+  MUTE_MEMBERS = 32768,
+
+  /**
+   * @generated from enum value: PERMISSION_PRIORITY_SPEAKER = 65536;
+   */
+  PRIORITY_SPEAKER = 65536,
+
+  /**
+   * @generated from enum value: PERMISSION_ADMINISTRATOR = 131072;
+   */
+  ADMINISTRATOR = 131072,
+}
+
+/**
+ * Describes the enum rookery.v1.Permission.
+ */
+export const PermissionSchema: GenEnum<Permission> = /*@__PURE__*/
+  enumDesc(file_rookery_v1_guild, 1);
+
+/**
+ * Was eine Kanal-Ueberschreibung meint. Die Zahlen sind dieselben wie in der
+ * `kind`-Spalte der Datenbank, damit zwischen Speicher und Draht nichts
+ * umgerechnet werden muss, was man falsch umrechnen koennte.
+ *
+ * @generated from enum rookery.v1.OverwriteKind
+ */
+export enum OverwriteKind {
+  /**
+   * @generated from enum value: OVERWRITE_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: OVERWRITE_KIND_ROLE = 1;
+   */
+  ROLE = 1,
+
+  /**
+   * @generated from enum value: OVERWRITE_KIND_MEMBER = 2;
+   */
+  MEMBER = 2,
+}
+
+/**
+ * Describes the enum rookery.v1.OverwriteKind.
+ */
+export const OverwriteKindSchema: GenEnum<OverwriteKind> = /*@__PURE__*/
+  enumDesc(file_rookery_v1_guild, 2);
 

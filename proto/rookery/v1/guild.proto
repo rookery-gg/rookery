@@ -135,3 +135,120 @@ message ChannelSettingsUpdate {
   // mehr haelt.
   bool muted = 2;
 }
+
+// Ein Recht ist ein Bit. Die Werte sind Bitmasken und nicht Indizes —
+// dasselbe Muster wie MessageFlag in message.proto —, weil eine Rechtemenge
+// als ein einziges fixed64 uebertragen wird und nicht als Liste.
+//
+// Die Werte sind Drahtkodierung und aendern sich nie. Eine Bitnummer neu zu
+// belegen hiesse, dass jede gespeicherte Rechtemenge ab diesem Augenblick
+// etwas anderes bedeutet, und niemand saehe es: die Zahl bleibt dieselbe.
+//
+// PERMISSION_VIEW_CHANNEL und PERMISSION_ADMINISTRATOR stehen nicht in der
+// Featureliste und sind trotzdem da, weil die Auswertung in
+// 02-datenmodell.md §2.4 ohne sie nicht aufschreibbar ist: ohne
+// VIEW_CHANNEL haette eine Kanal-Ueberschreibung nichts, womit sie einen
+// Kanal verbergen koennte, und ohne ADMINISTRATOR gaebe es die
+// "Administratoren ueber Rollen" aus Abschnitt 2 der Featureliste nicht.
+//
+// Die sechs Sprachrechte — SPEAK, VIDEO, SCREENSHARE, MOVE_MEMBERS,
+// MUTE_MEMBERS, PRIORITY_SPEAKER — sind definiert und werden von niemandem
+// geprueft: es gibt keine Sprachuebertragung. Sie stehen hier, damit ihre
+// Bitnummern von Anfang an festliegen und nicht spaeter zwischen die
+// gewachsene Liste gequetscht werden muessen. Das Recht ist da, die
+// Uebertragung nicht.
+enum Permission {
+  PERMISSION_UNSPECIFIED = 0;
+  PERMISSION_MANAGE_GUILD = 1;
+  PERMISSION_MANAGE_ROLES = 2;
+  PERMISSION_MANAGE_CHANNELS = 4;
+  PERMISSION_KICK_MEMBERS = 8;
+  PERMISSION_BAN_MEMBERS = 16;
+  PERMISSION_VIEW_CHANNEL = 32;
+  PERMISSION_SEND_MESSAGES = 64;
+  PERMISSION_MANAGE_MESSAGES = 128;
+  PERMISSION_ATTACH_FILES = 256;
+  PERMISSION_EMBED_LINKS = 512;
+  PERMISSION_ADD_REACTIONS = 1024;
+  PERMISSION_SPEAK = 2048;
+  PERMISSION_VIDEO = 4096;
+  PERMISSION_SCREENSHARE = 8192;
+  PERMISSION_MOVE_MEMBERS = 16384;
+  PERMISSION_MUTE_MEMBERS = 32768;
+  PERMISSION_PRIORITY_SPEAKER = 65536;
+  PERMISSION_ADMINISTRATOR = 131072;
+}
+
+// Was eine Kanal-Ueberschreibung meint. Die Zahlen sind dieselben wie in der
+// `kind`-Spalte der Datenbank, damit zwischen Speicher und Draht nichts
+// umgerechnet werden muss, was man falsch umrechnen koennte.
+enum OverwriteKind {
+  OVERWRITE_KIND_UNSPECIFIED = 0;
+  OVERWRITE_KIND_ROLE = 1;
+  OVERWRITE_KIND_MEMBER = 2;
+}
+
+// Eine Rolle einer Gilde.
+//
+// Eine eigene Nachricht und kein Feld an Guild oder GuildMember: in dieser
+// Datei arbeiten mehrere Schritte parallel, und ein hinten angehaengtes Feld
+// an einer bestehenden Nachricht greift in die Nummer, die ein anderer
+// Schritt gerade belegt. In einer neuen Nachricht beginnt die Zaehlung bei 1
+// und kollidiert mit nichts.
+message Role {
+  fixed64 id = 1;
+  fixed64 guild_id = 2;
+  string name = 3;
+  // 0xRRGGBB. 0 heisst **keine** Farbe, nicht Schwarz.
+  uint32 color = 4;
+  // Reihenfolge in der Rollenliste. @everyone sitzt definitionsgemaess auf 0.
+  int32 position = 5;
+  // Bitweise Oder aus Permission. Als fixed64 und nicht als wiederholtes
+  // Permission, damit die Menge auf dem Draht eine Zahl ist und bleibt.
+  fixed64 permissions = 6;
+}
+
+// Was ein Kanal gegenueber der Gildenebene zusaetzlich erlaubt oder verbietet.
+//
+// Eigene Nachricht, aus demselben Grund wie bei Role: Channel wird nicht
+// angefasst.
+message PermissionOverwrite {
+  fixed64 channel_id = 1;
+  OverwriteKind kind = 2;
+  // Eine Rolle oder ein Nutzer, je nach `kind`.
+  fixed64 target_id = 3;
+  fixed64 allow = 4;
+  fixed64 deny = 5;
+}
+
+// Eine Rolle ist verschwunden. Nur die beiden IDs, weil der Client nach dem
+// Loeschen nichts anderes mehr mit ihr tun kann, als sie zu vergessen.
+message RoleDelete {
+  fixed64 guild_id = 1;
+  fixed64 id = 2;
+}
+
+// Die Rollen eines Mitglieds, **vollstaendig**.
+//
+// Nicht "dazu" und "weg": ein Client, der ein Ereignis verpasst, haette
+// sonst einen Zustand, den kein weiteres Ereignis heilt. @everyone steht
+// nicht in der Liste — jedes Mitglied hat sie, und eine Liste, die sie
+// manchmal traegt, waere genau die Mehrdeutigkeit, die das Ganze vermeiden
+// soll.
+message MemberRoles {
+  fixed64 guild_id = 1;
+  fixed64 user_id = 2;
+  repeated fixed64 role_ids = 3;
+}
+
+// Die Ueberschreibungen eines Kanals, **vollstaendig**. Aus demselben Grund
+// wie bei MemberRoles: eine Teilmenge laesst sich nicht heilen.
+//
+// `guild_id` steht dabei, obwohl sie aus dem Kanal folgt: das Gateway
+// entscheidet anhand der Gilde, welche Sockets das Ereignis betrifft, und
+// soll dafuer nicht den Kanal nachschlagen muessen.
+message ChannelOverwrites {
+  fixed64 guild_id = 1;
+  fixed64 channel_id = 2;
+  repeated PermissionOverwrite overwrites = 3;
+}

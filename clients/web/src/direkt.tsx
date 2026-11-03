@@ -468,8 +468,8 @@ function Hinzufuegen() {
  *
  * Hinzufuegen darf jeder Teilnehmer, und nur einen eigenen Freund -- so
  * haelt es der Server, und eine Besitzerrolle fuer Gruppen gibt es nicht.
- * Hinauswerfen kann niemand: das waere eine Rechtepruefung, und Rechte
- * gibt es noch nicht.
+ * Hinauswerfen kann niemand: das braeuchte ein Recht, und ein Kanal ohne
+ * Server hat keine Rollen, an denen eines haengen koennte.
  */
 export function Teilnehmerleiste({ channelId }: { channelId: Snowflake }) {
   const dmKanaele = useSpeicher((z) => z.dmKanaele);

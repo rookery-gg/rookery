@@ -222,6 +222,95 @@ pub struct ChannelSettingsUpdate {
     #[prost(bool, tag="2")]
     pub muted: bool,
 }
+/// Eine Rolle einer Gilde.
+///
+/// Eine eigene Nachricht und kein Feld an Guild oder GuildMember: in dieser
+/// Datei arbeiten mehrere Schritte parallel, und ein hinten angehaengtes Feld
+/// an einer bestehenden Nachricht greift in die Nummer, die ein anderer
+/// Schritt gerade belegt. In einer neuen Nachricht beginnt die Zaehlung bei 1
+/// und kollidiert mit nichts.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Role {
+    #[prost(fixed64, tag="1")]
+    pub id: u64,
+    #[prost(fixed64, tag="2")]
+    pub guild_id: u64,
+    #[prost(string, tag="3")]
+    pub name: ::prost::alloc::string::String,
+    /// 0xRRGGBB. 0 heisst **keine** Farbe, nicht Schwarz.
+    #[prost(uint32, tag="4")]
+    pub color: u32,
+    /// Reihenfolge in der Rollenliste. @everyone sitzt definitionsgemaess auf 0.
+    #[prost(int32, tag="5")]
+    pub position: i32,
+    /// Bitweise Oder aus Permission. Als fixed64 und nicht als wiederholtes
+    /// Permission, damit die Menge auf dem Draht eine Zahl ist und bleibt.
+    #[prost(fixed64, tag="6")]
+    pub permissions: u64,
+}
+/// Was ein Kanal gegenueber der Gildenebene zusaetzlich erlaubt oder verbietet.
+///
+/// Eigene Nachricht, aus demselben Grund wie bei Role: Channel wird nicht
+/// angefasst.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PermissionOverwrite {
+    #[prost(fixed64, tag="1")]
+    pub channel_id: u64,
+    #[prost(enumeration="OverwriteKind", tag="2")]
+    pub kind: i32,
+    /// Eine Rolle oder ein Nutzer, je nach `kind`.
+    #[prost(fixed64, tag="3")]
+    pub target_id: u64,
+    #[prost(fixed64, tag="4")]
+    pub allow: u64,
+    #[prost(fixed64, tag="5")]
+    pub deny: u64,
+}
+/// Eine Rolle ist verschwunden. Nur die beiden IDs, weil der Client nach dem
+/// Loeschen nichts anderes mehr mit ihr tun kann, als sie zu vergessen.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RoleDelete {
+    #[prost(fixed64, tag="1")]
+    pub guild_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub id: u64,
+}
+/// Die Rollen eines Mitglieds, **vollstaendig**.
+///
+/// Nicht "dazu" und "weg": ein Client, der ein Ereignis verpasst, haette
+/// sonst einen Zustand, den kein weiteres Ereignis heilt. @everyone steht
+/// nicht in der Liste — jedes Mitglied hat sie, und eine Liste, die sie
+/// manchmal traegt, waere genau die Mehrdeutigkeit, die das Ganze vermeiden
+/// soll.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct MemberRoles {
+    #[prost(fixed64, tag="1")]
+    pub guild_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub user_id: u64,
+    #[prost(fixed64, repeated, tag="3")]
+    pub role_ids: ::prost::alloc::vec::Vec<u64>,
+}
+/// Die Ueberschreibungen eines Kanals, **vollstaendig**. Aus demselben Grund
+/// wie bei MemberRoles: eine Teilmenge laesst sich nicht heilen.
+///
+/// `guild_id` steht dabei, obwohl sie aus dem Kanal folgt: das Gateway
+/// entscheidet anhand der Gilde, welche Sockets das Ereignis betrifft, und
+/// soll dafuer nicht den Kanal nachschlagen muessen.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ChannelOverwrites {
+    #[prost(fixed64, tag="1")]
+    pub guild_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub channel_id: u64,
+    #[prost(message, repeated, tag="3")]
+    pub overwrites: ::prost::alloc::vec::Vec<PermissionOverwrite>,
+}
 /// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
 /// damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
 /// Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
@@ -265,6 +354,136 @@ impl ChannelKind {
             "CHANNEL_KIND_VOICE" => Some(Self::Voice),
             "CHANNEL_KIND_GROUP_DM" => Some(Self::GroupDm),
             "CHANNEL_KIND_CATEGORY" => Some(Self::Category),
+            _ => None,
+        }
+    }
+}
+/// Ein Recht ist ein Bit. Die Werte sind Bitmasken und nicht Indizes —
+/// dasselbe Muster wie MessageFlag in message.proto —, weil eine Rechtemenge
+/// als ein einziges fixed64 uebertragen wird und nicht als Liste.
+///
+/// Die Werte sind Drahtkodierung und aendern sich nie. Eine Bitnummer neu zu
+/// belegen hiesse, dass jede gespeicherte Rechtemenge ab diesem Augenblick
+/// etwas anderes bedeutet, und niemand saehe es: die Zahl bleibt dieselbe.
+///
+/// PERMISSION_VIEW_CHANNEL und PERMISSION_ADMINISTRATOR stehen nicht in der
+/// Featureliste und sind trotzdem da, weil die Auswertung in
+/// 02-datenmodell.md §2.4 ohne sie nicht aufschreibbar ist: ohne
+/// VIEW_CHANNEL haette eine Kanal-Ueberschreibung nichts, womit sie einen
+/// Kanal verbergen koennte, und ohne ADMINISTRATOR gaebe es die
+/// "Administratoren ueber Rollen" aus Abschnitt 2 der Featureliste nicht.
+///
+/// Die sechs Sprachrechte — SPEAK, VIDEO, SCREENSHARE, MOVE_MEMBERS,
+/// MUTE_MEMBERS, PRIORITY_SPEAKER — sind definiert und werden von niemandem
+/// geprueft: es gibt keine Sprachuebertragung. Sie stehen hier, damit ihre
+/// Bitnummern von Anfang an festliegen und nicht spaeter zwischen die
+/// gewachsene Liste gequetscht werden muessen. Das Recht ist da, die
+/// Uebertragung nicht.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum Permission {
+    Unspecified = 0,
+    ManageGuild = 1,
+    ManageRoles = 2,
+    ManageChannels = 4,
+    KickMembers = 8,
+    BanMembers = 16,
+    ViewChannel = 32,
+    SendMessages = 64,
+    ManageMessages = 128,
+    AttachFiles = 256,
+    EmbedLinks = 512,
+    AddReactions = 1024,
+    Speak = 2048,
+    Video = 4096,
+    Screenshare = 8192,
+    MoveMembers = 16384,
+    MuteMembers = 32768,
+    PrioritySpeaker = 65536,
+    Administrator = 131072,
+}
+impl Permission {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Permission::Unspecified => "PERMISSION_UNSPECIFIED",
+            Permission::ManageGuild => "PERMISSION_MANAGE_GUILD",
+            Permission::ManageRoles => "PERMISSION_MANAGE_ROLES",
+            Permission::ManageChannels => "PERMISSION_MANAGE_CHANNELS",
+            Permission::KickMembers => "PERMISSION_KICK_MEMBERS",
+            Permission::BanMembers => "PERMISSION_BAN_MEMBERS",
+            Permission::ViewChannel => "PERMISSION_VIEW_CHANNEL",
+            Permission::SendMessages => "PERMISSION_SEND_MESSAGES",
+            Permission::ManageMessages => "PERMISSION_MANAGE_MESSAGES",
+            Permission::AttachFiles => "PERMISSION_ATTACH_FILES",
+            Permission::EmbedLinks => "PERMISSION_EMBED_LINKS",
+            Permission::AddReactions => "PERMISSION_ADD_REACTIONS",
+            Permission::Speak => "PERMISSION_SPEAK",
+            Permission::Video => "PERMISSION_VIDEO",
+            Permission::Screenshare => "PERMISSION_SCREENSHARE",
+            Permission::MoveMembers => "PERMISSION_MOVE_MEMBERS",
+            Permission::MuteMembers => "PERMISSION_MUTE_MEMBERS",
+            Permission::PrioritySpeaker => "PERMISSION_PRIORITY_SPEAKER",
+            Permission::Administrator => "PERMISSION_ADMINISTRATOR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PERMISSION_UNSPECIFIED" => Some(Self::Unspecified),
+            "PERMISSION_MANAGE_GUILD" => Some(Self::ManageGuild),
+            "PERMISSION_MANAGE_ROLES" => Some(Self::ManageRoles),
+            "PERMISSION_MANAGE_CHANNELS" => Some(Self::ManageChannels),
+            "PERMISSION_KICK_MEMBERS" => Some(Self::KickMembers),
+            "PERMISSION_BAN_MEMBERS" => Some(Self::BanMembers),
+            "PERMISSION_VIEW_CHANNEL" => Some(Self::ViewChannel),
+            "PERMISSION_SEND_MESSAGES" => Some(Self::SendMessages),
+            "PERMISSION_MANAGE_MESSAGES" => Some(Self::ManageMessages),
+            "PERMISSION_ATTACH_FILES" => Some(Self::AttachFiles),
+            "PERMISSION_EMBED_LINKS" => Some(Self::EmbedLinks),
+            "PERMISSION_ADD_REACTIONS" => Some(Self::AddReactions),
+            "PERMISSION_SPEAK" => Some(Self::Speak),
+            "PERMISSION_VIDEO" => Some(Self::Video),
+            "PERMISSION_SCREENSHARE" => Some(Self::Screenshare),
+            "PERMISSION_MOVE_MEMBERS" => Some(Self::MoveMembers),
+            "PERMISSION_MUTE_MEMBERS" => Some(Self::MuteMembers),
+            "PERMISSION_PRIORITY_SPEAKER" => Some(Self::PrioritySpeaker),
+            "PERMISSION_ADMINISTRATOR" => Some(Self::Administrator),
+            _ => None,
+        }
+    }
+}
+/// Was eine Kanal-Ueberschreibung meint. Die Zahlen sind dieselben wie in der
+/// `kind`-Spalte der Datenbank, damit zwischen Speicher und Draht nichts
+/// umgerechnet werden muss, was man falsch umrechnen koennte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OverwriteKind {
+    Unspecified = 0,
+    Role = 1,
+    Member = 2,
+}
+impl OverwriteKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            OverwriteKind::Unspecified => "OVERWRITE_KIND_UNSPECIFIED",
+            OverwriteKind::Role => "OVERWRITE_KIND_ROLE",
+            OverwriteKind::Member => "OVERWRITE_KIND_MEMBER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "OVERWRITE_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "OVERWRITE_KIND_ROLE" => Some(Self::Role),
+            "OVERWRITE_KIND_MEMBER" => Some(Self::Member),
             _ => None,
         }
     }
@@ -744,7 +963,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 50, 51, 52, 53, 54, 55")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -788,6 +1007,22 @@ pub mod dispatch {
         ChannelUpdate(super::ChannelUpdate),
         #[prost(message, tag="13")]
         ChannelDelete(super::ChannelDelete),
+        /// Schritt 3, Rollen und Rechte: Bereich 30-39, vergeben in
+        /// 10-featureliste.md, "Feldnummern im Protobuf — reservierte Bereiche".
+        /// Hinten angehaengt und nicht bei den verwandten Ereignissen
+        /// eingeschoben: eine Feldnummer identifiziert das Feld, der Name tut es
+        /// nicht, und die Bereiche 14-29 wie 40-59 gehoeren Schritten, an denen
+        /// parallel gearbeitet wird. 35-39 bleiben fuer diesen Schritt frei.
+        #[prost(message, tag="30")]
+        RoleCreate(super::Role),
+        #[prost(message, tag="31")]
+        RoleUpdate(super::Role),
+        #[prost(message, tag="32")]
+        RoleDelete(super::RoleDelete),
+        #[prost(message, tag="33")]
+        MemberRolesUpdate(super::MemberRoles),
+        #[prost(message, tag="34")]
+        ChannelOverwritesUpdate(super::ChannelOverwrites),
         /// 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
         /// jetzt 50 bis 55: 54 und 55 gehoeren dem uebrigen Teil desselben
         /// Schritts, den Pins und dem Stummschalten, und sie werden hier

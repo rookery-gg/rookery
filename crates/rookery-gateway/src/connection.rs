@@ -1,6 +1,6 @@
 //! Eine Verbindung von der Annahme bis zum Schliessen.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use axum::response::{IntoResponse as _, Response};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_bus::{Delivery, Interest};
-use rookery_chat::Audience;
+use rookery_chat::{Audience, Visibility};
 use rookery_core::{ApiError, Error};
 use rookery_id::Snowflake;
 use rookery_proto::v1;
@@ -191,6 +191,12 @@ where
                         // dieses Rahmens: der Nachklang legte danach
                         // lueckenlose Nummern ab und unterschluege alles
                         // aus dieser Gilde. Der Schliesscode wirft sie weg.
+                        //
+                        // Dasselbe fuer eine Sichtbarkeit, die sich nicht
+                        // lesen laesst. Weiterlaufen hiesse, zwischen „zu
+                        // viel zeigen" und „stillschweigend zu wenig" zu
+                        // waehlen, und beides ist schlimmer als ein
+                        // ehrliches Schliessen.
                         Err(e) => return Err(verteilung_weg(e)),
                     };
                     if let Some(frame) = angenommen {
@@ -400,9 +406,9 @@ async fn nachklang<U, S, C>(
                         tracing::warn!(
                             fehler = %e,
                             session = %sitzung.session,
-                            "Nachklang kann eine Gilde nicht abonnieren",
+                            "Nachklang kann nicht mehr entscheiden, was er ablegen darf",
                         );
-                        break "Gilde nicht abonnierbar";
+                        break "Sitzung kann nicht filtern";
                     }
                 };
                 let roh = protocol::encode(&frame);
@@ -487,6 +493,137 @@ async fn client_frame(socket: &mut WebSocket, frame: &v1::Frame) -> Result<(), C
     }
 }
 
+/// Was eine Lieferung fuer die Sichtbarkeit bedeutet.
+///
+/// Drei Faelle, und sie entscheiden ueber drei verschiedene Dinge: ein
+/// Ereignis mit Kanalinhalt darf nur durch, wenn der Kanal sichtbar ist; ein
+/// Ereignis, das Rechte aendert, entwertet die nachgehaltene Menge und geht
+/// selbst durch; alles andere beruehrt die Sichtbarkeit nicht.
+enum Sicht {
+    /// Traegt Inhalt aus genau diesem Kanal.
+    Kanal(Snowflake),
+    /// Traegt einen Kanal, den die nachgehaltene Menge noch nicht kennen
+    /// kann: erst entwerten, dann pruefen.
+    ///
+    /// Ein frisch angelegter Kanal steht in keiner Menge, die vor ihm
+    /// geladen wurde — mit [`Sicht::Kanal`] gepruefte Ereignisse darueber
+    /// fielen also bei jedem Socket weg, der in diesem Server schon einmal
+    /// Inhalt gesehen hat. Das waere kein Leck, aber eine Kanalliste, die
+    /// erst beim Neuladen stimmt.
+    KanalFrisch(Snowflake),
+    /// Kann die Sichtbarkeit aendern — die Menge dieses Servers ist danach
+    /// nicht mehr gueltig.
+    Entwertet,
+    /// Beruehrt die Sichtbarkeit nicht.
+    Egal,
+}
+
+/// Was dieses Ereignis fuer die Sichtbarkeit bedeutet.
+///
+/// **Ausgeschrieben, ohne `_`-Zweig.** Ein neues Ereignis soll hier ein
+/// Uebersetzungsfehler sein und keine stille Zustellung — dasselbe Muster wie
+/// `channel_kind` in `rookery-bus` und `ChannelKind` im Modell, und aus
+/// demselben Grund, nur teurer: ein neues Ereignis mit Kanalinhalt, das durch
+/// einen `_`-Zweig faellt, ist genau die Luecke wieder, die diese Funktion
+/// schliesst. Wer eines hinzufuegt, muss hier sagen, ob es einen Kanal
+/// traegt.
+///
+/// Der **Server** steht ausdruecklich nicht hier drin, sondern kommt aus dem
+/// Empfaengerkreis der Lieferung — `rookery_bus::Delivery` liest ihn aus dem
+/// Subject und nicht aus der Nutzlast. Das ist nicht nur Geschmack:
+/// `TypingStart` und `ReactionUpdate` haben auf dem Draht ueberhaupt kein
+/// `guild_id`, und ein Filter, der sich auf ein Feld der Nutzlast stuetzte,
+/// das manchmal fehlt, waere ein Filter, der manchmal nicht filtert.
+const fn sicht(event: &v1::dispatch::Event) -> Sicht {
+    use v1::dispatch::Event as E;
+
+    match event {
+        E::MessageCreate(m) | E::MessageUpdate(m) => {
+            Sicht::Kanal(Snowflake::from_raw(m.channel_id))
+        }
+        E::MessageDelete(d) => Sicht::Kanal(Snowflake::from_raw(d.channel_id)),
+        E::TypingStart(t) => Sicht::Kanal(Snowflake::from_raw(t.channel_id)),
+        E::ReactionUpdate(r) => Sicht::Kanal(Snowflake::from_raw(r.channel_id)),
+        // 0 heisst „Kanal verlassen" (siehe `VoiceState` im Schema). Das
+        // traegt keinen Kanalinhalt und auch keine Auskunft darueber, wo
+        // jemand war — gefiltert waere es dagegen ein Zustand, den nichts
+        // mehr aufraeumt: der Client zeigte ein Mitglied fuer immer in einem
+        // Kanal, den er selbst nicht sieht. Sprachereignisse gibt es noch
+        // nicht; wenn sie kommen, ist das der Fall, den sie mitbringen.
+        E::VoiceStateUpdate(v) if v.channel_id == 0 => Sicht::Egal,
+        E::VoiceStateUpdate(v) => Sicht::Kanal(Snowflake::from_raw(v.channel_id)),
+        // Ein neuer oder geaenderter Kanal ist selbst die Auskunft, die
+        // verborgen bleiben soll: Name und ID eines Kanals, den dieser
+        // Nutzer nicht sehen darf. Gepruefter **und** entwertender Fall,
+        // weil ein neuer Kanal in keiner vorher geladenen Menge steht und
+        // eine Aenderung seine Ueberschreibungen mitbringen kann.
+        E::ChannelCreate(c) => Sicht::KanalFrisch(Snowflake::from_raw(c.id)),
+        E::ChannelUpdate(c) => Sicht::KanalFrisch(Snowflake::from_raw(c.id)),
+        // Das Loeschen geht **durch**, ungefiltert. Ein geloeschter Kanal
+        // steht in keiner neu gerechneten Menge mehr, gefiltert kaeme es
+        // also bei niemandem an, und wer ihn offen hatte, saehe fuer immer
+        // einen Verlauf zu einem Kanal, den es nicht mehr gibt. Verraten
+        // wird dabei nur eine ID und ein Server; wer den Kanal nie sah,
+        // entfernt nichts.
+        E::ChannelDelete(_) => Sicht::Entwertet,
+        // Die fuenf, die eine Rechnung drehen koennen — Rollenrechte,
+        // Rollenzuweisungen, Kanal-Ueberschreibungen. Sie gehen **durch**:
+        // der Client braucht sie, um Rollen und Rechte anzuzeigen, und keines
+        // davon traegt den Inhalt eines Kanals.
+        //
+        // Entwertet wird grob, ohne zu pruefen, ob dieses Ereignis **diesen**
+        // Nutzer angeht: ein `MemberRolesUpdate` fuer jemand anderen wirft
+        // seine Menge mit weg, und ein `RoleCreate` ohne Zuweisung aendert
+        // ueberhaupt nichts. Das kostet eine Abfrage beim naechsten Inhalt.
+        // Die feine Entscheidung waere eine zweite Rechteberechnung, hier,
+        // neben der eigentlichen — und ein Fehler darin liesse ein Recht
+        // stehen, das jemandem genommen wurde. Genau das soll es nicht geben.
+        E::RoleCreate(_)
+        | E::RoleUpdate(_)
+        | E::RoleDelete(_)
+        | E::MemberRolesUpdate(_)
+        | E::ChannelOverwritesUpdate(_) => Sicht::Entwertet,
+        // Presence haengt am Server und nicht an einem Kanal. `GuildCreate`
+        // ist die Aufnahme eines Servers und in `annehmen` schon behandelt;
+        // die Menge dieses Servers wird beim ersten Inhalt geladen.
+        // Der Server selbst haengt an keinem Kanal: Name, Beschreibung,
+        // Logo und Banner sieht jedes Mitglied, und sein Verschwinden muss
+        // jedes Mitglied erfahren.
+        E::PresenceUpdate(_) | E::GuildCreate(_) | E::GuildUpdate(_) | E::GuildDelete(_) => {
+            Sicht::Egal
+        }
+        // Ein Pin passiert **in** einem Kanal. Bei einem Server-Kanal geht er
+        // auf dessen Kanal-Subject, also genau wie `MessageCreate` -- und
+        // genau wie dort darf er nur durch, wenn der Kanal sichtbar ist.
+        // Ungefiltert waere er die Auskunft, dass es in diesem Server einen
+        // Kanal mit dieser ID gibt und darin eine Nachricht mit jener, an
+        // einen Nutzer, der den Kanal nicht sehen darf.
+        //
+        // Bei einem Kanal **ohne** Server kommt er als Lieferung an einen
+        // einzelnen Nutzer und ist in [`Sitzung::durchlaesst`] schon vor
+        // dieser Funktion durch: dort ist der Empfaengerkreis die Erlaubnis.
+        E::MessagePinUpdate(p) => Sicht::Kanal(Snowflake::from_raw(p.channel_id)),
+        // Die fuenf, die **nur** ueber `user.<id>` gehen: zwei Kanaele ohne
+        // Server, zwei Beziehungen, eine persoenliche Einstellung. Keines
+        // kann auf einem Gilden-Subject ankommen -- eine Direktnachricht und
+        // eine Freundschaft haben keinen Server, und eine Stummschaltung geht
+        // nur an den, der sie gesetzt hat. `Sicht::Egal` ist darum nicht
+        // „ungeprueft", sondern die Feststellung, dass die Pruefung dieser
+        // Funktion auf sie nicht anwendbar ist: es gibt keinen Server, dessen
+        // Ueberschreibungen zaehlen koennten, und der Dienst hat beim
+        // Verteilen entschieden, wer sie bekommt.
+        //
+        // Kaeme eines davon doch auf einem Gilden-Subject an, waere das ein
+        // Fehler beim Verteilen und nicht hier; `subject::tests` in
+        // `rookery-bus` haelt fest, dass es nicht passiert.
+        E::DmChannelCreate(_)
+        | E::DmChannelUpdate(_)
+        | E::RelationshipUpdate(_)
+        | E::RelationshipDelete(_)
+        | E::ChannelSettingsUpdate(_) => Sicht::Egal,
+    }
+}
+
 /// Was eine identifizierte Verbindung ueber sich weiss.
 struct Sitzung {
     /// Die Kennung dieser Gateway-Sitzung — der Griff, an dem ein Resume
@@ -505,6 +642,56 @@ struct Sitzung {
     /// bleibt hier: welcher dieser Sockets. Beides zusammen ergibt eine
     /// Zustellung je NATS-Gilde statt einer je Client.
     guilds: HashSet<Snowflake>,
+    /// Die sichtbaren Kanaele je Server, faul geladen.
+    ///
+    /// **Das ist ein Cache, und er hat absichtlich keine TTL.**
+    /// `02-datenmodell.md` §2.4 sieht fuer Rechte Redis mit 300 s und eine
+    /// Invalidierung ueber `perm.invalidate.guild.<id>` vor. Hier ist beides
+    /// unnoetig, und das ist der Kern dieses Entwurfs: **diese Verbindung
+    /// bekommt die Ereignisse, die Sichtbarkeit aendern, ohnehin selbst** —
+    /// Rollen, Rollenzuweisungen, Kanal-Ueberschreibungen laufen durch
+    /// dasselbe Abonnement wie die Nachrichten. Invalidiert wird darum ueber
+    /// Verursachung und nicht ueber eine Uhr, und damit gibt es kein
+    /// Zeitfenster, in dem jemand ein Recht behaelt, das ihm genommen wurde.
+    /// Eine Uhr wuerde dieses Fenster erst einbauen.
+    ///
+    /// Was das **nicht** deckt, und zwar jedes Mal, weil es das Ereignis
+    /// dazu nicht gibt:
+    ///
+    /// - **Entzogene Mitgliedschaft** (Kicken, Bannen). Gibt es nicht; wenn
+    ///   es kommt, gehoert sein Ereignis in [`sicht`] zu den entwertenden,
+    ///   und es muss zusaetzlich `guilds` raeumen — sonst bliebe der grobe
+    ///   Filter auf dem Stand des `IDENTIFY`.
+    /// - **Ein geloeschter Kanal.** Gibt es als Ereignis nicht. Harmlos: eine
+    ///   Menge, die eine ID zu viel enthaelt, laesst nur Inhalt durch, den
+    ///   niemand mehr schreibt.
+    /// - **Ein geloeschter Server.** Dasselbe.
+    ///
+    /// Der Resume-Puffer ist zum groessten Teil mitgedeckt, und nicht aus
+    /// Absicht, sondern weil `append` **hinter** dem Filter steht: in
+    /// [`betrieb`] wie in [`nachklang`] wird nur abgelegt, was
+    /// [`Sitzung::annehmen`] angenommen hat. Ein `RESUME` spielt damit
+    /// nichts nach, was der Filter verworfen hat, und auch nichts aus der
+    /// Unterbrechung — der Nachklang bekommt die entwertenden Ereignisse
+    /// genauso und filtert mit derselben Menge weiter, denn sie haengt an der
+    /// Sitzung und nicht am Socket.
+    ///
+    /// **Nachtraeglich gefiltert wird der Puffer aber nicht**, und das ist
+    /// die eine Luecke, die bleibt: ein Rahmen, der den Filter passierte und
+    /// den der Client noch nicht gelesen hatte — weil der Socket zwischen
+    /// `append` und `send_raw` starb —, wird nach einem Rechteentzug
+    /// nachgespielt. Das Fenster ist das Resume-Fenster, und der Inhalt ist
+    /// einer, den dieser Nutzer in dem Augenblick sehen durfte, in dem er
+    /// entstand. Zu schliessen waere es nur, indem jeder Rahmen beim
+    /// Nachspielen erneut geprueft wird — dafuer muesste der Puffer seinen
+    /// Kanal kennen, und er haelt heute Bytes.
+    sichtbar: HashMap<Snowflake, HashSet<Snowflake>>,
+    /// Woraus die sichtbaren Kanaele kommen.
+    ///
+    /// An der Sitzung und nicht am Zustand, weil [`Sitzung::annehmen`] den
+    /// Zustand nicht sieht — und weil beides zusammengehoert: die Menge und
+    /// die Stelle, die sie nachlaedt.
+    sicht: Arc<Visibility>,
     /// Woran dieser Knoten fuer diese Sitzung interessiert ist.
     ///
     /// Haengt an der Sitzung und nicht am Socket: ein Nachklang liest
@@ -520,12 +707,23 @@ impl Sitzung {
     /// Prueft, ob eine Lieferung diese Verbindung betrifft, und baut den
     /// Rahmen dafuer.
     ///
+    /// Zwei Filter hintereinander, und sie beantworten zwei verschiedene
+    /// Fragen: der Server (ist diese Verbindung dort Mitglied?) und der Kanal
+    /// (darf sie ihn sehen?). Der zweite ist der Grund, aus dem es
+    /// [`Visibility`] gibt — ohne ihn stellte ein Knoten jede Nachricht eines
+    /// Servers zu, auch aus Kanaelen, die die REST-API demselben Nutzer
+    /// verbirgt.
+    ///
     /// # Fehler
     ///
     /// [`Error::Internal`], wenn eine neu dazugekommene Gilde nicht
-    /// abonniert werden konnte. Dann hoert diese Sitzung sie nie, und das
-    /// ist ein Grund, sie zu beenden — siehe
-    /// [`close_code::EVENTS_UNAVAILABLE`].
+    /// abonniert werden konnte oder die sichtbaren Kanaele eines Servers
+    /// nicht gelesen werden konnten. Beides ist derselbe Fall: diese Sitzung
+    /// kann nicht mehr entscheiden, was sie zustellen darf, und das ist ein
+    /// Grund, sie zu beenden — siehe [`close_code::EVENTS_UNAVAILABLE`]. Die
+    /// Lieferung bloss zu verwerfen waere die schlechtere Haelfte: die
+    /// Sequenznummern blieben lueckenlos, der Client haette keinen Anlass
+    /// nachzuladen, und niemand saehe es.
     async fn annehmen(&mut self, geliefert: &Delivery) -> Result<Option<v1::Frame>, Error> {
         let betrifft = match geliefert.audience {
             Audience::User(id) => id == self.user_id,
@@ -540,11 +738,18 @@ impl Sitzung {
         // aus der neuen Gilde ueberhaupt nichts an, denn niemand hoert
         // sie. Wer waehrend einer offenen Verbindung beitritt, saehe dort
         // nichts bis zum naechsten Verbinden.
+        //
+        // Die sichtbaren Kanaele dieser Gilde werden hier **nicht** geladen:
+        // beim ersten Inhalt daraus geschieht es von selbst, und wer nie
+        // etwas aus ihr bekommt, zahlt dafuer auch nichts.
         if let Some(v1::dispatch::Event::GuildCreate(ref guild)) = geliefert.dispatch.event {
             let id = Snowflake::from_raw(guild.id);
             if self.guilds.insert(id) {
                 self.interest.follow_guild(id).await?;
             }
+        }
+        if !self.durchlaesst(geliefert).await? {
+            return Ok(None);
         }
         self.seq += 1;
         Ok(Some(protocol::dispatch(
@@ -552,20 +757,90 @@ impl Sitzung {
             geliefert.dispatch.clone(),
         )))
     }
+
+    /// Der feine Filter: darf diese Verbindung den Inhalt dieser Lieferung
+    /// sehen?
+    ///
+    /// Haelt dabei die sichtbaren Kanaele nach — laedt sie, wenn sie fehlen,
+    /// und wirft sie weg, wenn ein Ereignis sie entwertet. Siehe
+    /// [`Sitzung::sichtbar`] fuer die Begruendung dieses Caches und fuer das,
+    /// was er nicht deckt.
+    async fn durchlaesst(&mut self, geliefert: &Delivery) -> Result<bool, Error> {
+        // Ein Ereignis an einen einzelnen Nutzer ist an **diesen** Nutzer
+        // gerichtet; der Empfaengerkreis ist die Erlaubnis. Seit den
+        // Direktnachrichten traegt es dort auch Kanalinhalt -- eine Nachricht
+        // aus einem Kanal ohne Server kommt als je eine Lieferung an jeden
+        // Teilnehmer. Gefiltert wird sie trotzdem nicht, und das ist kein
+        // Versehen: so ein Kanal haengt an keinem Server, dessen
+        // Ueberschreibungen zaehlen koennten, und wer kein Teilnehmer ist,
+        // bekommt die Lieferung gar nicht -- `Chat::send_message` verteilt an
+        // die Teilnehmerliste und an niemanden sonst.
+        let Audience::Guild(server_id) = geliefert.audience else {
+            return Ok(true);
+        };
+        // Eine Lieferung ohne Ereignis traegt keinen Inhalt. Das entsteht,
+        // wenn ein neuerer Knoten eine Ereignisart veroeffentlicht, die
+        // diese Fassung nicht kennt: prost verwirft das unbekannte Feld beim
+        // Lesen, und was hinausgeht, ist ein leerer Rahmen. Nichts zu
+        // verbergen, also durch.
+        let Some(ref event) = geliefert.dispatch.event else {
+            return Ok(true);
+        };
+        match sicht(event) {
+            Sicht::Egal => Ok(true),
+            // Das Ereignis selbst geht durch, die Menge nicht mit: beim
+            // naechsten Inhalt wird sie neu geladen. Weggeworfen und nicht
+            // neu gerechnet, weil ein Rechteereignis billig und haeufig ist,
+            // Inhalt aus einem Server dagegen nicht sicher folgt — wer eine
+            // Rolle aendert, bezahlt sonst eine Abfrage je Kanal und je
+            // offenem Socket, fuer eine Menge, die vielleicht niemand mehr
+            // braucht.
+            Sicht::Entwertet => {
+                self.sichtbar.remove(&server_id);
+                Ok(true)
+            }
+            Sicht::Kanal(kanal_id) => {
+                if !self.sichtbar.contains_key(&server_id) {
+                    let menge = self.sicht.visible_channels(server_id, self.user_id).await?;
+                    self.sichtbar.insert(server_id, menge);
+                }
+                Ok(self
+                    .sichtbar
+                    .get(&server_id)
+                    .is_some_and(|menge| menge.contains(&kanal_id)))
+            }
+            // Entwerten **und** pruefen, in dieser Reihenfolge: die alte
+            // Menge kann den Kanal nicht kennen, die neue kennt ihn, wenn er
+            // sichtbar ist. Die frische Menge bleibt gleich liegen -- sie ist
+            // gerade bezahlt, und der Inhalt dieses Kanals folgt meist
+            // unmittelbar.
+            Sicht::KanalFrisch(kanal_id) => {
+                let menge = self.sicht.visible_channels(server_id, self.user_id).await?;
+                let sichtbar = menge.contains(&kanal_id);
+                self.sichtbar.insert(server_id, menge);
+                Ok(sichtbar)
+            }
+        }
+    }
 }
 
 /// Der Schliessgrund, wenn dieser Knoten die Subjects einer Sitzung nicht
-/// abonnieren kann.
+/// abonnieren kann — oder nicht mehr lesen kann, was sie sehen darf.
 ///
 /// Geschlossen und nicht weitergelaufen: eine Verbindung, die ihre Gilden
 /// nicht hoert, zeigt nichts und weiss es nicht. Der Client merkt am
 /// Schliesscode, dass er neu anfangen muss, und das ist der einzige
 /// ehrliche Ausgang.
+///
+/// Dieselbe Nummer fuer beide Faelle, weil es derselbe Fall ist: die
+/// Verbindung steht, der Client hat nichts falsch gemacht, und der Knoten
+/// kann seine Aufgabe trotzdem nicht erfuellen. Eine eigene Nummer waere
+/// eine Unterscheidung, mit der ein Client nichts anderes tun koennte.
 fn verteilung_weg(e: Error) -> Closing {
-    tracing::error!(fehler = %e, "Ereignisverteilung nicht erreichbar");
+    tracing::error!(fehler = %e, "Ereignisse nicht zustellbar");
     Closing::new(
         close_code::EVENTS_UNAVAILABLE,
-        "Ereignisverteilung nicht erreichbar",
+        "Ereignisse nicht zustellbar",
     )
 }
 
@@ -672,7 +947,7 @@ where
     // im Puffer und erweitert den Filter beim Nachspielen ohnehin —
     // doppelt gelesen ist hier billiger als eine Sitzung, die eine Gilde
     // nicht kennt.
-    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
+    let guilds = state.visibility.member_guilds(user.id).await.map_err(|e| {
         tracing::error!(fehler = %e, "Gildenliste fuer RESUME nicht lesbar");
         Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
     })?;
@@ -752,6 +1027,15 @@ where
         lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
+        // Leer, auch wenn die Sitzung vorher eine Menge hatte: der Puffer
+        // haelt Rahmen und keinen Zustand, und ein Fortsetzen laeuft
+        // ohnehin auf einem beliebigen Knoten. Frisch geladen beim ersten
+        // Inhalt ist hier das Richtige und nicht bloss das Einfachere —
+        // waehrend der Unterbrechung kann sich jedes Recht geaendert haben,
+        // und das Ereignis dazu liegt dann im Puffer und nicht mehr vor
+        // diesem Filter.
+        sichtbar: HashMap::new(),
+        sicht: Arc::clone(&state.visibility),
         interest,
         seq: weiter,
     })
@@ -811,7 +1095,7 @@ where
 
     // Die Gildenliste gehoert in READY: der Client soll nach einem Rahmen
     // wissen, was er anzeigen kann, ohne eine REST-Runde zu drehen.
-    let guilds = state.guilds.for_user(user.id).await.map_err(|e| {
+    let guilds = state.visibility.member_guilds(user.id).await.map_err(|e| {
         tracing::error!(fehler = %e, "Gildenliste fuer READY nicht lesbar");
         Closing::new(close_code::UNKNOWN_ERROR, "interner Fehler")
     })?;
@@ -860,6 +1144,11 @@ where
         lease: marke,
         user_id: user.id,
         guilds: guilds.into_iter().collect(),
+        // Noch nichts geladen. Der Client holt sein Abbild nach READY per
+        // REST, und dort filtert `Chat::channels` mit derselben Rechnung;
+        // hier beginnt die Menge beim ersten Ereignis mit Kanalinhalt.
+        sichtbar: HashMap::new(),
+        sicht: Arc::clone(&state.visibility),
         interest,
         seq: protocol::READY_SEQ,
     })
