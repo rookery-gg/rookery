@@ -77,6 +77,25 @@ pub trait FileStore: Send + Sync + 'static {
     /// derselben ID ein Fehler ist. Darum gibt es hier auch keinen
     /// [`Error::Conflict`].
     ///
+    /// **Eine Ausnahme von „idempotent heisst nichts schreiben":
+    /// `public_delivery` gewinnt nach oben.** Liegt der Inhalt schon und war
+    /// er oeffentlich, bleibt er oeffentlich; kommt er neu als oeffentlich
+    /// zu einer privaten Zeile, wird die Zeile oeffentlich. Alles andere
+    /// bleibt, wie es beim ersten Mal war.
+    ///
+    /// Das ist die Folge daraus, dass der Schluessel der Inhalt ist: zwei
+    /// Zwecke teilen dann eine Zeile. Die Richtung ist nicht willkuerlich.
+    /// Umgekehrt — privat gewinnt — koennte jemand einem Serverlogo die
+    /// oeffentliche Auslieferung nehmen, indem er dieselben Bytes als
+    /// Anhang schickt; jede Einladungsseite waere dann kaputt, und der
+    /// Grund waere von aussen nicht zu sehen. So herum ist der Preis, dass
+    /// ein privater Anhang ohne Signatur lesbar ist, **wenn** dieselben
+    /// Bytes irgendwo in dieser Rookery schon als Logo oder Banner liegen.
+    /// Wer das ausnutzen will, muss die Bytes vorher haben, um sie
+    /// hochzuladen — er hat die Datei also schon. Und wen es zufaellig
+    /// trifft, dessen Anhang ist Byte fuer Byte ein Bild, das hier ohnehin
+    /// jeder sehen darf.
+    ///
     /// # Fehler
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
@@ -143,12 +162,24 @@ impl MemoryFileStore {
 
 #[async_trait]
 impl FileStore for MemoryFileStore {
-    async fn put(&self, file: StoredFile) -> Result<(), Error> {
+    async fn put(&self, mut file: StoredFile) -> Result<(), Error> {
         let mut files = self.files.write().map_err(poisoned)?;
         // Ueberschreiben statt pruefen: bei gleichem Schluessel sind die
         // Bytes gleich, also ist das Ergebnis dasselbe. Ein Konflikt waere
         // hier eine erfundene Zusage, die `PgFileStore` mit
         // `ON CONFLICT DO NOTHING` nicht einloest.
+        //
+        // Das eine Feld, bei dem Ueberschreiben nicht dasselbe Ergebnis
+        // hat, ist `public_delivery`: ein zweites Ablegen als privat
+        // wuerde einem Logo die oeffentliche Auslieferung nehmen. Darum
+        // zieht der vorhandene Wert nach oben — dieselbe Regel, die
+        // `PgFileStore` als `DO UPDATE ... WHERE NOT` schreibt. Steht sie
+        // hier nicht, laufen Arbeitsspeicher und Postgres auseinander, und
+        // zwar genau an der Stelle, die der Test mit dem
+        // Arbeitsspeicher-Speicher prueft.
+        if let Some(vorhanden) = files.get(file.key.as_str()) {
+            file.public_delivery |= vorhanden.public_delivery;
+        }
         files.insert(file.key.as_str().to_owned(), file);
         Ok(())
     }

@@ -75,6 +75,27 @@ pub struct Config {
     /// Ereignisse je Sekunde fuer eine einzelne Verbindung, und wer darueber
     /// liegt, laedt besser per REST nach als dass der Puffer waechst.
     pub resume_buffer: usize,
+    /// Geheimnis, mit dem die Adressen privater Dateien signiert werden.
+    ///
+    /// Eine beliebige Bytefolge; die Mindestlaenge prueft
+    /// `rookery_files::UrlSigner::new`, damit die Regel nur an einer Stelle
+    /// steht. Erzeugen etwa mit `openssl rand -hex 32`.
+    ///
+    /// **Auf allen Knoten derselbe Wert.** Signiert ein Knoten eine
+    /// Adresse, muss der naechste sie nachrechnen koennen — sonst bekommt
+    /// ein Abruf 404 oder 200, je nachdem, wen der Lastverteiler erwischt.
+    /// Darum steht hier auch kein Standardwert und wird keiner erzeugt: ein
+    /// eingebautes Geheimnis ist keines, und ein je Prozess gewuerfeltes
+    /// bricht genau die Regel „kein Zustand im Prozess, der auch zwischen
+    /// Knoten gelten muss".
+    ///
+    /// `Option`, obwohl der Server ohne den Wert nicht startet: diese
+    /// Struktur sagt, was in der Umgebung steht, und nicht, was ein
+    /// bestimmter Dienst braucht. Ein Werkzeug, das nur Migrationen laufen
+    /// laesst, braucht kein Geheimnis fuer Datei-Adressen. Wer es braucht,
+    /// bricht selbst ab — `rookery-server` tut das beim Start und sagt
+    /// dabei, welche Variable fehlt.
+    pub file_url_secret: Option<String>,
     /// Obergrenze des Verbindungspools je Prozess.
     ///
     /// Die Zahl zaehlt pro Instanz, nicht pro Cluster: PostgreSQL vertraegt
@@ -99,6 +120,7 @@ impl Default for Config {
             database_url: None,
             redis_url: None,
             nats_url: None,
+            file_url_secret: None,
             resume_buffer: 1000,
             database_max_connections: 10,
         }
@@ -199,6 +221,7 @@ impl Config {
             database_url: env.get("DATABASE_URL").cloned(),
             redis_url: env.get("REDIS_URL").cloned(),
             nats_url: env.get("NATS_URL").cloned(),
+            file_url_secret: env.get("FILE_URL_SECRET").cloned(),
             resume_buffer: parse(&env, "RESUME_BUFFER", fallback.resume_buffer)?,
             database_max_connections: parse(
                 &env,

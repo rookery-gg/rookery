@@ -191,3 +191,40 @@ fn standard_knoten_id_ist_erkennbar() {
         .unwrap()
         .node_id_is_default());
 }
+
+#[test]
+fn das_signaturgeheimnis_wird_gelesen_und_nicht_erfunden() {
+    // Kein Standardwert: ein eingebautes Geheimnis ist keines, und ein je
+    // Prozess erzeugtes laesst zwei Knoten einander die signierten
+    // Datei-Adressen nicht glauben. Dass der Wert fehlt, ist darum hier
+    // kein Fehler -- abbrechen muss der Dienst, der ihn braucht.
+    assert_eq!(cfg(&[]).unwrap().file_url_secret, None);
+    // Eine leere Zuweisung ist dasselbe wie keine; `from_vars` wirft leere
+    // Werte weg, und eine Compose-Datei schreibt schnell eine.
+    assert_eq!(
+        cfg(&[("ROOKERY_FILE_URL_SECRET", "")])
+            .unwrap()
+            .file_url_secret,
+        None
+    );
+
+    let geheim = "0".repeat(64);
+    assert_eq!(
+        cfg(&[("ROOKERY_FILE_URL_SECRET", geheim.as_str())])
+            .unwrap()
+            .file_url_secret
+            .as_deref(),
+        Some(geheim.as_str()),
+    );
+
+    // Die Mindestlaenge prueft `rookery_files::UrlSigner::new` und nicht
+    // diese Struktur: zwei Stellen mit derselben Regel laufen auseinander.
+    // Ein zu kurzer Wert kommt hier also durch.
+    assert_eq!(
+        cfg(&[("ROOKERY_FILE_URL_SECRET", "kurz")])
+            .unwrap()
+            .file_url_secret
+            .as_deref(),
+        Some("kurz"),
+    );
+}
