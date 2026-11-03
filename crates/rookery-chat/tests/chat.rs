@@ -2130,3 +2130,42 @@ async fn ein_banner_darf_groesser_sein_als_ein_logo() {
         "als Banner geht dieselbe Datei durch"
     );
 }
+
+#[tokio::test]
+async fn ein_kanal_ohne_server_verschwindet_nicht_ueber_die_server_routen() {
+    // Die Server-Routen nennen eine Gilde, und `Chat::gildenkanal`
+    // vergleicht sie mit `channel.guild_id`. Bei einem Kanal ohne Server
+    // steht dort `None`, und `None` ist nie `Some(guild_id)` -- also 404,
+    // und zwar auch fuer einen Teilnehmer, der den Kanal sonst sehen darf.
+    //
+    // Hier stand im Dienst eine eigene Ablehnung mit 400. Sie war nach dem
+    // Zusammenfuehren mit den Rollen nicht mehr erreichbar und ist weg;
+    // dieser Test haelt fest, was stattdessen gilt, damit niemand sie
+    // vermisst und wieder einbaut.
+    let (chat, _, channels, _, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let kanal = nutzer(50);
+    channels.insert(dm(kanal, &[a, b])).await.unwrap();
+
+    // Eine Gilde, die es wirklich gibt, und ein Teilnehmer, der sie bewohnt:
+    // so prueft der Test die Verzweigung und nicht nur eine fehlende Gilde.
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    for status in [
+        chat.delete_channel(kanal, gilde.id, a)
+            .await
+            .unwrap_err()
+            .status(),
+        chat.update_channel(kanal, gilde.id, a, &attrs("umbenannt", 0))
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
+
+    // Und der Kanal steht noch da: die abgewiesene Anfrage hat nichts
+    // angefasst.
+    assert!(chat.channel_by_id(kanal, a).await.is_ok());
+}
