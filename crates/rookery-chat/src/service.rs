@@ -14,13 +14,13 @@
 use std::sync::Arc;
 
 use rookery_core::Error;
-use rookery_files::{FilePurpose, Files};
+use rookery_files::{FileKey, FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{
-    self, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember, Message,
-    Overwrite, OverwriteKind, Page, Role, RolePatch,
+    self, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember, Invite,
+    Message, Overwrite, OverwriteKind, Page, Role, RolePatch,
 };
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::relationship::{Relationship, RelationshipState};
@@ -217,12 +217,73 @@ pub struct Stores {
     pub invites: Arc<dyn InviteStore>,
 }
 
+/// Was ein Eingeladener vor dem Beitritt sehen darf.
+///
+/// Ein eigener Typ und nicht [`Guild`], und das ist der Zuschnitt selbst:
+/// hier stehen genau die fuenf Angaben, auf die jemand ein Recht hat, der
+/// noch nicht Mitglied ist — Server-ID, Name, Beschreibung, Logo, Regeln —
+/// und die Einladung, mit der er gekommen ist.
+///
+/// **Nicht** dabei: das Banner und der Inhaber (beides gehoert dem, der drin
+/// ist), die Mitgliederzahl und die Kanalliste. Ein `Guild` mit dem Hinweis,
+/// der Aufrufer moege zwei Felder weglassen, waere dieselbe Zusage ohne
+/// Deckung — wer die ganze Gilde herausgibt, hat sie herausgegeben.
+///
+/// Die Felder sind flach und nicht ein verschachteltes `guild`: der Typ hat
+/// genau einen Aufrufer ([`Chat::invite_preview`]) und genau einen Zweck,
+/// und eine zweite Ebene waere eine Struktur, die aussieht wie die Gilde und
+/// es nicht ist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvitePreview {
+    /// Der Server, in den die Einladung fuehrt.
+    pub guild_id: Snowflake,
+    /// Sein Name.
+    pub name: String,
+    /// Seine Beschreibung; Leerstring heisst keine.
+    pub description: String,
+    /// Sein Logo, falls eines gesetzt ist.
+    pub icon: Option<FileKey>,
+    /// Seine Regeln; Leerstring heisst keine. Sind sie gesetzt, verlangt
+    /// [`Chat::redeem_invite`] ihre Annahme — darum stehen sie **hier** und
+    /// nicht erst hinter dem Beitritt: eine Zustimmung zu einem Text, den
+    /// man nicht lesen kann, ist keine.
+    pub rules: String,
+    /// Die Einladung selbst, mit Verwendungen und Ablauf.
+    pub invite: Invite,
+}
+
 /// Der Dienst hinter den Gilden-, Kanal-, Nachrichten- und Rollenpfaden.
 ///
-/// Was hier **nicht** steht, weil es eigene Schritte sind: Einladungen und
-/// Sperren; Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen. Und es
-/// gibt keinen Rechte-Cache: jede Pruefung liest den Speicher, siehe
+/// Was hier **nicht** steht, weil es eigene Schritte sind: Bearbeiten,
+/// Loeschen, Antworten, Anhaenge, Reaktionen. Und es gibt keinen
+/// Rechte-Cache: jede Pruefung liest den Speicher, siehe
 /// [`crate::permissions::effective`].
+///
+/// **Die Verwaltung** ist da: Eigentum uebergeben, Regeln setzen, Timeout,
+/// Kick, Sperren samt Liste und Einladungslinks. Welches Recht was bewacht,
+/// steht an jeder Methode; wer wen anfassen darf, entscheidet ausschliesslich
+/// [`Rank::outranks`] ueber `Chat::ueber_mitglied`. Hinein kommt man nur
+/// ueber [`Chat::redeem_invite`] — [`Chat::join_guild`] ist die eine Tuer
+/// darunter, und sie prueft Sperre und Regelannahme selbst.
+///
+/// Was der Verwaltung ausdruecklich fehlt, damit niemand es sucht:
+///
+/// * **Kein Audit-Log.** Wer wen gekickt oder stummgestellt hat, steht nur
+///   im `tracing`-Log. Die Ban-Liste ist der einzige Ort, an dem eine
+///   Massnahme ihren Urheber behaelt ([`Ban::banned_by`]); fuer alles andere
+///   braeuchte es eine Tabelle mit einer Drahtform und einer Ansicht, und
+///   eine halbe davon waere schlechter als keine.
+/// * **Kein Stummschalten und kein Taubstellen** im Sinne von Discord: es
+///   gibt keine Sprachkanaele, also nichts, was man abschalten koennte. Der
+///   Timeout hier entzieht Schreibrechte, siehe
+///   [`Permissions::TIMEOUT_ENTZIEHT`].
+/// * **Kein IP-Ban.** Es wird im ganzen Projekt nirgends eine IP
+///   gespeichert, und sie traefe bei Mobilfunk und geteilten Anschluessen
+///   Fremde. Die Begruendung steht an [`Ban`].
+/// * **Kein Online-Status.** Es gibt kein Praesenzregister; eine
+///   Mitgliederliste sortiert nach Rollen und nicht nach Anwesenheit.
+/// * **Keine erneute Annahme geaenderter Regeln.** Dafuer braeuchte es eine
+///   Fassung je Regelwerk und eine Mitgliedschaft im Zustand „wartet".
 ///
 /// **Direktnachrichten** sind da: [`Chat::open_dm`] und
 /// [`Chat::create_group_dm`] legen Kanaele ohne Server an, der Zugang ueber
@@ -252,21 +313,6 @@ pub struct Chat {
     relationships: Arc<dyn RelationshipStore>,
     bans: Arc<dyn BanStore>,
     /// Einladungslinks.
-    ///
-    /// Noch ohne Lesestelle in diesem Dienst: die Einladungsmethoden sind
-    /// der naechste Teilschritt. Das Feld steht trotzdem schon hier, weil
-    /// [`Stores`] die acht Speicher als **einen** uebergibt — ein Speicher,
-    /// den das Buendel traegt und der Dienst wegwirft, waere beim naechsten
-    /// Schritt ein zweiter aus einer anderen Quelle.
-    ///
-    /// `expect` und nicht `allow`: sobald die erste Methode ihn liest,
-    /// meldet der Compiler diese Zeile als unnoetig, und sie verschwindet.
-    /// Ein `allow` bliebe stehen und wuerde spaeter einen echten
-    /// ungenutzten Speicher verdecken.
-    #[expect(
-        dead_code,
-        reason = "Aufrufer kommen mit den Einladungsmethoden im naechsten Teilschritt"
-    )]
     invites: Arc<dyn InviteStore>,
     ids: Arc<Generator>,
     events: Arc<dyn EventSink>,
@@ -567,13 +613,8 @@ impl Chat {
         let description = model::normalize_guild_description(description)?;
         let updated = self.guilds.update(guild_id, &name, &description).await?;
 
-        tracing::info!(%guild_id, "Gilde aktualisiert");
-        self.events
-            .publish(Envelope::to_guild(
-                guild_id,
-                Event::GuildUpdate(updated.clone()),
-            ))
-            .await;
+        tracing::info!(%guild_id, %user_id, "Gilde aktualisiert");
+        self.gilde_verteilen(&updated).await;
         Ok(updated)
     }
 
@@ -605,8 +646,8 @@ impl Chat {
         self.verwalter_von(guild_id, user_id).await?;
         let datei = self.files.store(FilePurpose::Icon, bytes).await?;
         let updated = self.guilds.set_icon(guild_id, Some(&datei.key)).await?;
-        self.branding_verteilen(guild_id, &updated, "Serverlogo gesetzt")
-            .await;
+        tracing::info!(%guild_id, %user_id, "Serverlogo gesetzt");
+        self.gilde_verteilen(&updated).await;
         Ok(updated)
     }
 
@@ -629,8 +670,8 @@ impl Chat {
     ) -> Result<Guild, Error> {
         self.verwalter_von(guild_id, user_id).await?;
         let updated = self.guilds.set_icon(guild_id, None).await?;
-        self.branding_verteilen(guild_id, &updated, "Serverlogo entfernt")
-            .await;
+        tracing::info!(%guild_id, %user_id, "Serverlogo entfernt");
+        self.gilde_verteilen(&updated).await;
         Ok(updated)
     }
 
@@ -654,8 +695,8 @@ impl Chat {
         self.verwalter_von(guild_id, user_id).await?;
         let datei = self.files.store(FilePurpose::Banner, bytes).await?;
         let updated = self.guilds.set_banner(guild_id, Some(&datei.key)).await?;
-        self.branding_verteilen(guild_id, &updated, "Serverbanner gesetzt")
-            .await;
+        tracing::info!(%guild_id, %user_id, "Serverbanner gesetzt");
+        self.gilde_verteilen(&updated).await;
         Ok(updated)
     }
 
@@ -674,8 +715,8 @@ impl Chat {
     ) -> Result<Guild, Error> {
         self.verwalter_von(guild_id, user_id).await?;
         let updated = self.guilds.set_banner(guild_id, None).await?;
-        self.branding_verteilen(guild_id, &updated, "Serverbanner entfernt")
-            .await;
+        tracing::info!(%guild_id, %user_id, "Serverbanner entfernt");
+        self.gilde_verteilen(&updated).await;
         Ok(updated)
     }
 
@@ -701,15 +742,23 @@ impl Chat {
 
     /// Verteilt die geaenderte Gilde an ihre Mitglieder.
     ///
-    /// `GuildUpdate` und kein eigenes Ereignis fuer Logo und Banner: die
-    /// Begruendung steht an den neuen Feldern in `gateway.proto` — das
-    /// Ereignis traegt die ganze Gilde, und ein zweiter Weg fuer dieselbe
-    /// Tatsache muesste von jedem Client behandelt werden.
-    async fn branding_verteilen(&self, guild_id: Snowflake, guild: &Guild, was: &'static str) {
-        tracing::info!(%guild_id, "{was}");
+    /// `GuildUpdate` und kein eigenes Ereignis fuer Logo, Banner, Regeln
+    /// oder den Inhaber: die Begruendung steht an den Feldern in
+    /// `gateway.proto` — das Ereignis traegt die **ganze** Gilde, und ein
+    /// zweiter Weg fuer dieselbe Tatsache muesste von jedem Client gegen
+    /// denselben Zustand zusammengefuehrt werden.
+    ///
+    /// Hiess bis zu diesem Schritt `branding_verteilen` und protokollierte
+    /// selbst. Beides passte nicht mehr: Regeln und Inhaber sind kein
+    /// Branding, und was im Log steht, gehoert zur Handlung — bei der
+    /// Uebergabe muss der neue Inhaber darin stehen, und den kennt nur der
+    /// Aufrufer. Der Empfaengerkreis kommt dafuer aus `guild.id` und nicht
+    /// aus einem zweiten Parameter: zwei IDen fuer eine Gilde waeren die
+    /// Gelegenheit, ein Ereignis in die falsche zu schicken.
+    async fn gilde_verteilen(&self, guild: &Guild) {
         self.events
             .publish(Envelope::to_guild(
-                guild_id,
+                guild.id,
                 Event::GuildUpdate(guild.clone()),
             ))
             .await;
@@ -874,6 +923,746 @@ impl Chat {
             ))
             .await;
         Ok(member)
+    }
+
+    /// Uebergibt den Server an ein anderes Mitglied.
+    ///
+    /// **Nur der Inhaber selbst.** Kein Recht reicht dafuer, auch
+    /// `MANAGE_GUILD` nicht und auch `ADMINISTRATOR` nicht — und das ist
+    /// die eine Handlung, fuer die es kein Bit gibt und keines geben kann:
+    /// wer den Server verschenken darf, kann jeden Verwalter aussperren,
+    /// und ein Recht dafuer waere eines, das alle anderen aufhebt.
+    ///
+    /// Der alte Inhaber bleibt **Mitglied** und verliert nur die Umgehung
+    /// aus Schritt 1 von [`effective`]. Ihn gleich mit hinauszuwerfen waere
+    /// zwei Handlungen in einer, und die zweite will er vielleicht nicht —
+    /// wer abgibt, bleibt oft da. Will er gehen, gibt es
+    /// [`Chat::leave_guild`], und das geht seit dieser Methode auch: bis
+    /// hierhin war der Inhaber in seinem eigenen Server gefangen.
+    ///
+    /// Der neue Inhaber **muss Mitglied sein**. Ein Server, dessen Inhaber
+    /// nicht drin ist, waere einer, den niemand mehr verwalten kann: die
+    /// Umgehung in [`effective`] greift fuer ihn, aber jeder Lesepfad davor
+    /// verlangt Mitgliedschaft, und er kaeme an seine eigenen Kanaele nicht
+    /// heran.
+    ///
+    /// Es gibt **keine Rueckfrage und keine Frist**. Dass die Uebergabe
+    /// nicht zurueckzunehmen ist, sagt die Oberflaeche vorher; eine
+    /// Bestaetigung im Dienst waere ein Zustand „Uebergabe laeuft", den
+    /// niemand abfragt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt, der Aufrufer
+    /// nicht Mitglied ist oder das Ziel es nicht ist;
+    /// [`Error::Forbidden`], wenn der Aufrufer nicht der Inhaber ist;
+    /// [`Error::InvalidArgument`], wenn er sich selbst nennt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn transfer_ownership(
+        &self,
+        guild_id: Snowflake,
+        owner_id: Snowflake,
+        new_owner_id: Snowflake,
+    ) -> Result<Guild, Error> {
+        let zugang = self.zugang(guild_id, owner_id).await?;
+        // Ueber [`Rank`] und nicht ueber einen Vergleich von Hand: wer der
+        // Inhaber ist, sagt im ganzen Projekt eine Stelle. [`verlangt`]
+        // kann es nicht sagen — das uebersetzt fehlende **Bits**, und
+        // Inhaberschaft ist keines; eines daraus zu machen waere eine
+        // Bitnummer auf dem Draht fuer etwas, das schon in
+        // `guilds.owner_id` steht.
+        //
+        // `403` und nicht `404`: der Aufrufer ist Mitglied und weiss, dass
+        // es den Server gibt — dieselbe Lesart wie in [`verlangt`]. Dass
+        // [`Chat::delete_guild`] daneben `404` gibt, ist aelter und
+        // strenger als noetig; mitgezogen wird es hier nicht, weil ein
+        // geaenderter Statuscode an einer vorhandenen Route eine Aenderung
+        // an der oeffentlichen API ist und keine an diesem Schritt.
+        if !zugang.rang().owner {
+            return Err(Error::Forbidden(
+                "nur der Inhaber kann den Server uebergeben".to_owned(),
+            ));
+        }
+        // Sich selbst zu nennen ist kein harmloser Leerlauf, sondern ein
+        // Zahlendreher in einem Dialog, der nach einem Namen fragt. Still
+        // dieselbe Zeile zu schreiben hiesse, ein `GuildUpdate` zu
+        // verteilen, das nichts aendert.
+        if new_owner_id == owner_id {
+            return Err(Error::invalid(
+                "user_id",
+                "du bist schon der Inhaber dieses Servers",
+            ));
+        }
+        if self.guilds.member(guild_id, new_owner_id).await?.is_none() {
+            return Err(Error::not_found("Mitglied"));
+        }
+
+        let updated = self.guilds.set_owner(guild_id, new_owner_id).await?;
+        tracing::info!(%guild_id, %owner_id, %new_owner_id, "Server uebergeben");
+        self.gilde_verteilen(&updated).await;
+        Ok(updated)
+    }
+
+    /// Setzt die Serverregeln; der Leerstring schafft sie ab.
+    ///
+    /// Braucht `MANAGE_GUILD`, wie [`Chat::update_guild`] daneben: Regeln
+    /// sind eine Eigenschaft des Servers wie Name und Beschreibung, und wer
+    /// den Namen aendern darf, aendert auch sie. Ein eigenes Recht waere
+    /// ein 19. Bit fuer eine Handlung, die sich mit einer vorhandenen
+    /// deckt.
+    ///
+    /// Gesetzte Regeln wirken auf den **Beitritt** und auf nichts sonst:
+    /// [`Chat::join_guild`] verlangt dann ihre Annahme. Von den
+    /// Mitgliedern, die schon drin sind, verlangt sie **niemand** erneut —
+    /// dafuer braeuchte es eine Fassung je Regelwerk und eine
+    /// Mitgliedschaft im Zustand „wartet". Benannte Luecke, kein Versehen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
+    /// [`Error::InvalidArgument`] bei unbrauchbarem Text;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn set_guild_rules(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        rules: &str,
+    ) -> Result<Guild, Error> {
+        self.verwalter_von(guild_id, user_id).await?;
+        let rules = model::normalize_guild_rules(rules)?;
+        let updated = self.guilds.set_rules(guild_id, &rules).await?;
+        tracing::info!(%guild_id, %user_id, leer = rules.is_empty(), "Serverregeln gesetzt");
+        self.gilde_verteilen(&updated).await;
+        Ok(updated)
+    }
+
+    /// Stellt ein Mitglied bis zu einem Zeitpunkt stumm.
+    ///
+    /// **Braucht `KICK_MEMBERS`**, und das ist eine Entscheidung mit
+    /// Begruendung: ein Timeout ist weniger als ein Kick, und wer jemanden
+    /// entfernen darf, darf ihn auch zeitweise stummstellen. Ein **neues**
+    /// Bit `MODERATE_MEMBERS` waere das 19. Recht, und eine Bitnummer ist
+    /// Drahtkodierung — sie fuer eine Handlung festzulegen, die sich mit
+    /// einer vorhandenen deckt, ist der teurere Weg, und zurueck kommt man
+    /// davon nicht. Wer spaeter feiner schneiden will, nimmt dann ein neues
+    /// Bit und muss keine Zahl verschieben.
+    ///
+    /// Was der Timeout entzieht, steht an
+    /// [`Permissions::TIMEOUT_ENTZIEHT`]; durchgesetzt wird er in
+    /// [`effective`] und damit auf **jedem** Schreibpfad. Dieser Dienst
+    /// setzt nur den Zeitstempel — wer ihn fuer die Pruefung haelt, hat die
+    /// Richtung verwechselt.
+    ///
+    /// Den Inhaber und einen `ADMINISTRATOR` erreicht er nicht: beide sind
+    /// in [`effective`] vor dem Entzug heraus. Gegen den Inhaber kommt er
+    /// ausserdem gar nicht zustande, denn [`Rank::outranks`] laesst
+    /// niemanden an ihn heran; gegen einen Administrator **unter** dem
+    /// Handelnden laesst er sich setzen und wirkt nicht. Das ist dieselbe
+    /// Lesart wie bei Discord und keine Luecke — ein Timeout ist eine
+    /// Moderationsmassnahme, und wer den Server verwaltet, moderiert sich
+    /// nicht selbst.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt, der Aufrufer
+    /// nicht Mitglied ist oder das Ziel es nicht ist;
+    /// [`Error::Forbidden`] ohne `KICK_MEMBERS` oder ohne Rang gegen das
+    /// Ziel; [`Error::InvalidArgument`], wenn der Zeitpunkt in der
+    /// Vergangenheit liegt oder zu weit in der Zukunft, oder wenn sich der
+    /// Aufrufer selbst nennt; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn timeout_member(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        member_id: Snowflake,
+        until_ms: u64,
+    ) -> Result<GuildMember, Error> {
+        self.massnahme_gegen(guild_id, actor, member_id, Permissions::KICK_MEMBERS)
+            .await?;
+        // Die Eingabe wird **nach** den Rechten geprueft: wer den Server
+        // nicht sehen darf, soll aus einer Fehlermeldung nicht ablesen, wie
+        // lang ein Timeout dort hoechstens sein darf.
+        let bis = model::check_timeout(until_ms, crate::store::now_ms())?;
+
+        let member = self
+            .guilds
+            .set_timeout(guild_id, member_id, Some(bis))
+            .await?;
+        tracing::info!(%guild_id, %actor, %member_id, bis, "Mitglied stummgestellt");
+        self.mitgliedschaft_verteilen(&member).await;
+        Ok(member)
+    }
+
+    /// Hebt den Timeout eines Mitglieds auf.
+    ///
+    /// Braucht `KICK_MEMBERS` und den Rang gegen das Ziel, genau wie
+    /// [`Chat::timeout_member`]: das Aufheben ist dieselbe Massnahme von
+    /// der anderen Seite. Ohne den Rangvergleich koennte ein Moderator die
+    /// Entscheidung eines Hoeherstehenden zurueckdrehen, und die Hierarchie
+    /// waere eine Empfehlung.
+    ///
+    /// Ein eigener Weg und **nicht** ein Zeitpunkt in der Vergangenheit:
+    /// [`model::check_timeout`] weist den ab, damit eine falsch gerechnete
+    /// Dauer nicht versehentlich entsperrt.
+    ///
+    /// Idempotent: wo kein Timeout laeuft, ist das Aufheben kein Fehler.
+    /// Das Ereignis geht auch dann hinaus — ein Client, dem zwei Verwalter
+    /// gleichzeitig zusehen, soll nicht raten muessen, welcher Stand gilt.
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::timeout_member`], ohne die Grenzen des Zeitpunkts.
+    pub async fn clear_timeout(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        member_id: Snowflake,
+    ) -> Result<GuildMember, Error> {
+        self.massnahme_gegen(guild_id, actor, member_id, Permissions::KICK_MEMBERS)
+            .await?;
+        let member = self.guilds.set_timeout(guild_id, member_id, None).await?;
+        tracing::info!(%guild_id, %actor, %member_id, "Timeout aufgehoben");
+        self.mitgliedschaft_verteilen(&member).await;
+        Ok(member)
+    }
+
+    /// Entfernt ein Mitglied aus dem Server.
+    ///
+    /// Braucht `KICK_MEMBERS` und den Rang gegen das Ziel. Der Inhaber ist
+    /// damit gegen jeden geschuetzt, auch gegen einen `ADMINISTRATOR` — das
+    /// faellt mit [`Rank::outranks`] heraus und braucht keine zweite
+    /// Pruefung daneben.
+    ///
+    /// Ein Kick ist **keine** Sperre: der Gekickte kommt mit einer
+    /// gueltigen Einladung wieder herein. Wer das nicht will, sperrt
+    /// ([`Chat::ban_member`]). Dass beides getrennt ist, ist der Grund, aus
+    /// dem es den Kick ueberhaupt gibt — „geh jetzt" ist eine andere
+    /// Aussage als „komm nicht wieder".
+    ///
+    /// **Kein Audit-Log.** Wer wen entfernt hat, steht nur im
+    /// `tracing`-Log; die Ban-Liste ist der einzige Ort, an dem eine
+    /// Massnahme dieses Systems ihren Urheber behaelt. Benannte Luecke,
+    /// siehe [`Chat`].
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::clear_timeout`].
+    pub async fn kick_member(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        member_id: Snowflake,
+    ) -> Result<(), Error> {
+        self.massnahme_gegen(guild_id, actor, member_id, Permissions::KICK_MEMBERS)
+            .await?;
+        self.guilds.remove_member(guild_id, member_id).await?;
+        tracing::info!(%guild_id, %actor, %member_id, "Mitglied entfernt");
+        self.mitglied_weg_verteilen(guild_id, member_id).await;
+        Ok(())
+    }
+
+    /// Sperrt einen Nutzer und entfernt ihn, falls er Mitglied ist.
+    ///
+    /// Braucht `BAN_MEMBERS` — ein eigenes Recht neben `KICK_MEMBERS`, weil
+    /// es eine andere Zusage ist: ein Kick ist umkehrbar, eine Sperre nur
+    /// durch jemanden mit demselben Recht.
+    ///
+    /// **Gegen einen Nichtmitglied ist das erlaubt** (eine Vorsperre), und
+    /// das ist kein Schlupfloch, sondern der Fall, auf den eine Ban-Liste
+    /// an der Nutzer-ID ausgelegt ist: wer weiss, dass jemand kommen wird,
+    /// soll ihn eintragen koennen, statt auf seinen Beitritt zu warten.
+    /// Dann gibt es keinen Rang zu vergleichen — es gibt keine
+    /// Mitgliedschaft, aus der einer entstehen koennte — und kein
+    /// [`Event::MemberRemove`] zu verteilen, denn in keiner Mitgliederliste
+    /// steht eine Zeile, die verschwindet. Dass die Hierarchie fuer einen
+    /// Nichtmitglied nicht greift, kostet nichts: er hat in diesem Server
+    /// keine Rollen und damit nichts, was ihn schuetzen wuerde.
+    ///
+    /// Reihenfolge: **zuerst die Sperre, dann das Entfernen.** Scheitert
+    /// das Entfernen, steht die Sperre und das Mitglied ist noch drin — es
+    /// laesst sich nachtraeglich entfernen, und herein kommt es nicht mehr.
+    /// Umgekehrt waere der Nutzer draussen und nicht gesperrt, also genau
+    /// einen Beitritt davon entfernt, wieder da zu sein.
+    ///
+    /// Ein zweiter Ban desselben Nutzers ist die Angabe eines **neuen
+    /// Grundes** und kein Fehler; das entscheidet
+    /// [`crate::store::BanStore::insert`].
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `BAN_MEMBERS` oder
+    /// ohne Rang gegen ein Zielmitglied; [`Error::InvalidArgument`], wenn
+    /// sich der Aufrufer selbst nennt oder der Grund unbrauchbar ist;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn ban_member(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        user_id: Snowflake,
+        reason: &str,
+    ) -> Result<Ban, Error> {
+        let zugang = self.zugang(guild_id, actor).await?;
+        verlangt(zugang.rechte(None), Permissions::BAN_MEMBERS)?;
+        nicht_gegen_sich_selbst(actor, user_id)?;
+        let reason = model::normalize_ban_reason(reason)?;
+
+        let ist_mitglied = self.guilds.member(guild_id, user_id).await?.is_some();
+        if ist_mitglied {
+            self.ueber_mitglied(&zugang, user_id).await?;
+        }
+
+        let ban = Ban {
+            guild_id,
+            user_id,
+            banned_by: actor,
+            reason,
+            // Die Uhr dieses Prozesses, waehrend die Zeile in PostgreSQL
+            // `now()` derselben Transaktion traegt: dieselbe Millisekunde
+            // in der Praxis und derselbe hinnehmbare Unterschied wie bei
+            // einer neuen Einladung — `created_at_ms` zaehlt in der Liste,
+            // und die liest neu.
+            created_at_ms: crate::store::now_ms(),
+        };
+        self.bans.insert(ban.clone()).await?;
+
+        if ist_mitglied {
+            self.guilds.remove_member(guild_id, user_id).await?;
+            self.mitglied_weg_verteilen(guild_id, user_id).await;
+        }
+        // Der Grund steht **nicht** im Log: er ist frei formatierter Text
+        // eines Verwalters ueber einen Nutzer, und ein Log ist der falsche
+        // Ort dafuer. Lesen kann ihn, wer die Ban-Liste lesen darf.
+        tracing::info!(%guild_id, %actor, %user_id, vorsperre = !ist_mitglied, "Nutzer gesperrt");
+        Ok(ban)
+    }
+
+    /// Hebt eine Sperre auf.
+    ///
+    /// Braucht `BAN_MEMBERS`, wie das Sperren selbst — und **keinen Rang**:
+    /// der Entsperrte ist kein Mitglied, hat also keine Rollen und keine
+    /// Position, gegen die sich etwas vergleichen liesse.
+    ///
+    /// **Idempotent**: eine Sperre aufzuheben, die es nicht gibt, ist kein
+    /// Fehler. Ein `404` darauf waere ein Orakel darueber, wer einmal
+    /// gesperrt war, und fuer den Aufrufer ein Unterschied ohne Folge — er
+    /// wollte, dass dieser Nutzer nicht gesperrt ist, und danach ist er es
+    /// nicht.
+    ///
+    /// **Kein Ereignis.** Die Ban-Liste holt per REST, wer sie oeffnet; ein
+    /// Ereignis an die ganze Gilde waere eine Preisgabe ohne Zweck, und
+    /// eines nur an die Verwalter braeuchte einen Empfaengerkreis „alle mit
+    /// Recht X", den der Bus nicht hat. Dass ein Entsperrter wieder
+    /// beitreten kann, erfaehrt die Gilde, wenn er es tut.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `BAN_MEMBERS`;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn unban_member(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        let zugang = self.zugang(guild_id, actor).await?;
+        verlangt(zugang.rechte(None), Permissions::BAN_MEMBERS)?;
+        let gab_es = self.bans.delete(guild_id, user_id).await?;
+        tracing::info!(%guild_id, %actor, %user_id, gab_es, "Sperre aufgehoben");
+        Ok(())
+    }
+
+    /// Die Sperren eines Servers, neueste zuerst.
+    ///
+    /// Braucht `BAN_MEMBERS`: die Liste nennt Nutzer und den Grund, aus dem
+    /// jemand sie ausgeschlossen hat, und das ist nichts, was jedes
+    /// Mitglied lesen soll. Wer sie setzen darf, darf sie sehen — ein
+    /// getrenntes Leserecht waere ein Bit fuer eine Liste.
+    ///
+    /// Ohne Seitenweise, wie [`Chat::members`] und mit demselben Vorbehalt;
+    /// siehe [`crate::store::BanStore::for_guild`].
+    ///
+    /// # Fehler
+    ///
+    /// Wie [`Chat::unban_member`].
+    pub async fn bans(&self, guild_id: Snowflake, actor: Snowflake) -> Result<Vec<Ban>, Error> {
+        let zugang = self.zugang(guild_id, actor).await?;
+        verlangt(zugang.rechte(None), Permissions::BAN_MEMBERS)?;
+        self.bans.for_guild(guild_id).await
+    }
+
+    /// Legt einen Einladungslink an.
+    ///
+    /// Braucht `MANAGE_GUILD`: wer einen Link ausgeben darf, entscheidet,
+    /// wer hereinkommt, und das ist dieselbe Gewalt, mit der man den Server
+    /// umbenennt. Ein eigenes `CREATE_INVITE` waere ein 19. Bit — dieselbe
+    /// Begruendung wie beim Timeout, siehe [`Chat::timeout_member`].
+    ///
+    /// `max_uses == 0` heisst unbegrenzt, `max_age_s == 0` heisst „laeuft
+    /// nie ab"; die Grenzen prueft [`model::check_invite_limits`].
+    ///
+    /// Der Code kommt aus [`model::invite_code`], also aus dem CSPRNG des
+    /// Betriebssystems, und **nicht** aus einer Snowflake — warum, steht
+    /// dort. Ist er trotz 40 Bit vergeben, gibt
+    /// [`crate::store::InviteStore::insert`] einen Konflikt heraus, und
+    /// dieser Dienst versucht es **nicht** erneut: ein Wiederholen
+    /// verdeckte genau den Fall, in dem die Zufallsquelle nicht mehr
+    /// zufaellig ist.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
+    /// [`Error::InvalidArgument`] bei unbrauchbaren Grenzen;
+    /// [`Error::Conflict`], wenn der Code schon vergeben ist;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn create_invite(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        max_uses: u32,
+        max_age_s: u64,
+    ) -> Result<Invite, Error> {
+        self.verwalter_von(guild_id, actor).await?;
+        model::check_invite_limits(max_uses, max_age_s)?;
+
+        let jetzt = crate::store::now_ms();
+        // `saturating_*` und kein `+`: `max_age_s` ist durch
+        // [`model::INVITE_MAX_AGE_MAX_S`] begrenzt, also kann hier heute
+        // nichts ueberlaufen — aber eine Rechnung, die es koennte, sobald
+        // jemand die Grenze anhebt, ergaebe einen Ablauf in der
+        // Vergangenheit und damit eine Einladung, die nie gilt.
+        let expires_at_ms =
+            (max_age_s != 0).then(|| jetzt.saturating_add(max_age_s.saturating_mul(1000)));
+
+        let invite = Invite {
+            code: model::invite_code()?,
+            guild_id,
+            inviter_id: actor,
+            max_uses,
+            uses: 0,
+            expires_at_ms,
+            created_at_ms: jetzt,
+        };
+        self.invites.insert(invite.clone()).await?;
+        // Der Code steht **nicht** im Log. Er ist der Zugang selbst, und ein
+        // Log, das ihn traegt, gibt ihn jedem, der das Log lesen darf — und
+        // das sind andere als die mit `MANAGE_GUILD`.
+        tracing::info!(%guild_id, %actor, max_uses, max_age_s, "Einladung erzeugt");
+        Ok(invite)
+    }
+
+    /// Die Einladungen eines Servers, neueste zuerst.
+    ///
+    /// Braucht `MANAGE_GUILD`, wie das Erzeugen: die Liste traegt die
+    /// Codes, und wer einen Code liest, kommt an jeder Grenze vorbei, die
+    /// der Server sonst hat.
+    ///
+    /// Auch die aufgebrauchten und abgelaufenen — eine aufgebrauchte
+    /// Einladung wird nicht geloescht, damit ein Verwalter sieht, dass sein
+    /// Link benutzt wurde, statt dass er verschwindet. Ob eine noch gilt,
+    /// sagt [`Invite::valid_at`]; dieser Dienst filtert nichts heraus.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Server nicht gibt oder der Aufrufer
+    /// nicht Mitglied ist; [`Error::Forbidden`] ohne `MANAGE_GUILD`;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn invites(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+    ) -> Result<Vec<Invite>, Error> {
+        self.verwalter_von(guild_id, actor).await?;
+        self.invites.for_guild(guild_id).await
+    }
+
+    /// Widerruft eine Einladung.
+    ///
+    /// Braucht `MANAGE_GUILD` **in dem Server, in den der Code fuehrt** —
+    /// und der steht an der Einladung und nicht im Pfad der Anfrage. Darum
+    /// loest diese Methode zuerst den Code auf und prueft danach die
+    /// Rechte; die umgekehrte Reihenfolge gibt es hier nicht zu haben.
+    ///
+    /// Wer in diesem Server nicht Mitglied ist, bekommt `404` **auf die
+    /// Einladung** und nicht auf den Server: aus der Antwort soll er nicht
+    /// ablesen koennen, dass es diesen Code gibt. Ein Mitglied ohne das
+    /// Recht bekommt `403` — es kennt den Server ohnehin.
+    ///
+    /// Hier **wird geloescht**, anders als beim Aufbrauchen: ein Widerruf
+    /// ist die Aussage „diesen Link soll es nicht mehr geben", und eine
+    /// widerrufene Einladung in der Liste stehen zu lassen waere ein
+    /// Eintrag, an dem niemand sieht, ob er noch wirkt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Code nicht gibt oder der Aufrufer
+    /// im Server dahinter nicht Mitglied ist; [`Error::Forbidden`] ohne
+    /// `MANAGE_GUILD`; [`Error::InvalidArgument`] bei einem Code, der kein
+    /// Code sein kann; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn revoke_invite(&self, code: &str, actor: Snowflake) -> Result<(), Error> {
+        let invite = self.einladung(code).await?;
+        self.verwalter_von(invite.guild_id, actor)
+            .await
+            .map_err(verborgene_einladung)?;
+        // Der Rueckgabewert wird weggeworfen: zwischen dem Lesen und dem
+        // Loeschen kann ein zweiter Verwalter denselben Link widerrufen
+        // haben, und dann ist das Ziel dieses Aufrufs schon erreicht. Ein
+        // `404` dafuer waere ein Fehler fuer einen Erfolg.
+        self.invites.delete(&invite.code).await?;
+        tracing::info!(guild_id = %invite.guild_id, %actor, "Einladung widerrufen");
+        Ok(())
+    }
+
+    /// Was ein Eingeladener vor dem Beitritt sehen darf.
+    ///
+    /// Angemeldet sein ist die ganze Pruefung — aber **nicht** fuer einen
+    /// Gesperrten: der bekommt `404` auf die Einladung, so wie er in
+    /// [`Chat::join_guild`] `404` auf den Server bekommt. Fuer ihn gibt es
+    /// diesen Server nicht, und das muss auf **beiden** Wegen so sein; eine
+    /// Vorschau, die ihm Name und Regeln zeigt, haette die Entscheidung
+    /// dort umsonst gemacht.
+    ///
+    /// Eine abgelaufene oder aufgebrauchte Einladung ist ebenfalls `404` —
+    /// so gut wie keine. Die beiden Faelle zu unterscheiden waere ein Orakel
+    /// darueber, welche Codes es einmal gab.
+    ///
+    /// **Ein eigener Typ und nicht die ganze [`Guild`]**, und das ist eine
+    /// Abweichung vom Entwurf mit Absicht: wer noch nicht drin ist, hat auf
+    /// Banner und Inhaber kein Recht, und diese Grenze gehoert dorthin, wo
+    /// die Entscheidung faellt, und nicht in eine Antwortstruktur der
+    /// Schicht darueber. Ein Dienst, der die ganze Gilde herausgibt und
+    /// sich darauf verlaesst, dass der Aufrufer Felder weglaesst, gibt sie
+    /// heraus.
+    ///
+    /// Nicht dabei und nicht vorgesehen: die Mitgliederzahl und die
+    /// Kanalliste. Beides liest, wer drin ist.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Code nicht gibt, er nicht mehr
+    /// gilt, der Aufrufer gesperrt ist oder es den Server dahinter nicht
+    /// mehr gibt; [`Error::InvalidArgument`] bei einem Code, der kein Code
+    /// sein kann; [`Error::Internal`] bei Speicherfehlern.
+    pub async fn invite_preview(
+        &self,
+        code: &str,
+        user_id: Snowflake,
+    ) -> Result<InvitePreview, Error> {
+        let invite = self.einladung(code).await?;
+        if !invite.valid_at(crate::store::now_ms()) {
+            return Err(Error::not_found("Einladung"));
+        }
+        if self.bans.by_id(invite.guild_id, user_id).await?.is_some() {
+            tracing::info!(
+                guild_id = %invite.guild_id, %user_id,
+                "Vorschau fuer einen Gesperrten abgewiesen"
+            );
+            return Err(Error::not_found("Einladung"));
+        }
+        let Some(guild) = self.guilds.by_id(invite.guild_id).await? else {
+            // Die Fremdschluessel nehmen Einladungen mit ihrem Server mit
+            // (`ON DELETE CASCADE`); das hier ist also der Wettlauf
+            // zwischen dieser Abfrage und einem [`Chat::delete_guild`].
+            // `404` auf die Einladung und nicht `500`: der Code fuehrt
+            // nirgendwohin, und genau das ist die Antwort.
+            return Err(Error::not_found("Einladung"));
+        };
+        Ok(InvitePreview {
+            guild_id: guild.id,
+            name: guild.name,
+            description: guild.description,
+            icon: guild.icon,
+            rules: guild.rules,
+            invite,
+        })
+    }
+
+    /// Loest eine Einladung ein: Beitritt und eine verbrauchte Verwendung.
+    ///
+    /// Die Reihenfolge ist der Kern dieser Methode:
+    ///
+    /// 1. **Einladung aufloesen** — den Code pruefen, die Zeile lesen, den
+    ///    Server dahinter holen.
+    /// 2. **Schon Mitglied?** Dann ist der Aufruf fertig, **ohne** eine
+    ///    Verwendung zu verbrauchen: ein zweiter Klick auf denselben Link
+    ///    darf den Zaehler nicht aufbrauchen, und ein Mitglied, das
+    ///    „beitritt", hat nichts getan. Das steht **vor** der
+    ///    Gueltigkeitspruefung, und das ist der Unterschied zwischen
+    ///    „idempotent" und „einmal": ein aufgebrauchter Link soll dem, der
+    ///    mit ihm schon hereinkam, nicht nachtraeglich `404` sagen.
+    /// 3. **Gilt die Einladung noch?** Erst hier, und nur fuer den, der
+    ///    wirklich beitritt. Ohne diese Vorpruefung traete jemand mit einem
+    ///    abgelaufenen Link bei und erfuehre erst danach, dass der Link
+    ///    nicht mehr gilt.
+    /// 4. **[`Chat::join_guild`]**, und das prueft Sperre und Regelannahme.
+    ///    Beide stehen dort und nicht hier, damit kein zweiter Weg hinein
+    ///    sie uebergehen kann.
+    /// 5. **Dann** [`crate::store::InviteStore::consume`] — pruefend und
+    ///    erhoehend in einem Schritt, weil zwei Beitritte im selben
+    ///    Augenblick sonst beide bestehen und beide erhoehen.
+    ///
+    /// Verworfen: erst `consume`, dann `join_guild`. Dann verliert eine
+    /// abgelehnte Regelannahme eine Verwendung, und der Link brennt durch,
+    /// ohne dass jemand beigetreten ist — bei „hoechstens eine Verwendung"
+    /// einmal den Haken vergessen und der Link ist weg.
+    ///
+    /// Scheitert `consume`, **ist der Beitritt schon geschehen**, und das
+    /// ist der ehrlichere Ausgang: ein Mitglied, das drin ist, waehrend
+    /// sein Link als unbenutzt gilt. Der Zaehler ist eine Begrenzung und
+    /// keine Abrechnung, und ein Beitritt, der zurueckgenommen wird,
+    /// nachdem das `MemberAdd` hinausging, stuende in jeder offenen
+    /// Mitgliederliste.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Code nicht gibt, er nicht mehr
+    /// gilt, es den Server nicht gibt oder der Aufrufer dort gesperrt ist;
+    /// [`Error::InvalidArgument`] bei einem unbrauchbaren Code oder wenn
+    /// der Server Regeln hat und sie nicht angenommen sind;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn redeem_invite(
+        &self,
+        code: &str,
+        user_id: Snowflake,
+        rules_accepted: bool,
+    ) -> Result<(Guild, GuildMember), Error> {
+        let invite = self.einladung(code).await?;
+        let jetzt = crate::store::now_ms();
+        let Some(guild) = self.guilds.by_id(invite.guild_id).await? else {
+            return Err(Error::not_found("Einladung"));
+        };
+
+        // Schon drin: fertig, und ausdruecklich **vor** `valid_at` und
+        // `join_guild`. Nicht aus Sparsamkeit, sondern aus zwei Gruenden:
+        // `join_guild` verlangt die Regelannahme auch von einem Mitglied,
+        // und der Link, mit dem jemand hereinkam, ist danach oft
+        // aufgebraucht — beides machte aus einem zweiten Klick einen
+        // Fehler, obwohl das Ziel erreicht ist.
+        if let Some(member) = self.guilds.member(guild.id, user_id).await? {
+            return Ok((guild, member));
+        }
+
+        // Erst hier, und nur fuer den, der wirklich beitritt. `consume`
+        // unten prueft dasselbe noch einmal und ist die verbindliche
+        // Pruefung; diese spart dem Beitretenden, drin zu sein, bevor er
+        // erfaehrt, dass sein Link nicht mehr gilt.
+        if !invite.valid_at(jetzt) {
+            return Err(Error::not_found("Einladung"));
+        }
+
+        let member = self.join_guild(guild.id, user_id, rules_accepted).await?;
+        // Kein `?` auf das Zaehlen: der Beitritt ist geschehen, und ein
+        // Fehler hier gaebe einem Beigetretenen eine Fehlermeldung fuer
+        // etwas, das er nicht wiederholen kann. Beide Ausgaenge stehen
+        // darum im Log und nicht in der Antwort.
+        match self.invites.consume(&invite.code, jetzt).await {
+            Ok(Some(_)) => {}
+            Ok(None) => tracing::warn!(
+                guild_id = %guild.id, %user_id,
+                "Beitritt stand, die Einladung war im selben Augenblick aufgebraucht"
+            ),
+            Err(e) => {
+                tracing::error!(guild_id = %guild.id, %user_id, "Einladung nicht gezaehlt: {e}");
+            }
+        }
+        Ok((guild, member))
+    }
+
+    /// Die Einladung zu einem Code — geprueft, bevor sie in eine Abfrage
+    /// geht.
+    ///
+    /// Eine Stelle fuer die drei Pfade, die einen Code hereinbekommen
+    /// (widerrufen, Vorschau, einloesen), weil
+    /// [`model::check_invite_code`] **vor** der Datenbank stehen muss:
+    /// `code` kommt aus einem URL-Segment, und ein langes Segment soll
+    /// nicht zum Primaerschluesselvergleich werden. Drei Aufrufstellen
+    /// waeren drei Gelegenheiten, die Pruefung zu vergessen.
+    async fn einladung(&self, code: &str) -> Result<Invite, Error> {
+        model::check_invite_code(code)?;
+        self.invites
+            .by_code(code)
+            .await?
+            .ok_or_else(|| Error::not_found("Einladung"))
+    }
+
+    /// Die gemeinsamen Pruefungen jeder Massnahme gegen ein anderes
+    /// Mitglied.
+    ///
+    /// Eine Stelle fuer Timeout, Aufheben und Kick, denn die vier Schritte
+    /// und **ihre Reihenfolge** machen die Massnahme aus: das Recht
+    /// (`403`), der Selbstbezug (`400`), das Ziel (`404`), die Hierarchie
+    /// (`403`). Drei Aufrufstellen mit je vier Schritten waeren drei
+    /// Gelegenheiten, den dritten zu vergessen — und ein vergessener
+    /// vierter ist eine Rechteerhoehung.
+    ///
+    /// Die Mitgliedschaft wird **vorher** geprueft und nicht dem Speicher
+    /// ueberlassen: [`crate::store::GuildStore::remove_member`] meldet ein
+    /// fehlendes Mitglied nicht, und `set_timeout` meldete es erst nach dem
+    /// Rangvergleich — der gegen ein Nichtmitglied immer gelingt, weil es
+    /// keine Rollen hat.
+    ///
+    /// Der Ban geht **nicht** hier durch: er darf gegen einen
+    /// Nichtmitglied gehen, und dann gibt es keine Mitgliedschaft zu finden
+    /// und keinen Rang zu vergleichen. Warum das erlaubt ist, steht an
+    /// [`Chat::ban_member`].
+    async fn massnahme_gegen(
+        &self,
+        guild_id: Snowflake,
+        actor: Snowflake,
+        member_id: Snowflake,
+        recht: Permissions,
+    ) -> Result<(), Error> {
+        let zugang = self.zugang(guild_id, actor).await?;
+        verlangt(zugang.rechte(None), recht)?;
+        nicht_gegen_sich_selbst(actor, member_id)?;
+        if self.guilds.member(guild_id, member_id).await?.is_none() {
+            return Err(Error::not_found("Mitglied"));
+        }
+        self.ueber_mitglied(&zugang, member_id).await
+    }
+
+    /// Prueft die Hierarchie gegen ein anderes Mitglied.
+    ///
+    /// Immer ueber [`Rank::outranks`] und [`Chat::rang_von`], nie von Hand.
+    /// Damit ist der Inhaber gegen jeden geschuetzt — auch gegen einen
+    /// `ADMINISTRATOR` —, und zwei Gleichrangige kommen nicht aneinander:
+    /// sonst koennten sich zwei Moderatoren auf derselben Hoehe gegenseitig
+    /// hinauswerfen.
+    ///
+    /// Zweite Aufrufstelle neben [`Chat::zuweisung_pruefen`], und es ist
+    /// derselbe Satz wie dort: wer jemanden nicht ueberragt, nimmt ihm
+    /// keine Rolle weg und fasst ihn auch sonst nicht an.
+    async fn ueber_mitglied(&self, zugang: &Zugang, member_id: Snowflake) -> Result<(), Error> {
+        let ziel = self.rang_von(zugang, member_id).await?;
+        if zugang.rang().outranks(ziel) {
+            return Ok(());
+        }
+        Err(Error::Forbidden(
+            "dieses Mitglied steht nicht unter dir".to_owned(),
+        ))
+    }
+
+    /// Verteilt eine geaenderte Mitgliedschaft an die Gilde.
+    ///
+    /// Die Gilde kommt aus `member.guild_id` und nicht aus einem zweiten
+    /// Parameter, aus demselben Grund wie bei [`Chat::gilde_verteilen`]:
+    /// zwei IDen fuer eine Gilde waeren die Gelegenheit, ein Ereignis in
+    /// die falsche zu schicken.
+    ///
+    /// Geht **nicht** zusaetzlich an den Betroffenen, anders als
+    /// [`Event::MemberRemove`]: er hoert das Gilden-Subject noch, denn er
+    /// ist weiter Mitglied. Dass sich seine Rechte geaendert haben, liest
+    /// sein Client aus demselben Ereignis.
+    async fn mitgliedschaft_verteilen(&self, member: &GuildMember) {
+        self.events
+            .publish(Envelope::to_guild(
+                member.guild_id,
+                Event::MemberUpdate(member.clone()),
+            ))
+            .await;
     }
 
     /// Die Gilden eines Nutzers. Das ist die Liste fuer `READY`.
@@ -3100,13 +3889,10 @@ impl Chat {
 
         // Und gegen den Rang des Ziels: wer jemanden nicht ueberragt, nimmt
         // ihm auch keine Rolle weg. Sonst koennten sich zwei Moderatoren auf
-        // derselben Hoehe gegenseitig entmachten.
-        let ziel = self.rang_von(&zugang, member_id).await?;
-        if !zugang.rang().outranks(ziel) {
-            return Err(Error::Forbidden(
-                "dieses Mitglied steht nicht unter dir".to_owned(),
-            ));
-        }
+        // derselben Hoehe gegenseitig entmachten. Steht seit Kick und Ban in
+        // [`Chat::ueber_mitglied`] — dieselbe Frage, dieselbe Antwort, und
+        // zwei ausgeschriebene Fassungen davon waeren zwei zu pflegen.
+        self.ueber_mitglied(&zugang, member_id).await?;
         Ok((zugang, role))
     }
 
@@ -3421,6 +4207,52 @@ fn empfaengerkreis(recipients: &[Snowflake], author_id: Snowflake) -> Vec<Snowfl
         alle.push(author_id);
     }
     alle
+}
+
+/// Keine Massnahme gegen sich selbst.
+///
+/// `400` und nicht `403`: dass es diesen Nutzer gibt, weiss der Aufrufer, er
+/// ist es selbst — hier etwas zu verschweigen waere Verschweigen ohne
+/// Geheimnis. Dieselbe Entscheidung wie in [`nicht_man_selbst`] und eine
+/// eigene Funktion daneben, weil die Begruendung eine andere ist: dort gibt
+/// es die Sache nicht, hier gibt es sie und sie ist eine Tuer, die man hinter
+/// sich zuschlaegt.
+///
+/// Ein Grund je Massnahme:
+///
+/// * **Kick**: „verlassen" hat seinen eigenen Weg
+///   ([`Chat::leave_guild`]), und der prueft, dass der Inhaber nicht gehen
+///   kann, solange er Inhaber ist.
+/// * **Ban**: ein Selbst-Ban ist die Tuer, die man hinter sich zuschlaegt —
+///   herein kommt danach nur, wen ein anderer entsperrt, und im eigenen
+///   Server ist das niemand.
+/// * **Timeout und sein Aufheben**: hier ist die Pruefung sogar notwendig
+///   und nicht nur sinnvoll. [`Permissions::TIMEOUT_ENTZIEHT`] enthaelt
+///   `KICK_MEMBERS` **nicht** — ohne diese Zeile koennte sich ein
+///   stummgestellter Moderator mit [`Chat::clear_timeout`] selbst
+///   freigeben, und die Massnahme gegen ihn waere eine Bitte.
+fn nicht_gegen_sich_selbst(actor: Snowflake, ziel: Snowflake) -> Result<(), Error> {
+    if actor != ziel {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "user_id",
+        "gegen dich selbst geht das nicht; zum Gehen gibt es das Verlassen des Servers",
+    ))
+}
+
+/// Macht aus „kenne diesen Server nicht" ein `404` auf die **Einladung**.
+///
+/// Dieselbe Umschreibung wie in [`Chat::kanalzugang`] und aus demselben
+/// Grund: wer einen Code einreicht, soll aus der Antwort nicht ablesen
+/// koennen, in welchen Server er fuehrt — und ob es ihn gibt. Ein `403`
+/// bleibt ein `403`: das bekommt nur, wer Mitglied ist und das Recht nicht
+/// hat, und der kennt den Server schon.
+fn verborgene_einladung(e: Error) -> Error {
+    match e {
+        Error::NotFound(_) => Error::not_found("Einladung"),
+        andere => andere,
+    }
 }
 
 /// Eine Beziehung mit sich selbst gibt es nicht — und ein 1:1-Kanal auch

@@ -31,15 +31,25 @@
 //!   jede Pruefung wird den Speicher lesen. Ein Cache mit falscher
 //!   Invalidierung ist ein Rechtesystem, das zufaellig funktioniert, und die
 //!   Zahl der Abfragen ist bei dieser Groesse kein Problem.
-//! - **Kein Timeout und kein Server-Mute.** Schritt 6 der Rechnung in §2.4
-//!   entzieht einem stummgeschalteten Mitglied Schreib- und Sprechrechte.
-//!   Weder das eine noch das andere gibt es, also fehlt der Schritt — ein
-//!   Feld, das heute nie gesetzt waere, ist eine Zusage ohne Deckung. Die
-//!   Stelle, an die er gehoert, ist in [`effective`] benannt.
+//! - **Der Timeout ist da, der Server-Mute nicht.** Schritt 6 der Rechnung
+//!   in §2.4 entzieht einem stummgeschalteten Mitglied Schreib- **und**
+//!   Sprechrechte. Die erste Haelfte steht in [`effective`] und damit auf
+//!   jedem Schreibpfad: ein laufender Timeout nimmt
+//!   [`Permissions::TIMEOUT_ENTZIEHT`], und Lesen bleibt. Die zweite fehlt
+//!   weiter, weil es keine Sprachuebertragung gibt, die man stummschalten
+//!   koennte. Gesetzt wird der Timeout ueber [`Chat::timeout_member`] und
+//!   bewacht von `KICK_MEMBERS`; warum nicht von einem neuen Bit, steht
+//!   dort.
 //! - **Keine Sprachuebertragung.** Die sechs Sprachrechte in [`Permissions`]
 //!   sind definiert, damit ihre Bitnummern stehen; geprueft werden sie von
 //!   niemandem.
-//! - **Einladungen und Sperren.** Beitreten geht heute mit der Gilden-ID.
+//! - **Einladungen und Sperren sind da**, und mit ihnen die Verwaltung
+//!   eines Servers: Eigentum uebergeben, Regeln, Timeout, Kick, Sperrliste.
+//!   Hinein kommt man nur ueber [`Chat::redeem_invite`] — ein Beitritt mit
+//!   der Server-ID waere der zweite Weg hinein und ginge an jeder Grenze
+//!   einer Einladung vorbei. Was der Verwaltung ausdruecklich fehlt (ein
+//!   Audit-Log, ein IP-Ban, ein Praesenzregister, eine Fassung am
+//!   Regelwerk), steht an [`Chat`].
 //! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen,
 //!   Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt mit eigener
 //!   Drahtform; `rookery.v1.Message` hat die Felder schon.
@@ -98,5 +108,5 @@ pub use model::{
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 pub use relationship::{Relationship, RelationshipState};
-pub use service::{guild_templates, Chat, GuildTemplate, Stores, TemplateCategory};
+pub use service::{guild_templates, Chat, GuildTemplate, InvitePreview, Stores, TemplateCategory};
 pub use visibility::Visibility;
