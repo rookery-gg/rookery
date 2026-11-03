@@ -592,8 +592,15 @@ function Farbpunkt({ farbe }: { farbe: number }) {
   );
 }
 
-/** `0xRRGGBB` als `#rrggbb`. */
-function alsHex(farbe: number): string {
+/**
+ * `0xRRGGBB` als `#rrggbb`.
+ *
+ * Nach draussen gegeben, weil die Mitgliederleiste Namen in derselben
+ * Rollenfarbe faerbt. Eine zweite Umrechnung dort liefe irgendwann
+ * auseinander -- und zwar an der fuehrenden Null, die `padStart` hier
+ * nachtraegt.
+ */
+export function alsHex(farbe: number): string {
   return `#${farbe.toString(16).padStart(6, "0")}`;
 }
 

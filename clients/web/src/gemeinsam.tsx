@@ -77,6 +77,25 @@ export function benutzernameVon(
 }
 
 /**
+ * Ein Zeitpunkt, wie er in einer Zeile stehen kann.
+ *
+ * Mit Datum **und** Uhrzeit, auch wenn es heute ist: die beiden Stellen,
+ * die ihn brauchen, nennen Fristen -- „stumm bis" und „laeuft ab" --, und
+ * eine Uhrzeit allein waere bei einer Frist von einer Woche eine falsche
+ * Auskunft. Dieselbe Form wie das `datum` in `kopf.tsx`; dass es dort
+ * noch ein zweites Mal steht, ist eine Luecke, die mitgezogen wird, wenn
+ * jemand diese Datei sowieso anfasst.
+ */
+export function zeitpunkt(ms: number): string {
+  return new Date(ms).toLocaleString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
  * Eine Tat, die laufen, scheitern und dabei einen Knopf sperren kann.
  *
  * Dasselbe Muster wie im `Bildfeld` der Servereinstellungen, nur als

@@ -174,9 +174,21 @@ button:focus-visible {
 
 /* --- Huelle --------------------------------------------------------- */
 
+/* Vier Spuren, und die letzte ist die Mitgliederleiste. `auto` und keine
+   feste Breite: steht kein Server offen, zeichnet `app.tsx` die Leiste
+   gar nicht, und eine Spur ohne Kind faellt auf null zusammen -- ohne
+   Luecke, weil dieses Raster keine `gap` hat. Die Breite setzt die Leiste
+   selbst.
+
+   Die Alternative waere eine zweite Klasse an der Huelle („mit
+   Mitgliedern") und zwei Vorlagen. Verworfen: dann wuesste auch das CSS,
+   ob ein Server offen ist, und die zwei Stellen koennen sich
+   widersprechen -- das DOM sagt es schon. Springen kann dabei nichts:
+   die ersten beiden Spuren sind fest, und die Breite nimmt und gibt
+   allein die flexible Kanalspalte. */
 .huelle {
   display: grid;
-  grid-template-columns: 4rem 15rem minmax(0, 1fr);
+  grid-template-columns: 4rem 15rem minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr) auto;
   height: 100dvh;
   /* Bezug fuer die Flaeche zum Anlegen, die neben der Serverleiste
@@ -628,10 +640,14 @@ button:focus-visible {
 
 /* Schmaler Bildschirm: die Gildenleiste bleibt, die Kanalspalte wird
    zur halben Breite. Eine echte mobile Ansicht mit Schubladen ist ein
-   eigener Schritt -- hier geht es nur darum, dass nichts verschwindet. */
+   eigener Schritt -- hier geht es nur darum, dass nichts verschwindet.
+   Die Mitgliederleiste ist hier schon weg (siehe ihren Abschnitt), die
+   vierte Spur steht trotzdem in der Vorlage: sie faellt ohne Kind auf
+   null zusammen, und eine Vorlage mit drei Spuren waere die zweite
+   Stelle, die von der vierten wissen muss. */
 @media (max-width: 40rem) {
   .huelle {
-    grid-template-columns: 3.25rem 9rem minmax(0, 1fr);
+    grid-template-columns: 3.25rem 9rem minmax(0, 1fr) auto;
   }
 
   .gilde {
@@ -655,8 +671,14 @@ button:focus-visible {
 /* Schwebt neben der Serverleiste, am oberen Rand: die Flaeche ist hoeher
    als eine Zeile, und von oben nach unten hat sie immer Platz -- am
    `+`-Knopf festgemacht liefe sie bei vielen Servern unten hinaus.
-   Eigener Grund und Rahmen, sonst stuende sie halb im Verlauf. */
-.anlegen {
+   Eigener Grund und Rahmen, sonst stuende sie halb im Verlauf.
+
+   „Beitreten" teilt diese Regeln, weil es dieselbe Stelle und dasselbe
+   Kaestchen ist -- es steht am selben Rand, und nur eine der beiden
+   Flaechen ist je offen (`flaeche` in `Gildenleiste`). Eine zweite
+   Kopie dieser Werte liefe beim ersten Verschieben auseinander. */
+.anlegen,
+.beitreten {
   position: absolute;
   left: 4.25rem;
   top: 0.5rem;
@@ -673,7 +695,15 @@ button:focus-visible {
   color: var(--text);
 }
 
-.anlegen label {
+/* Breiter als das Anlegen: in dieser Flaeche stehen die Regeln eines
+   fremden Servers, und die sind eine Liste und kein Name. Mehr als das
+   geht nicht -- rechts davon faengt die Kanalspalte an. */
+.beitreten {
+  width: 18rem;
+}
+
+.anlegen label,
+.beitreten label {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
@@ -681,7 +711,8 @@ button:focus-visible {
   color: var(--text-leise);
 }
 
-.anlegen select {
+.anlegen select,
+.beitreten select {
   font: inherit;
   font-size: 0.85rem;
   color: inherit;
@@ -692,7 +723,8 @@ button:focus-visible {
   width: 100%;
 }
 
-.anlegen input {
+.anlegen input,
+.beitreten input {
   font-size: 0.85rem;
   padding: 0.35rem 0.5rem;
 }
@@ -717,15 +749,44 @@ button:focus-visible {
 
 /* --- Servereinstellungen -------------------------------------------- */
 
+/* Eine Flaeche ueber allem, dieselbe Bauart wie `.rollen` und mit
+   derselben Begruendung: sie ist breit geworden -- Regeln, Einladungen,
+   Sperrliste --, und in der 15rem schmalen Spalte stuende jede Zeile
+   dreimal umgebrochen. Kein `<dialog>`, solange es keine Fokusfalle und
+   keine Tastaturbedienung ueberall gibt; bis dahin ist das hier ehrlich
+   eine Flaeche mit einem Knopf zum Schliessen. */
 .einstellungen {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-  margin: 0 0 0.25rem;
-  padding: 0.6rem;
-  border: 1px solid var(--linie);
-  border-radius: 10px;
+  gap: 0.75rem;
+  padding: 1rem;
   background: var(--grund);
+}
+
+.einstellungen > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--linie);
+  padding-bottom: 0.5rem;
+}
+
+.einstellungen h2,
+.einstellungen h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+/* Die Flaechen darin bleiben lesbar breit und laufen nicht ueber einen
+   grossen Bildschirm: ein Regelwerk in einer 100rem breiten Zeile liest
+   niemand. */
+.einstellungen > *:not(header) {
+  width: min(42rem, 100%);
 }
 
 .bildfeld {
@@ -1299,4 +1360,374 @@ button.gefahr {
   .rollen-raster {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* --- Mitgliederleiste ----------------------------------------------- */
+
+/* Die vierte Spalte. Die Breite steht hier und nicht im Raster: die
+   Spalte weiss, wie breit ein Name mit Rollenfarbe sein darf, das Raster
+   weiss es nicht (seine vierte Spur ist `auto`). Wie `.spalte` eine
+   eigene Kante und ein eigener Grund, damit die Nachrichtenliste
+   daneben einen Rand hat. */
+.mitgliederleiste {
+  grid-row: 1;
+  width: 14rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  background: var(--grund-2);
+  border-left: 1px solid var(--linie);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.mitgliederleiste > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-weight: 600;
+  padding: 0.25rem 0.4rem;
+}
+
+/* Der Hinweis, dass es keinen Online-Status gibt: klein, aber nicht
+   versteckt. Er steht einmal oben und nicht an jeder Zeile -- eine
+   Erklaerung je Mitglied waere die Spalte voll Text. */
+.mitgliederleiste .hinweis {
+  margin: 0 0 0.25rem;
+  padding: 0 0.4rem;
+  font-size: 0.75rem;
+}
+
+.mitgliederleiste .gruppen {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+/* Die Ueberschrift bleibt stehen, solange ihre Gruppe sichtbar ist --
+   dieselbe Entscheidung wie in der Emoji-Liste, und hier noch wichtiger:
+   die Farbe eines Namens nennt die Rolle nicht, wenn die Rolle keine
+   Farbe hat. Eigener Grund, weil die Namen darunter durchscheinen
+   wuerden. */
+.mitgliederleiste h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 0.3rem 0.4rem 0.2rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-leise);
+  background: var(--grund-2);
+}
+
+.mitgliederleiste ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* `wrap`, damit die Marken („Inhaber", „stumm bis …") hinter einem langen
+   Namen umbrechen statt ihn zu kuerzen: wer stummgestellt ist, soll
+   lesbar bleiben. */
+.mitglied {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.4rem;
+  padding: 0.1rem 0;
+}
+
+.mitgliederleiste .wer {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+  padding: 0.25rem 0.4rem;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+  font: inherit;
+}
+
+/* Nur der Knopf reagiert auf die Maus. Ein `:hover` am Namen ohne
+   Massnahmen behauptete, dass man ihn anklicken kann. */
+.mitgliederleiste button.wer:hover,
+.mitglied.auf button.wer {
+  background: var(--grund-3);
+}
+
+.mitgliederleiste .anzeigename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marke {
+  font-size: 0.7rem;
+  flex: 0 0 auto;
+}
+
+/* Das Kontextmenue steht **im Fluss** unter seiner Zeile und schwebt
+   nicht darueber: die Spalte scrollt (`overflow-y`), und eine absolut
+   gesetzte Flaeche waere an 14rem abgeschnitten -- dieselbe CSS-Falle wie
+   bei der Flaeche zum Anlegen neben der Serverleiste. Dass die Liste
+   dabei etwas nach unten rutscht, ist der Preis; dafuer ist nichts
+   unsichtbar. */
+.mitgliedermenue {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.2rem 0 0.4rem;
+  padding: 0.5rem;
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  background: var(--grund);
+  font-size: 0.85rem;
+}
+
+.mitgliedermenue button {
+  align-self: flex-start;
+  text-align: left;
+}
+
+.mitgliedermenue label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--text-leise);
+}
+
+.mitgliedermenue select,
+.mitgliedermenue input {
+  font: inherit;
+  font-size: 0.85rem;
+  color: inherit;
+  background: var(--grund-2);
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  padding: 0.3rem 0.4rem;
+  width: 100%;
+}
+
+.mitgliedermenue p {
+  margin: 0;
+}
+
+/* Schmal: die Mitgliederleiste weicht. Dieselbe Grenze wie beim
+   Rollenraster darueber, und aus demselben Grund -- bei 55rem bleiben
+   nach Serverleiste, Kanalliste und Mitgliederleiste keine 22rem fuer
+   die Nachrichten, und ein Verlauf, in dem jede Zeile dreimal umbricht,
+   ist schlechter als eine Liste, die man dort gerade nicht sieht. Sie
+   **verschwindet** und wird nicht schmaler: unter 10rem ist ein Name mit
+   Rollenfarbe nur noch ein Streifen. Die vierte Spur des Rasters faellt
+   ohne Kind von selbst auf null zusammen. */
+@media (max-width: 55rem) {
+  .mitgliederleiste {
+    display: none;
+  }
+}
+
+/* --- Verwaltungsflaechen -------------------------------------------- */
+
+.verwaltungsfeld {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border: 1px solid var(--linie);
+  border-radius: 10px;
+  background: var(--grund-2);
+}
+
+.verwaltungsfeld > label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.verwaltungsfeld p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.verwaltungsfeld select,
+.verwaltungsfeld input,
+.verwaltungsfeld textarea {
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: var(--grund);
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  padding: 0.4rem 0.5rem;
+  width: 100%;
+}
+
+.verwaltungsfeld textarea {
+  resize: vertical;
+}
+
+/* Eine Zeile je Eintrag, und sie darf umbrechen: Name, Grund, Datum und
+   Knopf sind vier Angaben, und der Grund ist der einzige, dessen Laenge
+   niemand kennt -- er nimmt darum den uebrigen Platz. */
+.sperrliste,
+.einladungsliste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sperrliste li,
+.einladungsliste li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  padding: 0.4rem 0;
+  border-top: 1px solid var(--linie);
+  font-size: 0.85rem;
+}
+
+.sperrliste .wer {
+  font-weight: 600;
+}
+
+.sperrliste .grund {
+  flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+}
+
+.einladungsliste code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+  background: var(--grund);
+}
+
+/* Die beiden Auswahlfelder nebeneinander und der Knopf dahinter: sie
+   gehoeren zu einem Vorgang, und drei Zeilen untereinander saehen aus wie
+   drei. Bei wenig Platz brechen sie um. */
+.einladungsform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.einladungsform label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1 1 10rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+/* Der frisch erzeugte Code wird hervorgehoben, weil er das einzige ist,
+   was man aus dieser Flaeche mitnimmt. Der Akzentrahmen und nicht ein
+   anderer Grund: er hebt hervor, ohne eine Warnung zu sein. */
+.weitergeben {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem;
+  border: 1px solid var(--akzent);
+  border-radius: 8px;
+}
+
+.weitergeben label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--text-leise);
+}
+
+.weitergeben input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.weitergeben p {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+/* --- Beitreten ------------------------------------------------------ */
+
+/* Die Lage und der Rahmen kommen von `.anlegen` (siehe dort); hier steht
+   nur, was diese Flaeche von ihr unterscheidet. */
+.beitreten {
+  font-size: 0.85rem;
+}
+
+.beitreten form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.einladungsschau {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  border: 1px solid var(--linie);
+  border-radius: 8px;
+  background: var(--grund-2);
+}
+
+.einladungsschau p {
+  margin: 0;
+}
+
+.einladungsschau .kopf {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.einladungsschau .kopf img {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 10px;
+  /* Beschnitten ist besser als verzerrt -- dasselbe wie in der
+     Serverleiste: ein gestauchtes Logo sieht nach einem Fehler aus. */
+  object-fit: cover;
+}
+
+/* Die Regeln kommen als ein Text mit eigenen Umbruechen und werden nicht
+   als Liste geraten: was eine Zeile ist, hat der Inhaber entschieden.
+   Gedeckelte Hoehe und scrollbar, weil der Server 4000 Zeichen erlaubt
+   und die Flaeche sonst aus dem Bild liefe. */
+.einladungsschau .regeln {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow-y: auto;
+  padding: 0.4rem;
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+  background: var(--grund);
+}
+
+/* Der Haken ist eine Zeile und keine Spalte: die Regel bei `.anlegen`
+   gibt jedem `label` dieser Flaeche eine Spalte, und das Kaestchen
+   stuende dann ueber seiner Beschriftung. */
+.beitreten .hakenzeile {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text);
+  cursor: pointer;
 }

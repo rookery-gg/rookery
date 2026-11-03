@@ -250,11 +250,47 @@ export class Sitzung {
   // getrennt, saehe die Oberflaeche ihre eigene Aenderung sonst nicht.
 
   /**
+   * Laedt die Mitgliederliste eines Servers **samt den Namen dazu**.
+   *
+   * Eigener Weg neben [`Sitzung.rollenLaden`], obwohl der die Liste auch
+   * holt: die Mitgliederleiste braucht Namen und keine Rollenverwaltung,
+   * und `rollenLaden` holt zusaetzlich Rollen und die eigenen Rechte, die
+   * beim Oeffnen eines Servers schon dastehen -- drei Abfragen fuer eine
+   * Spalte, die eine braucht.
+   *
+   * Die Namen gehoeren **hierher** und nicht in die Oberflaeche: ohne sie
+   * steht in jeder Zeile eine gekuerzte ID, und wer sie dort nachlaedt,
+   * baut die zweite Stelle, die `leute` fuellt. Scheitert eine einzelne
+   * Abfrage, bleibt genau diese Zeile bei ihrer gekuerzten ID -- erfunden
+   * wird kein Name.
+   */
+  async mitgliederLaden(guildId: Snowflake): Promise<void> {
+    const leute = await this.rest.members(guildId);
+    this.speicher.getState().setMitglieder(guildId, leute);
+    await this.#leuteLaden(leute.map((m) => m.user_id));
+  }
+
+  /**
+   * Holt Namen zu IDen nach, die eine Liste zeigen will.
+   *
+   * Die oeffentliche Tuer zu `#leuteLaden`, und sie ist noetig, weil es
+   * Listen gibt, die **keine** Mitgliedschaften sind: in der Sperrliste
+   * steht, wer gerade nicht im Server ist, und neben jeder Einladung der,
+   * der sie angelegt hat. Fuer beide holt sonst niemand einen Namen, und
+   * die Alternative waere eine Oberflaeche, die `rest.user` selbst ruft --
+   * die zweite Stelle, die `leute` fuellt, mit eigener Entdoppelung.
+   */
+  async namenLaden(ids: readonly Snowflake[]): Promise<void> {
+    await this.#leuteLaden(ids);
+  }
+
+  /**
    * Laedt, was die Rollenverwaltung braucht.
    *
-   * Die Mitgliederliste kommt nur hier und nicht im Grundbestand: sie ist
-   * bei grossen Servern lang, und die Hauptansicht braucht sie nicht --
-   * sie zeigt ohne Endpunkt fuer fremde Anzeigenamen ohnehin nur IDs.
+   * Die Mitgliederliste kommt nur hier und in
+   * [`Sitzung.mitgliederLaden`] und nicht im Grundbestand: sie ist bei
+   * grossen Servern lang, und wer keine Liste von Leuten aufschlaegt,
+   * braucht sie nicht.
    */
   async rollenLaden(guildId: Snowflake): Promise<void> {
     const [rollen, leute, meine] = await Promise.all([
