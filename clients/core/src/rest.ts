@@ -53,18 +53,30 @@ export interface Guild {
 /**
  * Ein Kanal.
  *
- * `kind` ist `"text"` oder `"category"`. Eine Kategorie ist ein Kanal, der
- * nur andere gruppiert: in ihr steht nichts, und in sie schreibt niemand.
- * `"voice"` kennt das Protokoll auch, aber der Server legt keinen an,
- * solange es keine Sprachuebertragung gibt.
+ * `kind` ist `"text"` oder `"category"` bei einem Kanal in einem Server und
+ * `"dm"` oder `"group_dm"` bei einem Kanal ohne Server. Eine Kategorie ist
+ * ein Kanal, der nur andere gruppiert: in ihr steht nichts, und in sie
+ * schreibt niemand. `"voice"` kennt das Protokoll auch, aber der Server legt
+ * keinen an, solange es keine Sprachuebertragung gibt.
+ *
+ * `guild_id` **fehlt**, wenn der Kanal keinen Server hat -- der Server
+ * laesst das Feld dann weg und schickt nicht `"0"`. Eine ID, die wie eine
+ * gueltige aussieht, waere in TypeScript genau der Weg, auf dem ein Kanal
+ * unter dem Schluessel `"0"` in einer Kanalliste landet; ein fehlendes Feld
+ * zwingt zur Fallunterscheidung.
+ *
+ * `recipient_ids` sind die Teilnehmer eines Kanals ohne Server. Bei einem
+ * Server-Kanal ist die Liste leer: er hat keine eigenen Teilnehmer, er hat
+ * die Mitglieder seines Servers.
  */
 export interface Channel {
   id: Snowflake;
-  guild_id: Snowflake;
+  guild_id?: Snowflake;
   kind: string;
   name: string;
   position: number;
   created_at_ms: number;
+  recipient_ids: Snowflake[];
 }
 
 /**
@@ -93,15 +105,126 @@ export function ersterKanal(liste: readonly Channel[]): Channel | undefined {
   return liste.find(istBetretbar);
 }
 
-/** Eine Nachricht. */
+/**
+ * Ob dieser Kanal keinen Server hat -- also eine Direktnachricht ist.
+ *
+ * Gefragt wird nach `guild_id` und nicht nach `kind`: die ID entscheidet,
+ * wohin der Kanal im Zustand gehoert, und `kind` sagt nur, wie er aussieht.
+ * Ein Server-Kanal mit `kind === "dm"` kann es nicht geben, aber ein
+ * Client, der sich auf `kind` verlaesst, waere von einer neuen Kanalart
+ * sofort betroffen.
+ */
+export function istOhneServer(kanal: Channel): boolean {
+  return kanal.guild_id === undefined;
+}
+
+/**
+ * Die Beschriftung eines Kanals ohne Server.
+ *
+ * Ein 1:1-Kanal hat keinen Namen -- der Server speichert keinen, weil er
+ * fuer beide Seiten derselbe waere und beide den jeweils anderen sehen.
+ * Eine Gruppe darf einen haben; hat sie keinen, entsteht die Beschriftung
+ * aus ihren Teilnehmern.
+ *
+ * `namen` loest eine ID auf und gibt `undefined`, solange der Nutzer noch
+ * nicht geladen ist. Dann steht die gekuerzte ID da und kein erfundener
+ * Name: eine falsche Beschriftung in einer Liste von Gespraechen ist
+ * schlimmer als eine sichtbar unfertige.
+ */
+export function direktbeschriftung(
+  kanal: Channel,
+  ich: Snowflake,
+  namen: (id: Snowflake) => string | undefined,
+): string {
+  if (kanal.name.length > 0) return kanal.name;
+  const andere = kanal.recipient_ids.filter((id) => id !== ich);
+  if (andere.length === 0) return "Nur du";
+  return andere.map((id) => namen(id) ?? kurzeId(id)).join(", ");
+}
+
+/**
+ * Eine ID in Kurzform, fuer den Fall, dass noch kein Name da ist.
+ *
+ * Die letzten vier Stellen, weil die vorderen die Zeit tragen und
+ * innerhalb einer Sitzung bei allen gleich anfangen -- vorn gekuerzt saehen
+ * zwei verschiedene Nutzer gleich aus.
+ */
+export function kurzeId(id: Snowflake): string {
+  return `#${id.slice(-4)}`;
+}
+
+/** Eine Nachricht. `guild_id` fehlt, wenn ihr Kanal keinen Server hat. */
 export interface Message {
   id: Snowflake;
   channel_id: Snowflake;
-  guild_id: Snowflake;
+  guild_id?: Snowflake;
   author_id: Snowflake;
   content: string;
   created_at_ms: number;
   nonce?: string;
+  /**
+   * Die erwaehnten Nutzer, in der Reihenfolge ihres ersten Vorkommens.
+   *
+   * Der Server liest sie aus dem Text und schickt sie mit. Der Client
+   * sucht sie **nicht** selbst: er muesste dieselbe Regel ein zweites Mal
+   * umsetzen, und eine Erwaehnung, die nur eine der beiden Seiten findet,
+   * ist ein Zaehler, der nicht stimmt.
+   *
+   * Immer da, leer ist leer -- das Feld ist keine Zusage auf eine
+   * Erwaehnung, sondern die Antwort auf die Frage "wer ist gemeint".
+   */
+  mentions: Snowflake[];
+  /** Ob die Nachricht angepinnt ist. */
+  pinned: boolean;
+}
+
+/**
+ * Eine Beziehung zwischen zwei Nutzern, aus der Sicht von `user_id`.
+ *
+ * Eine Beziehung sind serverseitig **zwei** Zeilen, eine je Richtung. Was
+ * hier ankommt, ist immer die Sicht des Angemeldeten: `user_id` ist er
+ * selbst, `other_id` der andere. Darum ist `pending_outgoing` bei ihm und
+ * `pending_incoming` beim anderen -- dieselbe Anfrage, zwei Blickwinkel.
+ */
+export interface Relationship {
+  user_id: Snowflake;
+  other_id: Snowflake;
+  state: RelationshipState;
+  created_at_ms: number;
+}
+
+/**
+ * Der Zustand einer Beziehung.
+ *
+ * Eine Vereinigung von Zeichenketten und kein `string`: die vier Werte
+ * stehen im Server fest, und ein Reiter, der auf einen fuenften trifft,
+ * soll beim Uebersetzen auffallen und nicht beim Zeichnen. Einen
+ * unbekannten Wert vom Server gibt es nicht ohne neue Fassung beider
+ * Seiten -- dann gehoert er hier dazu.
+ */
+export type RelationshipState =
+  | "pending_outgoing"
+  | "pending_incoming"
+  | "friend"
+  | "blocked";
+
+/** Was `createGroupDm` ausser den Teilnehmern mitbringt. */
+export interface CreateGroupDm {
+  /** Leer heisst: der Client beschriftet die Gruppe aus ihren Teilnehmern. */
+  name?: string;
+}
+
+/**
+ * Meine Einstellungen zu **einem** Kanal.
+ *
+ * Nur `muted`, und das ist der ganze Stand: Benachrichtigungsstufen,
+ * Unterdruecken von `@everyone` und eigene Toene gibt es nicht, weil es
+ * nichts gibt, was sie unterdruecken koennten -- der Server kennt keine
+ * Push-Nachrichten und keine Ungelesen-Zaehler.
+ */
+export interface ChannelSettings {
+  channel_id: Snowflake;
+  muted: boolean;
 }
 
 /** Was eine Anmeldung zurueckgibt. */
@@ -595,6 +718,144 @@ export class Rest {
     );
   }
 
+  /** Die oeffentliche Auskunft zu einem Nutzer. Ohne E-Mail-Adresse. */
+  async user(id: Snowflake): Promise<User> {
+    return this.#ruf("GET", `/users/${id}`);
+  }
+
+  // ── Freundschaften ─────────────────────────────────────────────────────
+
+  /** Alle eigenen Beziehungen: Freunde, Anfragen, Blocks. */
+  async relationships(): Promise<Relationship[]> {
+    return this.#ruf("GET", "/users/@me/relationships");
+  }
+
+  /**
+   * Stellt eine Freundschaftsanfrage an einen **exakten** Benutzernamen.
+   *
+   * Es gibt bewusst keine Suche und keine Vorschlaege -- weder hier noch im
+   * Server. Eine Namenssuche machte jeden Nutzer auffindbar; wer den Namen
+   * nicht genau kennt, soll niemanden finden. Darum nimmt diese Methode
+   * einen Namen und kein Praefix, und darum gibt es kein `searchUsers`.
+   *
+   * Ein unbekannter Name und ein Block geben dieselbe Antwort: 404 mit
+   * demselben Text. Die Oberflaeche darf daraus nichts anderes machen.
+   */
+  async requestRelationship(username: string): Promise<Relationship> {
+    return this.#ruf("POST", "/users/@me/relationships", { username });
+  }
+
+  /** Nimmt eine Anfrage an. Idempotent. */
+  async acceptRelationship(userId: Snowflake): Promise<Relationship> {
+    return this.#ruf("PUT", `/users/@me/relationships/${userId}`);
+  }
+
+  /**
+   * Loescht eine Beziehung: ablehnen, zurueckziehen, entfreunden.
+   *
+   * Alle drei sind derselbe Vorgang -- danach gibt es die Beziehung nicht
+   * mehr. Einen **Block** hebt dies nicht auf, dafuer gibt es
+   * {@link Rest.unblockUser}.
+   */
+  async removeRelationship(userId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/users/@me/relationships/${userId}`);
+  }
+
+  /** Blockiert einen Nutzer. Beendet dabei alles, was zwischen beiden war. */
+  async blockUser(userId: Snowflake): Promise<Relationship> {
+    return this.#ruf("PUT", `/users/@me/blocks/${userId}`);
+  }
+
+  /** Hebt einen eigenen Block auf. Eine alte Freundschaft kehrt nicht zurueck. */
+  async unblockUser(userId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/users/@me/blocks/${userId}`);
+  }
+
+  // ── Direktnachrichten ──────────────────────────────────────────────────
+
+  /** Meine Kanaele ohne Server, aeltester zuerst. */
+  async dmChannels(): Promise<Channel[]> {
+    return this.#ruf("GET", "/users/@me/channels");
+  }
+
+  /**
+   * Oeffnet den 1:1-Kanal mit einem anderen, oder legt ihn an.
+   *
+   * Idempotent: zwischen zwei Nutzern gibt es genau einen solchen Kanal,
+   * und ein zweiter Aufruf gibt denselben zurueck -- samt Verlauf. Darum
+   * darf die Oberflaeche das bei jedem Klick auf "Nachricht" rufen, ohne
+   * vorher in ihrer Liste nachzusehen.
+   */
+  async openDm(recipientId: Snowflake): Promise<Channel> {
+    return this.#ruf("POST", "/users/@me/channels", {
+      recipient_id: recipientId,
+    });
+  }
+
+  /**
+   * Legt einen Gruppenkanal an.
+   *
+   * `recipientIds` sind die **anderen**; der Anfragende kommt dazu. Mit
+   * genau einem anderen entsteht kein Gruppenkanal, sondern der 1:1-Kanal
+   * -- das entscheidet der Server, und es ist dieselbe Route.
+   */
+  async createGroupDm(
+    recipientIds: readonly Snowflake[],
+    optionen: CreateGroupDm = {},
+  ): Promise<Channel> {
+    return this.#ruf("POST", "/users/@me/channels", {
+      recipient_ids: [...recipientIds],
+      name: optionen.name ?? "",
+    });
+  }
+
+  /** Nimmt einen eigenen Freund in einen Gruppenkanal auf. Idempotent. */
+  async addDmRecipient(channelId: Snowflake, userId: Snowflake): Promise<Channel> {
+    return this.#ruf("PUT", `/channels/${channelId}/recipients/${userId}`);
+  }
+
+  /**
+   * Verlaesst einen Kanal ohne Server.
+   *
+   * Der Weg, auf dem ein solcher Kanal weggeht -- `DELETE /channels/{id}`
+   * lehnt ihn mit 400 ab und nennt genau diesen Pfad. Ein Kanal ohne
+   * Teilnehmer wird dabei vom Server geloescht.
+   */
+  async leaveDmChannel(channelId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/channels/${channelId}/recipients/@me`);
+  }
+
+  // ── Pins und Stummschalten ─────────────────────────────────────────────
+
+  /** Die angepinnten Nachrichten eines Kanals, neueste zuerst. */
+  async pins(channelId: Snowflake): Promise<Message[]> {
+    return this.#ruf("GET", `/channels/${channelId}/pins`);
+  }
+
+  /** Pinnt eine Nachricht an. Antwortet mit ihr. Idempotent. */
+  async pinMessage(channelId: Snowflake, messageId: Snowflake): Promise<Message> {
+    return this.#ruf("PUT", `/channels/${channelId}/pins/${messageId}`);
+  }
+
+  /** Loest einen Pin. Idempotent, und die Antwort ist leer. */
+  async unpinMessage(channelId: Snowflake, messageId: Snowflake): Promise<void> {
+    await this.#ruf<void>("DELETE", `/channels/${channelId}/pins/${messageId}`);
+  }
+
+  /** Schaltet einen Kanal fuer mich stumm oder wieder laut. */
+  async setChannelMuted(channelId: Snowflake, muted: boolean): Promise<ChannelSettings> {
+    return this.#ruf("PUT", `/channels/${channelId}/settings`, { muted });
+  }
+
+  /**
+   * Meine stummen Kanaele, je als Dezimalstring.
+   *
+   * Eine Liste von IDs und keine von {@link ChannelSettings}: gespeichert
+   * sind nur die stummen, `muted` waere also ueberall `true`.
+   */
+  async mutedChannels(): Promise<Snowflake[]> {
+    return this.#ruf("GET", "/users/@me/channel-settings");
+  }
 
   /** Der uebliche Weg: der Rumpf geht als JSON hinaus. */
   async #ruf<T>(verb: string, weg: string, body?: unknown): Promise<T> {

@@ -5,11 +5,11 @@
 //! [`crate::Chat`] merkt den Unterschied nicht.
 //!
 //! Ein Unterschied ist Absicht. `UserStore` und `SessionStore` werden als
-//! Typparameter durchgereicht; diese drei stehen hinter `dyn`. Statisch
+//! Typparameter durchgereicht; diese vier stehen hinter `dyn`. Statisch
 //! waeren es sechs Typparameter an jedem Handler der REST-API, und der
 //! virtuelle Aufruf ist neben einer Datenbankrunde nicht messbar.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,10 @@ use rookery_core::Error;
 use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, GuildMember, Message, Overwrite, OverwriteKind, Page, Role};
+use crate::model::{
+    Channel, ChannelSettings, Guild, GuildMember, Message, Overwrite, OverwriteKind, Page, Role,
+};
+use crate::relationship::{Relationship, RelationshipState};
 
 /// Gilden und ihre Mitglieder.
 #[async_trait]
@@ -192,10 +195,150 @@ pub trait ChannelStore: Send + Sync + 'static {
 
     /// Die Kanaele einer Gilde, nach `position` und dann nach ID.
     ///
+    /// Nur Kanaele **mit** diesem Server. Ein Kanal ohne Server taucht hier
+    /// nie auf — er gehoert in keine Kanalliste einer Gilde.
+    ///
     /// # Fehler
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error>;
+
+    /// Die Teilnehmer eines Kanals, aufsteigend nach ID.
+    ///
+    /// Bei einem Server-Kanal leer: er hat keine eigenen Teilnehmer, er hat
+    /// die Mitglieder seines Servers.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error>;
+
+    /// Ob ein Nutzer an diesem Kanal teilnimmt.
+    ///
+    /// Eigene Methode und nicht `recipients(..).contains(..)`: das ist die
+    /// Pruefung auf dem Zugangspfad eines Kanals ohne Server, und sie soll
+    /// eine Zeile lesen und nicht die ganze Teilnehmerliste.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error>;
+
+    /// Nimmt einen Teilnehmer auf.
+    ///
+    /// Idempotent: wer schon teilnimmt, bleibt es, und es ist kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error>;
+
+    /// Entfernt einen Teilnehmer.
+    ///
+    /// Wer nicht teilnimmt, ist danach genauso nicht dabei — kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error>;
+
+    /// Alle Kanaele ohne Server, an denen ein Nutzer teilnimmt.
+    ///
+    /// Aufsteigend nach ID, also aelteste zuerst; eine Sortierung nach der
+    /// letzten Nachricht braucht einen Lesezustand, den es noch nicht gibt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error>;
+
+    /// Der 1:1-Kanal zwischen genau diesen zwei, falls es ihn gibt.
+    ///
+    /// „Genau diese zwei" heisst: Art [`crate::ChannelKind::Dm`] und die
+    /// Teilnehmermenge ist exakt `{a, b}`. Ein Gruppen-Kanal, in dem beide
+    /// vorkommen, ist ausdruecklich **nicht** gemeint — sonst wuerde ein
+    /// zweites Anlegen eine bestehende Gruppe zurueckgeben.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error>;
+
+    // ── Persoenliche Einstellungen je Nutzer und Kanal ──────────────────
+    //
+    // Hier und nicht in einem eigenen Trait, und das ist eine Entscheidung
+    // gegen das naheliegende: `channel_settings` ist eine Tabelle fuer sich,
+    // also waere `ChannelSettingsStore` die saubere Linie. Zwei Gruende
+    // dagegen, und der zweite ist der schwerere.
+    //
+    // Erstens ist `channel_settings (user_id, channel_id, …)` dieselbe Art
+    // Tabelle wie `channel_recipients (channel_id, user_id)` — ein Paar aus
+    // Kanal und Nutzer, bloss in der anderen Leserichtung —, und die steht
+    // hier. Ein eigener Trait fuer die eine und nicht fuer die andere waere
+    // eine Grenze ohne Regel dahinter.
+    //
+    // Zweitens kostet ein fuenfter Speicher mehr als diese drei Methoden
+    // wert sind: er muesste durch `Chat::new`, durch `PgStore`, durch den
+    // Zustand der REST-Schicht und durch jeden Testaufbau gefaedelt werden.
+    // Und beide Wege, die ihn brauchen, gehen vorher durch
+    // `Chat::channel_access` — also ohnehin durch diesen Speicher.
+    //
+    // Verworfen bleibt der eigene Trait als der Weg, der richtig wird, sobald
+    // mehr als eine Einstellung hier liegt: „aus meiner Liste nehmen",
+    // Benachrichtigungsstufen, ein eigener Lesezustand. Dann ist es nicht
+    // mehr ein Anhang am Kanal, sondern ein Gegenstand.
+
+    /// Setzt die Stummschaltung eines Nutzers fuer einen Kanal.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe eine Zeile.
+    /// Zurueck kommt, was danach gilt.
+    ///
+    /// Der Speicher prueft **nicht**, ob der Nutzer den Kanal sehen darf —
+    /// das tut [`crate::Chat::set_channel_muted`] mit
+    /// `Chat::channel_access`. Hier steht der Hinweis, damit niemand den
+    /// Speicher direkt fuer einen Zugangspfad benutzt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error>;
+
+    /// Die Kanaele, die ein Nutzer stummgeschaltet hat, aufsteigend nach ID.
+    ///
+    /// Nur die stummen und nicht alle Zeilen: eine Zeile mit `muted = false`
+    /// sagt dasselbe wie keine Zeile, und sie mitzugeben hiesse, dem Client
+    /// die Unterscheidung „nicht stumm" gegen „nichts eingestellt"
+    /// aufzumachen, die es nicht gibt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error>;
+
+    /// Was fuer einen Nutzer in einem Kanal gilt.
+    ///
+    /// Gibt [`ChannelSettings`] und nicht `Option<ChannelSettings>`: keine
+    /// Zeile heisst „nicht stummgeschaltet" und nicht „unbekannt", also ist
+    /// die Vorgabe die Antwort. Die Begruendung steht an
+    /// [`ChannelSettings::vorgabe`].
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error>;
 }
 
 /// Nachrichten.
@@ -238,6 +381,184 @@ pub trait MessageStore: Send + Sync + 'static {
 
     /// Loescht alle Nachrichten eines Kanals.
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error>;
+
+    /// Pinnt eine Nachricht an oder loest sie, und gibt zurueck, was nun
+    /// gespeichert ist.
+    ///
+    /// Idempotent: zweimal dasselbe zu setzen ergibt dieselbe Nachricht.
+    ///
+    /// Dass die Nachricht wirklich in dem Kanal liegt, in dem der Aufrufer
+    /// Zugang hat, prueft **nicht** diese Methode, sondern
+    /// [`crate::Chat::pin_message`] — hier kommt nur eine Nachrichten-ID
+    /// herein, und der Kanal daran ist der, in dem sie steht, nicht der, den
+    /// der Aufrufer meinte. Der Hinweis steht hier, damit niemand den
+    /// Speicher direkt hinter eine Route haengt.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Nachricht nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error>;
+
+    /// Die angepinnten Nachrichten eines Kanals, **neueste zuerst**.
+    ///
+    /// Dieselbe Ordnung wie jede Seite, und nach der ID der Nachricht und
+    /// nicht nach dem Zeitpunkt des Pinnens: den gibt es nicht, weil es
+    /// keine `pins`-Tabelle gibt, die ihn tragen koennte. Die Begruendung
+    /// steht an [`crate::Message::pinned`].
+    ///
+    /// Ohne Seitenangabe, anders als [`MessageStore::page`]: die Pins eines
+    /// Kanals sind eine Handvoll und werden als Ganzes angezeigt. Kaeme eine
+    /// Grenze dafuer, waere sie dieselbe wie bei Discord, und die steht dann
+    /// im Modell und nicht hier.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error>;
+}
+
+/// Freundschaften und Blocks.
+///
+/// Die Methoden sind auf die **Uebergaenge** zugeschnitten und nicht auf
+/// einzelne Zeilen. Das ist der ganze Punkt: eine Beziehung sind zwei
+/// Zeilen, eine pro Richtung, und sie muessen im Takt bleiben. Gaebe es hier
+/// ein `insert(Relationship)` und ein `update(..)`, muesste jeder Aufrufer
+/// daran denken, beide Richtungen zu schreiben — und genau das vergisst
+/// irgendwann einer. So gibt es je Uebergang **eine** Methode, und die
+/// Verantwortung liegt an einer Stelle.
+///
+/// In PostgreSQL laufen die mehrzeiligen Uebergaenge in **einer**
+/// Transaktion. Eine halbe Freundschaft — einer sieht einen Freund, der
+/// andere eine offene Anfrage — ist ein Zustand, aus dem keine Seite
+/// herauskommt: wer annehmen will, hat nichts anzunehmen, und wer entfernen
+/// will, entfernt nur seine eigene Zeile.
+#[async_trait]
+pub trait RelationshipStore: Send + Sync + 'static {
+    /// Alle Beziehungen eines Nutzers, aufsteigend nach `other_id`.
+    ///
+    /// Das ist die Liste fuer die Reiter „Freunde", „Ausstehend" und
+    /// „Blockiert": alle vier Zustaende in einer Abfrage, weil der Client sie
+    /// ohnehin zusammen anzeigt und drei Abfragen dieselben Zeilen dreimal
+    /// lesen wuerden.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error>;
+
+    /// Die Zeile, die `a` gehoert — also `a`s Sicht auf `b`.
+    ///
+    /// Nicht „die Beziehung zwischen beiden": die gibt es als einzelnes Ding
+    /// nicht, nur zwei Sichten darauf. Welche gemeint ist, steht in der
+    /// Reihenfolge der Parameter.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error>;
+
+    /// Stellt eine Anfrage und schreibt **beide** Zeilen.
+    ///
+    /// `from` bekommt [`RelationshipState::PendingOutgoing`], `to` bekommt
+    /// [`RelationshipState::PendingIncoming`]. Zurueck kommt die Zeile von
+    /// `from` — das ist die, die der Aufrufer dem Fragenden antwortet.
+    ///
+    /// Idempotent ueber den Zustand: stehen die Zeilen schon so da, bleibt
+    /// es dabei. Ein vorhandener anderer Zustand wird ueberschrieben; wann
+    /// das erlaubt ist, entscheidet der Dienst und nicht der Speicher.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error>;
+
+    /// Nimmt eine Anfrage an und setzt **beide** Zeilen auf
+    /// [`RelationshipState::Friend`].
+    ///
+    /// Zurueck kommt die Zeile von `user_id`. Dass dort vorher eine
+    /// eingehende Anfrage stand, prueft der Dienst.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es die Beziehung nicht gibt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error>;
+
+    /// Loescht **beide** Zeilen.
+    ///
+    /// Deckt drei Dinge ab, die derselbe Vorgang sind: eine Anfrage
+    /// ablehnen, eine eigene Anfrage zuruecknehmen, eine Freundschaft
+    /// beenden. Danach gibt es keine Beziehung mehr, und mehr unterscheiden
+    /// sich die drei im Speicher nicht. Drei Methoden dafuer waeren drei
+    /// Stellen, an denen jemand eine der beiden Richtungen vergessen kann —
+    /// und der Zustand, der dabei entsteht, ist der, aus dem keine Seite
+    /// herauskommt.
+    ///
+    /// Wer nicht in Beziehung stand, ist danach genauso ohne — kein Fehler.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error>;
+
+    /// Blockiert: setzt die Zeile von `user_id` auf
+    /// [`RelationshipState::Blocked`] und **loescht** die Gegenzeile.
+    ///
+    /// Die Gegenzeile wird geloescht und nicht auf „blockiert von" gesetzt,
+    /// weil es diesen Zustand nicht gibt und nicht geben soll: dem
+    /// Blockierten in seiner Liste eine Zeile zu zeigen waere genau die
+    /// Auskunft, die ein Block verhindert. Er sieht, dass die Freundschaft
+    /// weg ist — nicht, warum.
+    ///
+    /// Eine Ausnahme: ist die Gegenzeile **selbst** ein `Blocked`, bleibt
+    /// sie stehen. Ein Block gehoert dem, der ihn gesetzt hat; ihn vom Block
+    /// des anderen loeschen zu lassen hiesse, dass wer zweiter blockiert,
+    /// den ersten stillschweigend entsperrt — und damit koennte ein
+    /// Blockierter durch Blocken und Entblocken den Block gegen sich
+    /// aufheben. Ein gegenseitiger Block sind zwei einseitige Zeilen.
+    ///
+    /// Dass ein Block in **beide** Richtungen wirkt, ist eine Fachregel und
+    /// steht im Dienst, nicht hier: der Speicher kennt nur Zeilen, und
+    /// [`RelationshipStore::is_blocked_either_way`] ist das Werkzeug dafuer.
+    ///
+    /// Idempotent: zweimal blockieren ergibt dieselbe eine Zeile.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error>;
+
+    /// Hebt einen Block auf: loescht **nur** die Zeile von `user_id`, und
+    /// nur, wenn sie [`RelationshipState::Blocked`] ist.
+    ///
+    /// Eigene Methode und nicht [`RelationshipStore::remove`], obwohl beide
+    /// loeschen: `remove` nimmt **beide** Zeilen, und bei einem
+    /// gegenseitigen Block waere die zweite der Block des anderen. Wer
+    /// seinen Block zuruecknimmt, nimmt nicht den des anderen mit.
+    ///
+    /// Dass die Zeile ein Block sein muss, prueft diese Methode selbst und
+    /// nicht nur der Dienst: sonst waere sie der zweite Weg, auf dem eine
+    /// Freundschaft verschwindet, und der eine Weg dafuer ist `remove`.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es keinen Block dieses Nutzers gegen den
+    /// anderen gibt; [`Error::Internal`] bei Speicherfehlern.
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error>;
+
+    /// Ob einer der beiden den anderen blockiert hat.
+    ///
+    /// Die Pruefung, die der Dienst vor jeder Anfrage und spaeter vor jeder
+    /// Direktnachricht fuehrt. Eine Methode und nicht zwei
+    /// [`RelationshipStore::between`]-Aufrufe: so ist es in PostgreSQL eine
+    /// Abfrage, und der Aufrufer kann nicht die eine Richtung pruefen und
+    /// die andere vergessen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error>;
 }
 
 /// Rollen und ihre Zuweisungen.
@@ -510,6 +831,55 @@ impl<T: ChannelStore> ChannelStore for std::sync::Arc<T> {
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
         (**self).for_guild(guild_id).await
     }
+
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        (**self).recipients(channel_id).await
+    }
+
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        (**self).is_recipient(channel_id, user_id).await
+    }
+
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        (**self).add_recipient(channel_id, user_id).await
+    }
+
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        (**self).remove_recipient(channel_id, user_id).await
+    }
+
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        (**self).dm_for_user(user_id).await
+    }
+
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
+        (**self).find_dm(a, b).await
+    }
+
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        (**self).set_muted(channel_id, user_id, muted).await
+    }
+
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        (**self).muted_channels(user_id).await
+    }
+
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error> {
+        (**self).settings(channel_id, user_id).await
+    }
 }
 
 #[async_trait]
@@ -528,6 +898,49 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
         (**self).delete_for_channel(channel_id).await
+    }
+
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error> {
+        (**self).set_pinned(message_id, pinned).await
+    }
+
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
+        (**self).pins(channel_id).await
+    }
+}
+
+#[async_trait]
+impl<T: RelationshipStore> RelationshipStore for std::sync::Arc<T> {
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        (**self).for_user(user_id).await
+    }
+
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error> {
+        (**self).between(a, b).await
+    }
+
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error> {
+        (**self).request(from, to).await
+    }
+
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        (**self).accept(user_id, other_id).await
+    }
+
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        (**self).remove(a, b).await
+    }
+
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        (**self).block(user_id, other_id).await
+    }
+
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        (**self).unblock(user_id, other_id).await
+    }
+
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error> {
+        (**self).is_blocked_either_way(a, b).await
     }
 }
 
@@ -761,9 +1174,26 @@ impl GuildStore for MemoryGuildStore {
 }
 
 /// Kanaele im Arbeitsspeicher.
+///
+/// Die Teilnehmer liegen neben den Kanaelen und nicht im `Channel` selbst:
+/// genau wie in PostgreSQL, wo `channel_recipients` eine eigene Tabelle ist.
+/// Haetten die Zeilen zwei Orte, wuerden `add_recipient` und ein spaeter
+/// gelesener Kanal irgendwann auseinanderlaufen.
 #[derive(Debug, Default)]
 pub struct MemoryChannelStore {
     channels: RwLock<HashMap<u64, Channel>>,
+    recipients: RwLock<HashMap<u64, BTreeSet<u64>>>,
+    /// Die persoenlichen Einstellungen, abgebildet vom Paar auf die Zeile —
+    /// genau wie `channel_settings` in PostgreSQL ihren Primaerschluessel
+    /// `(user_id, channel_id)` hat.
+    ///
+    /// Der Schluessel ist `(user_id, channel_id)` und nicht umgekehrt, obwohl
+    /// `recipients` nach dem Kanal abbildet: hier ist die Leserichtung
+    /// „meine stummen Kanaele", und dieselbe Reihenfolge steht in der
+    /// Migration. Eine `HashMap` hat davon nichts, aber zwei Ordnungen fuer
+    /// dasselbe Paar sind der Weg, auf dem die beiden Umsetzungen
+    /// auseinanderlaufen.
+    settings: RwLock<HashMap<(u64, u64), ChannelSettings>>,
 }
 
 impl MemoryChannelStore {
@@ -771,6 +1201,22 @@ impl MemoryChannelStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Haengt die Teilnehmer an einen gelesenen Kanal.
+    ///
+    /// Nur fuer Kanaele **ohne** Server: ein Server-Kanal hat keine eigenen
+    /// Teilnehmer, und die Kanalliste einer Gilde braucht sie nie.
+    fn mit_teilnehmern(&self, mut channel: Channel) -> Result<Channel, Error> {
+        if channel.guild_id.is_some() {
+            return Ok(channel);
+        }
+        let alle = self.recipients.read().map_err(poisoned)?;
+        channel.recipients = alle
+            .get(&channel.id.raw())
+            .map(|s| s.iter().copied().map(Snowflake::from_raw).collect())
+            .unwrap_or_default();
+        Ok(channel)
     }
 }
 
@@ -781,17 +1227,35 @@ impl ChannelStore for MemoryChannelStore {
         if channels.contains_key(&channel.id.raw()) {
             return Err(Error::Conflict("Kanal existiert schon".to_owned()));
         }
-        channels.insert(channel.id.raw(), channel);
+        // Die Teilnehmer, die am Kanal stehen, gehen mit in die eigene
+        // Ablage. Sie stillschweigend zu verwerfen waere die schlimmere
+        // Variante: ein Kanal ohne Server und ohne Teilnehmer ist fuer
+        // niemanden zugaenglich, und niemand wuerde es am Aufruf merken.
+        if !channel.recipients.is_empty() {
+            let mut alle = self.recipients.write().map_err(poisoned)?;
+            let menge = alle.entry(channel.id.raw()).or_default();
+            for r in &channel.recipients {
+                menge.insert(r.raw());
+            }
+        }
+        channels.insert(
+            channel.id.raw(),
+            Channel {
+                recipients: Vec::new(),
+                ..channel
+            },
+        );
         Ok(())
     }
 
     async fn by_id(&self, id: Snowflake) -> Result<Option<Channel>, Error> {
-        Ok(self
+        let gefunden = self
             .channels
             .read()
             .map_err(poisoned)?
             .get(&id.raw())
-            .cloned())
+            .cloned();
+        gefunden.map(|c| self.mit_teilnehmern(c)).transpose()
     }
 
     async fn update(
@@ -810,25 +1274,175 @@ impl ChannelStore for MemoryChannelStore {
         channel.topic = topic.to_owned();
         channel.position = position;
         channel.parent_id = parent_id;
-        Ok(channel.clone())
+        let kopie = channel.clone();
+        drop(channels);
+        self.mit_teilnehmern(kopie)
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
         let mut channels = self.channels.write().map_err(poisoned)?;
-        channels
+        let channel = channels
             .remove(&id.raw())
-            .ok_or_else(|| Error::not_found("Kanal"))
+            .ok_or_else(|| Error::not_found("Kanal"))?;
+        // Die Teilnehmerzeilen gehen mit — in PostgreSQL erledigt das
+        // ON DELETE CASCADE, hier muss es dastehen.
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        let teilnehmer = alle.remove(&id.raw()).unwrap_or_default();
+        // Die persoenlichen Einstellungen genauso, und aus demselben Grund:
+        // in PostgreSQL haengt `channel_settings.channel_id` mit
+        // ON DELETE CASCADE am Kanal. Stehengelassen waeren sie Zeilen zu
+        // einem Kanal, den es nicht mehr gibt — und „meine stummen Kanaele"
+        // zeigte ihn weiter an.
+        self.settings
+            .write()
+            .map_err(poisoned)?
+            .retain(|(_, cid), _| cid != &id.raw());
+        Ok(Channel {
+            recipients: if channel.guild_id.is_some() {
+                Vec::new()
+            } else {
+                teilnehmer.into_iter().map(Snowflake::from_raw).collect()
+            },
+            ..channel
+        })
     }
 
     async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Channel>, Error> {
         let channels = self.channels.read().map_err(poisoned)?;
+        // `== Some(guild_id)` und nicht `== guild_id`: ein Kanal ohne Server
+        // gehoert in keine Kanalliste einer Gilde.
         let mut gefunden: Vec<Channel> = channels
             .values()
-            .filter(|c| c.guild_id == guild_id)
+            .filter(|c| c.guild_id == Some(guild_id))
             .cloned()
             .collect();
         gefunden.sort_by_key(|c| (c.position, c.id));
         Ok(gefunden)
+    }
+
+    async fn recipients(&self, channel_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let alle = self.recipients.read().map_err(poisoned)?;
+        Ok(alle
+            .get(&channel_id.raw())
+            .map(|s| s.iter().copied().map(Snowflake::from_raw).collect())
+            .unwrap_or_default())
+    }
+
+    async fn is_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        let alle = self.recipients.read().map_err(poisoned)?;
+        Ok(alle
+            .get(&channel_id.raw())
+            .is_some_and(|s| s.contains(&user_id.raw())))
+    }
+
+    async fn add_recipient(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<(), Error> {
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        alle.entry(channel_id.raw())
+            .or_default()
+            .insert(user_id.raw());
+        Ok(())
+    }
+
+    async fn remove_recipient(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        let mut alle = self.recipients.write().map_err(poisoned)?;
+        if let Some(menge) = alle.get_mut(&channel_id.raw()) {
+            menge.remove(&user_id.raw());
+            // Eine leere Menge stehen zu lassen waere ein Kanal, der in
+            // `is_recipient` noch einen Eintrag hat, nur einen leeren.
+            if menge.is_empty() {
+                alle.remove(&channel_id.raw());
+            }
+        }
+        Ok(())
+    }
+
+    async fn dm_for_user(&self, user_id: Snowflake) -> Result<Vec<Channel>, Error> {
+        let dabei: Vec<u64> = {
+            let alle = self.recipients.read().map_err(poisoned)?;
+            alle.iter()
+                .filter(|(_, menge)| menge.contains(&user_id.raw()))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let channels = self.channels.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Channel> = dabei
+            .iter()
+            .filter_map(|id| channels.get(id))
+            .filter(|c| c.guild_id.is_none())
+            .cloned()
+            .collect();
+        gefunden.sort_by_key(|c| c.id);
+        drop(channels);
+        gefunden
+            .into_iter()
+            .map(|c| self.mit_teilnehmern(c))
+            .collect()
+    }
+
+    async fn find_dm(&self, a: Snowflake, b: Snowflake) -> Result<Option<Channel>, Error> {
+        let erwartet: BTreeSet<u64> = [a.raw(), b.raw()].into_iter().collect();
+        let passend: Option<u64> = {
+            let alle = self.recipients.read().map_err(poisoned)?;
+            alle.iter()
+                .find(|(_, menge)| **menge == erwartet)
+                .map(|(id, _)| *id)
+        };
+        let Some(id) = passend else {
+            return Ok(None);
+        };
+        let channel = self.channels.read().map_err(poisoned)?.get(&id).cloned();
+        // Die Teilnehmermenge allein genuegt nicht: ein Gruppen-Kanal mit
+        // genau zwei Leuten ist kein 1:1-Kanal, und ein zweites Anlegen
+        // soll ihn nicht zurueckgeben.
+        match channel {
+            Some(c) if c.kind == crate::model::ChannelKind::Dm && c.guild_id.is_none() => {
+                self.mit_teilnehmern(c).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn set_muted(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        muted: bool,
+    ) -> Result<ChannelSettings, Error> {
+        let mut alle = self.settings.write().map_err(poisoned)?;
+        let zeile = alle
+            .entry((user_id.raw(), channel_id.raw()))
+            .or_insert_with(|| ChannelSettings::vorgabe(user_id, channel_id));
+        zeile.muted = muted;
+        Ok(*zeile)
+    }
+
+    async fn muted_channels(&self, user_id: Snowflake) -> Result<Vec<Snowflake>, Error> {
+        let alle = self.settings.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Snowflake> = alle
+            .values()
+            .filter(|s| s.user_id == user_id && s.muted)
+            .map(|s| s.channel_id)
+            .collect();
+        gefunden.sort_unstable();
+        Ok(gefunden)
+    }
+
+    async fn settings(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<ChannelSettings, Error> {
+        Ok(self
+            .settings
+            .read()
+            .map_err(poisoned)?
+            .get(&(user_id.raw(), channel_id.raw()))
+            .copied()
+            .unwrap_or_else(|| ChannelSettings::vorgabe(user_id, channel_id)))
     }
 }
 
@@ -920,6 +1534,163 @@ impl MessageStore for MemoryMessageStore {
             .count() as u64;
         messages.retain(|_, m| m.channel_id != channel_id);
         Ok(count)
+    }
+
+    async fn set_pinned(&self, message_id: Snowflake, pinned: bool) -> Result<Message, Error> {
+        let mut messages = self.messages.write().map_err(poisoned)?;
+        let message = messages
+            .get_mut(&message_id.raw())
+            .ok_or_else(|| Error::not_found("Nachricht"))?;
+        message.pinned = pinned;
+        Ok(message.clone())
+    }
+
+    async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
+        let messages = self.messages.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Message> = messages
+            .values()
+            .filter(|m| m.channel_id == channel_id && m.pinned)
+            .cloned()
+            .collect();
+        // Neueste zuerst, wie jede Seite dieses Speichers.
+        gefunden.sort_by_key(|m| std::cmp::Reverse(m.id));
+        Ok(gefunden)
+    }
+}
+
+/// Freundschaften im Arbeitsspeicher.
+///
+/// Eine Abbildung vom Paar auf die Zeile, genau wie `relationships` in
+/// PostgreSQL ihren Primaerschluessel `(user_id, other_id)` hat. Die zweite
+/// Richtung ist ein zweiter Eintrag und kein Spiegel, den dieser Typ
+/// berechnet: haette er ihn berechnet, waere das eine zweite Wahrheit neben
+/// der Datenbank, und die Tests gegen den Arbeitsspeicher wuerden einen
+/// Takt pruefen, den PostgreSQL so nicht halten muss.
+#[derive(Debug, Default)]
+pub struct MemoryRelationshipStore {
+    zeilen: RwLock<HashMap<(u64, u64), Relationship>>,
+}
+
+impl MemoryRelationshipStore {
+    /// Ein leerer Speicher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Setzt eine Zeile auf einen Zustand, ohne ihren Zeitpunkt zu
+    /// verruecken.
+    ///
+    /// Der Zeitpunkt ist der der **Beziehung** und nicht der des letzten
+    /// Uebergangs: eine angenommene Freundschaft soll weiter zeigen, wann
+    /// sie angefragt wurde. In PostgreSQL macht das dasselbe wie
+    /// `ON CONFLICT … DO UPDATE SET state = …`, das `created_at` stehen
+    /// laesst.
+    fn setzen(
+        zeilen: &mut HashMap<(u64, u64), Relationship>,
+        user_id: Snowflake,
+        other_id: Snowflake,
+        state: RelationshipState,
+    ) -> Relationship {
+        let zeile = zeilen
+            .entry((user_id.raw(), other_id.raw()))
+            .or_insert_with(|| Relationship {
+                user_id,
+                other_id,
+                state,
+                created_at_ms: now_ms(),
+            });
+        zeile.state = state;
+        *zeile
+    }
+}
+
+#[async_trait]
+impl RelationshipStore for MemoryRelationshipStore {
+    async fn for_user(&self, user_id: Snowflake) -> Result<Vec<Relationship>, Error> {
+        let zeilen = self.zeilen.read().map_err(poisoned)?;
+        let mut gefunden: Vec<Relationship> = zeilen
+            .values()
+            .filter(|r| r.user_id == user_id)
+            .copied()
+            .collect();
+        gefunden.sort_unstable_by_key(|r| r.other_id);
+        Ok(gefunden)
+    }
+
+    async fn between(&self, a: Snowflake, b: Snowflake) -> Result<Option<Relationship>, Error> {
+        Ok(self
+            .zeilen
+            .read()
+            .map_err(poisoned)?
+            .get(&(a.raw(), b.raw()))
+            .copied())
+    }
+
+    async fn request(&self, from: Snowflake, to: Snowflake) -> Result<Relationship, Error> {
+        // Beide Zeilen unter **einer** Sperre, aus demselben Grund, aus dem
+        // sie in PostgreSQL in einer Transaktion stehen: dazwischen darf
+        // niemand einen halben Zustand lesen.
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let meine = Self::setzen(&mut zeilen, from, to, RelationshipState::PendingOutgoing);
+        Self::setzen(&mut zeilen, to, from, RelationshipState::PendingIncoming);
+        Ok(meine)
+    }
+
+    async fn accept(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        if !zeilen.contains_key(&(user_id.raw(), other_id.raw())) {
+            return Err(Error::not_found("Freundschaftsanfrage"));
+        }
+        let meine = Self::setzen(&mut zeilen, user_id, other_id, RelationshipState::Friend);
+        Self::setzen(&mut zeilen, other_id, user_id, RelationshipState::Friend);
+        Ok(meine)
+    }
+
+    async fn remove(&self, a: Snowflake, b: Snowflake) -> Result<(), Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        zeilen.remove(&(a.raw(), b.raw()));
+        zeilen.remove(&(b.raw(), a.raw()));
+        Ok(())
+    }
+
+    async fn block(&self, user_id: Snowflake, other_id: Snowflake) -> Result<Relationship, Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let meine = Self::setzen(&mut zeilen, user_id, other_id, RelationshipState::Blocked);
+        // Die Gegenzeile geht weg und wird nicht auf einen Zustand gesetzt:
+        // „blockiert von" gibt es nicht, und es soll es nicht geben. Ein
+        // Block des anderen bleibt aber stehen — er gehoert ihm.
+        let gegen = (other_id.raw(), user_id.raw());
+        if zeilen
+            .get(&gegen)
+            .is_some_and(|r| r.state != RelationshipState::Blocked)
+        {
+            zeilen.remove(&gegen);
+        }
+        Ok(meine)
+    }
+
+    async fn unblock(&self, user_id: Snowflake, other_id: Snowflake) -> Result<(), Error> {
+        let mut zeilen = self.zeilen.write().map_err(poisoned)?;
+        let schluessel = (user_id.raw(), other_id.raw());
+        if !zeilen
+            .get(&schluessel)
+            .is_some_and(|r| r.state == RelationshipState::Blocked)
+        {
+            return Err(Error::not_found("Block"));
+        }
+        zeilen.remove(&schluessel);
+        Ok(())
+    }
+
+    async fn is_blocked_either_way(&self, a: Snowflake, b: Snowflake) -> Result<bool, Error> {
+        let zeilen = self.zeilen.read().map_err(poisoned)?;
+        let blockiert = |x: Snowflake, y: Snowflake| {
+            zeilen
+                .get(&(x.raw(), y.raw()))
+                .is_some_and(|r| r.state == RelationshipState::Blocked)
+        };
+        Ok(blockiert(a, b) || blockiert(b, a))
     }
 }
 

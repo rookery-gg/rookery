@@ -29,8 +29,11 @@ export { ApiError, ClientError, istApiFehler, istClientFehler } from "./fehler";
 export type { Problem } from "./fehler";
 export {
   BILD_ARTEN,
+  direktbeschriftung,
   ersterKanal,
   istBetretbar,
+  istOhneServer,
+  kurzeId,
   MAX_BANNER_BYTES,
   MAX_ICON_BYTES,
   neueNonce,
@@ -39,7 +42,9 @@ export {
 export type {
   Channel,
   ChannelPermissions,
+  ChannelSettings,
   CreateChannel,
+  CreateGroupDm,
   CreateGuild,
   CreateRole,
   Guild,
@@ -52,6 +57,8 @@ export type {
   Page,
   PatchRole,
   PutOverwrite,
+  Relationship,
+  RelationshipState,
   RestOptions,
   Role,
   RolePosition,
@@ -75,7 +82,7 @@ export {
   setze,
 } from "./rechte";
 export type { Recht, Rechtegruppe } from "./rechte";
-export { erzeugeSpeicher, jungerAls } from "./speicher";
+export { erzeugeSpeicher, jungerAls, offenerKanal } from "./speicher";
 export type { GildeAenderung, Speicher, SpeicherZustand } from "./speicher";
 export { ohneAblage, Sitzung } from "./sitzung";
 export type { Ablage, SitzungOptions } from "./sitzung";

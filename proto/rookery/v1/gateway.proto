@@ -5,6 +5,7 @@ package rookery.v1;
 import "rookery/v1/common.proto";
 import "rookery/v1/guild.proto";
 import "rookery/v1/message.proto";
+import "rookery/v1/relationship.proto";
 
 // Opcodes des WebSocket-Gateways. Die Werte sind die Drahtkodierung und
 // aendern sich nie; 0 ist DISPATCH, deshalb gibt es keinen UNSPECIFIED-Wert
@@ -148,6 +149,48 @@ message Dispatch {
     RoleDelete role_delete = 32;
     MemberRoles member_roles_update = 33;
     ChannelOverwrites channel_overwrites_update = 34;
+    // 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
+    // jetzt 50 bis 55: 54 und 55 gehoeren dem uebrigen Teil desselben
+    // Schritts, den Pins und dem Stummschalten, und sie werden hier
+    // eingetragen, weil der Dienst sie **sendet** -- vorsorglich eingetragen
+    // waren sie nie. 56-59 bleiben frei und werden nicht vorsorglich
+    // belegt: eine Nummer, die schon dasteht, verleitet dazu, sie mit dem
+    // naechsten Typ zu belegen, der gerade passt.
+    //
+    // 50 bis 53 gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
+    // weder eine Freundschaft noch eine Direktnachricht hat einen Server.
+    // Bei 54 und 55 ist es nicht dasselbe, und der Unterschied ist der
+    // Punkt:
+    //
+    // - `message_pin_update` passiert **in** einem Kanal und geht darum bei
+    //   einem Server-Kanal auf dessen Kanal-Subject
+    //   (`guild.<id>.channel.<id>`), genau wie `message_create`. Bei einem
+    //   Kanal ohne Server gibt es das nicht, also je ein Umschlag an jeden
+    //   Teilnehmer.
+    // - `channel_settings_update` geht **immer** nur an den Nutzer selbst,
+    //   auch bei einem Server-Kanal: eine Stummschaltung ist persoenlich,
+    //   und sie allen Mitgliedern eines Servers zuzustellen waere eine
+    //   Preisgabe ohne Zweck. Darum leitet `subject()` sein Subject aus dem
+    //   Ereignis ab und nicht aus dem Empfaengerkreis -- wie bei den
+    //   Beziehungen, und aus demselben Grund: so ist die Verwechslung nicht
+    //   moeglich, statt nur unwahrscheinlich.
+    //
+    // Warum `dm_channel_create` eine eigene Nummer hat und nicht
+    // `channel_create` (Feld 9) mitbenutzt: ein Client, der nicht
+    // verzweigt, wuerde einen DM-Kanal in die Kanalliste eines Servers mit
+    // der ID 0 einsortieren -- `guild_id` ist dort 0, und 0 heisst "kein
+    // Server". Ein eigenes Feld macht die Unterscheidung unuebersehbar und
+    // kostet eine Nummer, die fuer diesen Schritt ohnehin reserviert ist.
+    //
+    // Beide tragen `Channel` und nicht `ChannelUpdate`: bei einem Kanal
+    // ohne Server aendert sich auch die Teilnehmerliste, und die steht nur
+    // in `Channel` (Feld 8, `recipient_ids`).
+    Channel dm_channel_create = 50;
+    Channel dm_channel_update = 51;
+    RelationshipUpdate relationship_update = 52;
+    RelationshipDelete relationship_delete = 53;
+    MessagePinUpdate message_pin_update = 54;
+    ChannelSettingsUpdate channel_settings_update = 55;
   }
 }
 

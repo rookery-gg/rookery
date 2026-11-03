@@ -40,11 +40,38 @@
 //!   sind definiert, damit ihre Bitnummern stehen; geprueft werden sie von
 //!   niemandem.
 //! - **Einladungen und Sperren.** Beitreten geht heute mit der Gilden-ID.
-//! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen, Pins,
-//!   Erwaehnungen, Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt
-//!   mit eigener Drahtform; `rookery.v1.Message` hat die Felder schon.
-//! - **Direktnachrichten.** Das sind Kanaele ohne Gilde, und daran haengen
-//!   `guild_id`-Felder in Modell und Datenbank, die heute nie leer sind.
+//! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen,
+//!   Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt mit eigener
+//!   Drahtform; `rookery.v1.Message` hat die Felder schon.
+//! - **Pins, Erwaehnungen und Stummschalten** sind da, und alle drei fuer
+//!   Server-Kanaele wie fuer Kanaele ohne Server — derselbe Code, weil
+//!   [`Chat::channel_access`] beides schon traegt. Ein Pin ist ein Feld an
+//!   der Nachricht ([`Message::pinned`]) und auf dem Draht das Bit
+//!   `MESSAGE_FLAG_PINNED` in `Message.flags`, keine eigene Tabelle. Die
+//!   Erwaehnungen liest [`mentions_in`] beim Schreiben aus dem Text; was
+//!   dabei ausdruecklich **nicht** geprueft wird und warum nicht, steht
+//!   dort. Das Stummschalten ([`ChannelSettings`]) ist eine gespeicherte
+//!   Einstellung und **sonst nichts**: es gibt keine
+//!   Push-Benachrichtigungen und keine Ungelesen-Zaehler, also serverseitig
+//!   nichts, was es unterdruecken koennte — siehe
+//!   [`Chat::set_channel_muted`]. Nicht gebaut: ein Erwaehnungszaehler
+//!   (haengt am Ungelesen-Zaehler), `@everyone` und Rollen-Erwaehnungen
+//!   (haengen an den Rollen) und die Systemnachricht `MESSAGE_KIND_PIN`
+//!   (Systemnachrichten haben keinen Schreibpfad).
+//! - **Direktnachrichten** sind da: ein Kanal braucht keinen Server
+//!   ([`Channel::guild_id`] ist `Option`, in der Datenbank `NULL`), die
+//!   Teilnehmer stehen in `channel_recipients`, [`Chat::open_dm`] und
+//!   [`Chat::create_group_dm`] legen solche Kanaele an, und verteilt wird je
+//!   Teilnehmer statt an eine Gilde. Voraussetzung ist eine
+//!   [`Relationship`] im Zustand `Friend` — „oder ein gemeinsamer Server"
+//!   braucht die Schnittmenge zweier Mitgliederlisten und kommt mit ihr.
+//!   Nicht gebaut und nicht angedeutet: Sprach- und Videoanrufe darin (es
+//!   gibt keine Uebertragung) und ein Gruppenbild (haengt an den Uploads).
+//! - **Freundschaften** sind da: [`relationship`] traegt das Modell,
+//!   [`store::RelationshipStore`] die Uebergaenge. Was es dort
+//!   ausdruecklich **nicht** gibt, ist eine Namenssuche — eine Anfrage geht
+//!   nur an einen exakten Benutzernamen, und den schlaegt die REST-Schicht
+//!   nach, weil dieser Dienst keine Nutzer kennt, sondern nur IDs.
 //! - **Presence, Typing, Voice-States.** Die Subjects dafuer stehen in
 //!   der Protokollbeschreibung, die Ereignisse hier noch nicht.
 //!
@@ -58,6 +85,7 @@
 pub mod events;
 pub mod model;
 pub mod permissions;
+pub mod relationship;
 pub mod store;
 pub mod visibility;
 
@@ -65,9 +93,10 @@ mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{
-    Channel, ChannelAttrs, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind,
-    Page, Role, RolePatch,
+    mentions_in, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember, Message,
+    Overwrite, OverwriteKind, Page, Role, RolePatch,
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
+pub use relationship::{Relationship, RelationshipState};
 pub use service::{guild_templates, Chat, GuildTemplate, Stores, TemplateCategory};
 pub use visibility::Visibility;

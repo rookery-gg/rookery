@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use rookery_id::Snowflake;
 
 use crate::model::{Channel, Guild, Message, Overwrite, Role};
+use crate::relationship::Relationship;
 
 /// Wen ein Ereignis betrifft.
 ///
@@ -115,6 +116,127 @@ pub enum Event {
     },
     /// Eine Nachricht ist geschrieben worden.
     MessageCreate(Message),
+    /// Ein Kanal ohne Server ist fuer den Empfaenger neu: gerade angelegt,
+    /// oder jemand hat ihn hinzugefuegt.
+    ///
+    /// Geht an **jeden** Teilnehmer, je als eigenes [`Envelope::to_user`] —
+    /// ein Kanal, von dem ein Teilnehmer nichts erfaehrt, ist fuer ihn nicht
+    /// da, und er erfuehre erst beim naechsten `GET
+    /// /api/v1/users/@me/channels` davon.
+    ///
+    /// Eigenes Ereignis und nicht [`Event::ChannelCreate`], aus demselben
+    /// Grund, aus dem es auf dem Draht eine eigene Feldnummer hat: ein
+    /// Client, der nicht verzweigt, wuerde einen Kanal ohne Server in die
+    /// Kanalliste eines Servers mit der ID 0 einsortieren. Zwei Namen machen
+    /// die Unterscheidung unuebersehbar.
+    ///
+    /// Der **neu hinzugefuegte** Teilnehmer bekommt dieses Ereignis und
+    /// nicht [`Event::DmChannelUpdate`]: fuer ihn ist der Kanal neu, und ein
+    /// Update auf etwas, das er nicht hat, haette er nirgends einzutragen.
+    DmChannelCreate(Channel),
+    /// Ein Kanal ohne Server hat sich geaendert: sein Gruppenname, oder
+    /// seine Teilnehmerliste.
+    ///
+    /// Geht an alle Teilnehmer, die ihn schon haben. Traegt den **ganzen**
+    /// Kanal samt Teilnehmern, weil beides sich aendern kann und eine
+    /// Teilliste den Empfaenger raten liesse, was gleich geblieben ist.
+    ///
+    /// Wer **verlassen** hat, bekommt hierueber nichts. Ein `Update`, in
+    /// dessen Teilnehmerliste der Empfaenger selbst fehlt, waere
+    /// widerspruechlich — es sagte ihm „dein Kanal hat sich geaendert" und
+    /// gleichzeitig „du bist nicht dabei". Ein eigenes Loeschereignis waere
+    /// die ehrliche Form, kostet aber eine Feldnummer, die der Entwurf fuer
+    /// diesen Schritt nicht vergibt (50 und 51, und beide sind belegt). Die
+    /// Luecke bleibt also sichtbar stehen: die anderen Geraete des
+    /// Verlassenden erfahren es beim naechsten `GET
+    /// /api/v1/users/@me/channels`.
+    DmChannelUpdate(Channel),
+    /// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
+    ///
+    /// Geht an **beide** Seiten, und jede bekommt **ihre** Zeile: wird eine
+    /// Anfrage gestellt, geht an den Fragenden ein `PendingOutgoing` und an
+    /// den Gefragten ein `PendingIncoming`, je als eigenes
+    /// [`Envelope::to_user`]. Das ist der Grund, warum eine Zeile dem Nutzer
+    /// gehoert, dem sie zugestellt wird: ein Ereignis mit „der eine hat den
+    /// anderen gefragt" muesste jeder Empfaenger erst auf sich selbst
+    /// drehen, und wer es falsch dreht, zeigt dem Fragenden eine eingehende
+    /// Anfrage an sich selbst.
+    ///
+    /// Ein **Block** schickt dem Blockierten hierueber **nichts**. Er
+    /// bekommt ein [`Event::RelationshipDelete`], wenn eine Beziehung
+    /// bestand — nicht mehr. Ein Ereignis „du wurdest blockiert" waere genau
+    /// die Auskunft, die ein Block verhindert.
+    RelationshipUpdate(Relationship),
+    /// Die Beziehung ist weg: abgelehnt, zurueckgenommen, beendet oder durch
+    /// einen Block aufgeloest.
+    ///
+    /// Ein Ereignis fuer alle vier, weil der Empfaenger in allen vier
+    /// Faellen dasselbe tut: die Zeile aus seiner Liste nehmen. Vier
+    /// Ereignisse mit gleicher Wirkung waeren vier Namen fuer einen Vorgang,
+    /// und beim Block waere der Name selbst die Auskunft, die er verhindert.
+    RelationshipDelete {
+        /// Wessen Liste gemeint ist — also der Empfaenger.
+        user_id: Snowflake,
+        /// Welche Zeile daraus verschwindet.
+        other_id: Snowflake,
+    },
+    /// Eine Nachricht ist angepinnt oder geloest worden.
+    ///
+    /// Das **einzige** Ereignis dieses Schritts mit zwei Empfaengerkreisen,
+    /// und der Unterschied ist kein Sonderfall, sondern dieselbe Regel wie
+    /// bei [`Event::MessageCreate`]: ein Pin passiert **in** einem Kanal.
+    /// Hat der Kanal einen Server, geht er an die Gilde und dort auf das
+    /// Subject des Kanals; hat er keinen, geht je ein
+    /// [`Envelope::to_user`] an jeden Teilnehmer. Dass es dieselbe Regel
+    /// ist, heisst auch: es ist derselbe Code, weil `Chat::channel_access`
+    /// beides schon traegt.
+    ///
+    /// Traegt **nicht** die ganze Nachricht. Geaendert hat sich ein Bit, und
+    /// eine volle Nachricht waere die Zusage, dass jedes Feld darin aktuell
+    /// ist — derselbe Grund, aus dem [`Event::GuildUpdate`] auf dem Draht
+    /// nicht `Guild` ist. Der Client setzt das Flag an der Nachricht, die er
+    /// schon hat.
+    ///
+    /// Die **Gilde** steht nicht dabei: bei einem Server-Kanal steht sie
+    /// schon im Empfaengerkreis, und bei einem Kanal ohne Server gibt es sie
+    /// nicht. Ein Feld dafuer waere dort eine 0 — also genau die
+    /// Null-Server-ID, gegen die dieser Schritt gebaut ist.
+    MessagePinUpdate {
+        /// Welche Nachricht.
+        message_id: Snowflake,
+        /// In welchem Kanal sie liegt. Daraus baut `subject()` bei einem
+        /// Server-Kanal das Kanal-Subject.
+        channel_id: Snowflake,
+        /// true = angepinnt, false = geloest. Zwei Ereignisse daraus zu
+        /// machen waere derselbe Vorgang unter zwei Namen.
+        pinned: bool,
+    },
+    /// Die persoenlichen Einstellungen eines Nutzers zu einem Kanal haben
+    /// sich geaendert.
+    ///
+    /// Geht **immer** nur an den Nutzer selbst, als ein
+    /// [`Envelope::to_user`], und das gilt auch bei einem Server-Kanal: eine
+    /// Stummschaltung ist persoenlich, und sie allen Mitgliedern eines
+    /// Servers zuzustellen waere eine Preisgabe ohne Zweck — sie verriete,
+    /// wer welchen Kanal nicht liest.
+    ///
+    /// Darum traegt das Ereignis `user_id`, obwohl die Drahtform
+    /// `rookery.v1.ChannelSettingsUpdate` es nicht tut: `subject()` leitet
+    /// sein Subject **aus dem Ereignis** ab und nicht aus dem
+    /// Empfaengerkreis, genau wie bei [`Event::RelationshipUpdate`] und aus
+    /// demselben Grund. Ein falsch gebautes `Audience::Guild` kann diese
+    /// Einstellung dann nicht in ein Gilden-Subject tragen — die
+    /// Verwechslung ist nicht moeglich, statt nur unwahrscheinlich. Auf dem
+    /// Draht steht das Feld nicht, weil der Empfaenger es ist: ihm seine
+    /// eigene ID zurueckzuschicken sagt ihm nichts.
+    ChannelSettingsUpdate {
+        /// Wem die Einstellung gehoert — also der Empfaenger.
+        user_id: Snowflake,
+        /// Fuer welchen Kanal sie gilt.
+        channel_id: Snowflake,
+        /// Ob der Kanal fuer diesen Nutzer stummgeschaltet ist.
+        muted: bool,
+    },
 }
 
 /// Ein Ereignis samt Empfaengerkreis.

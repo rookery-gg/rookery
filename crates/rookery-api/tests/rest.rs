@@ -12,7 +12,8 @@ use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
+    MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, RecordedEvents, Stores};
 use rookery_files::{FileKey, FilePurpose, Files, MemoryFileStore};
@@ -52,6 +53,7 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
             messages: Arc::new(MemoryMessageStore::new()),
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
+            relationships: Arc::new(MemoryRelationshipStore::new()),
         },
         auth.ids_shared(),
         Arc::new(RecordedEvents::new()),
@@ -1677,6 +1679,21 @@ async fn put_bytes_mit_token(
     .await
 }
 
+/// `PUT` mit Token. Die Beziehungspfade sind die ersten, die es brauchen:
+/// annehmen und blockieren sind idempotent, und darum `PUT` und nicht `POST`.
+async fn put_mit_token(app: &Router, pfad: &str, token: &str) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("PUT")
+            .uri(pfad)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn logo_und_banner_setzen_und_entfernen() {
     let (app, _) = app_mit_dateien();
@@ -1896,4 +1913,866 @@ async fn die_vorlagenliste_kommt_ueber_rest() {
     // Ohne Anmeldung gibt es sie nicht.
     let (status, _, _) = get_roh(&app, "/api/v1/guild-templates", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn eine_freundschaft_ueber_die_rest_pfade() {
+    // Der ganze Weg: anfragen an einen **exakten** Namen, annehmen,
+    // entfernen. Die IDs stehen als Dezimalstrings in der Antwort, wie
+    // ueberall in dieser API.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let a_id = eigene_id(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user_id"], a_id);
+    assert_eq!(body["other_id"], b_id);
+    assert_eq!(body["state"], "pending_outgoing");
+    assert!(body["created_at_ms"].as_u64().unwrap() > 0, "{body}");
+
+    // Die Gegenseite sieht ihre eigene Sicht derselben Beziehung.
+    let (status, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste.as_array().unwrap().len(), 1);
+    assert_eq!(liste[0]["user_id"], b_id);
+    assert_eq!(liste[0]["state"], "pending_incoming");
+    // Der Anzeigename des anderen steht hier nicht: dafuer gibt es
+    // GET /api/v1/users/{id}, und zwei Quellen fuer denselben Namen waeren
+    // eine zu viel.
+    assert!(liste[0].get("display_name").is_none(), "{liste}");
+
+    let (status, body) =
+        put_mit_token(&app, &format!("/api/v1/users/@me/relationships/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "friend");
+
+    // Entfernen: dieselbe Route wie Ablehnen und Zuruecknehmen.
+    let (status, _) =
+        delete_mit_token(&app, &format!("/api/v1/users/@me/relationships/{b_id}"), &a).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(liste.as_array().unwrap().len(), 0, "{liste}");
+}
+
+#[tokio::test]
+async fn ein_unbekannter_name_und_ein_block_geben_dieselbe_antwort() {
+    // Der Punkt, auf den es ankommt: wer blockiert wurde, soll es nicht an
+    // einer anderen Antwort merken als jemand, der einen Namen raet, den es
+    // nicht gibt. Darum werden die beiden Antworten hier **verglichen** und
+    // nicht nur je einzeln geprueft.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let a_id = eigene_id(&app, &a).await;
+
+    let (status_unbekannt, unbekannt) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "gibtsnicht"}),
+    )
+    .await;
+    assert_eq!(status_unbekannt, StatusCode::NOT_FOUND, "{unbekannt}");
+
+    // b blockiert a; a fragt b an.
+    let (status, body) = put_mit_token(&app, &format!("/api/v1/users/@me/blocks/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"], "blocked");
+
+    let (status_blockiert, blockiert) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status_blockiert, status_unbekannt);
+    // Gleiche Form, gleicher Code, gleicher Text — nur die Instanz-URL
+    // darf sich unterscheiden, und die tut es hier nicht einmal.
+    assert_eq!(blockiert, unbekannt, "unterscheidbare Antworten");
+
+    // a sieht in seiner Liste nichts davon.
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(liste.as_array().unwrap().len(), 0, "{liste}");
+
+    // Und nach dem Entblocken geht es wieder.
+    let (status, _) = delete_mit_token(&app, &format!("/api/v1/users/@me/blocks/{a_id}"), &b).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "dohle"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn der_name_wird_exakt_genommen_und_nicht_gesucht() {
+    // Gross- und Kleinschreibung spielt keine Rolle — `username` ist
+    // ohnehin unabhaengig davon eindeutig. Ein **Teil** des Namens findet
+    // dagegen niemanden: es gibt keine Suche, und das ist Absicht.
+    let app = app();
+    let a = mit_token(&app).await;
+    zweites_token(&app).await;
+
+    for name in ["doh", "dohle2", "ohle", "*"] {
+        let (status, body) = post_mit_token(
+            &app,
+            "/api/v1/users/@me/relationships",
+            &a,
+            json!({"username": name}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
+    }
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "DoHlE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn eine_anfrage_an_sich_selbst_gibt_400_und_nennt_das_feld() {
+    // 400 und nicht 404: dass es den Nutzer gibt, weiss der Aufrufer — er
+    // ist es selbst.
+    let app = app();
+    let a = mit_token(&app).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/relationships",
+        &a,
+        json!({"username": "kraehe"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["field"], "user_id", "{body}");
+}
+
+#[tokio::test]
+async fn die_beziehungspfade_brauchen_ein_token() {
+    let app = app();
+    let id = "123";
+    for (methode, pfad) in [
+        ("GET", "/api/v1/users/@me/relationships".to_owned()),
+        ("POST", "/api/v1/users/@me/relationships".to_owned()),
+        ("PUT", format!("/api/v1/users/@me/relationships/{id}")),
+        ("DELETE", format!("/api/v1/users/@me/relationships/{id}")),
+        ("PUT", format!("/api/v1/users/@me/blocks/{id}")),
+        ("DELETE", format!("/api/v1/users/@me/blocks/{id}")),
+    ] {
+        let (status, body) = anfrage(
+            &app,
+            Request::builder()
+                .method(methode)
+                .uri(&pfad)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"username": "dohle"}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}: {body}");
+    }
+}
+
+// ── Direktnachrichten ───────────────────────────────────────────────────
+
+/// `PATCH` mit Token und Koerper.
+async fn patch_mit_token(
+    app: &Router,
+    pfad: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("PATCH")
+            .uri(pfad)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+/// Legt einen weiteren Nutzer an und gibt sein Token zurueck.
+///
+/// `zweites_token` legt „dohle" fest; fuer einen Gruppenkanal braucht es
+/// einen dritten und vierten, und ein Name als Parameter ist weniger als
+/// drei fast gleiche Funktionen.
+async fn token_fuer(app: &Router, username: &str) -> String {
+    post(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "username": username,
+            "email": format!("{username}@example.com"),
+            "password": "korrekt pferd batterie",
+        }),
+    )
+    .await;
+    let (_, body) = post(
+        app,
+        "/api/v1/auth/login",
+        json!({"identifier": username, "password": "korrekt pferd batterie"}),
+    )
+    .await;
+    body["token"].as_str().unwrap().to_owned()
+}
+
+/// Macht zwei Nutzer ueber die REST-Pfade zu Freunden.
+///
+/// Ueber die Pfade und nicht am Speicher vorbei: eine Direktnachricht setzt
+/// eine Freundschaft voraus, und wenn die hier anders entstuende als im
+/// Betrieb, prueften diese Tests eine Voraussetzung, die es so nicht gibt.
+async fn befreunden(app: &Router, a: &str, b: &str, b_name: &str) {
+    let (status, body) = post_mit_token(
+        app,
+        "/api/v1/users/@me/relationships",
+        a,
+        json!({"username": b_name}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let a_id = eigene_id(app, a).await;
+    let (status, body) =
+        put_mit_token(app, &format!("/api/v1/users/@me/relationships/{a_id}"), b).await;
+    assert_eq!(status, StatusCode::OK, "{b_name}: {body}");
+}
+
+#[tokio::test]
+async fn ein_einzelkanal_ueber_die_rest_pfade() {
+    // Der ganze Weg: anlegen, auflisten, und die beiden Routen, die ein
+    // Kanal ohne Server **nicht** nimmt. `guild_id` fehlt in der Antwort,
+    // statt als "0" dazustehen -- eine ID, die wie eine gueltige aussieht,
+    // waere der Weg, auf dem ein Kanal unter dem Schluessel "0" in einer
+    // Kanalliste landet.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    befreunden(&app, &a, &b, "dohle").await;
+    let a_id = eigene_id(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+
+    let (status, kanal) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/channels",
+        &a,
+        json!({"recipient_id": b_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kanal}");
+    assert!(kanal.get("guild_id").is_none(), "{kanal}");
+    assert_eq!(kanal["kind"], "dm");
+    assert_eq!(kanal["name"], "");
+    // Snowflakes als Dezimalstrings, auch in der Teilnehmerliste.
+    let teilnehmer: Vec<&str> = kanal["recipient_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(teilnehmer.contains(&a_id.as_str()), "{kanal}");
+    assert!(teilnehmer.contains(&b_id.as_str()), "{kanal}");
+    let kanal_id = kanal["id"].as_str().unwrap().to_owned();
+
+    // Idempotent, und auch von der anderen Seite aus: derselbe Kanal.
+    let (status, noch_mal) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/channels",
+        &b,
+        json!({"recipient_id": a_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{noch_mal}");
+    assert_eq!(noch_mal["id"], kanal_id);
+
+    // Beide finden ihn in ihrer Liste.
+    for token in [&a, &b] {
+        let (status, liste) = get_mit_token(
+            &app,
+            "/api/v1/users/@me/channels",
+            &format!("Bearer {token}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{liste}");
+        assert_eq!(liste.as_array().unwrap().len(), 1, "{liste}");
+        assert_eq!(liste[0]["id"], kanal_id);
+    }
+
+    // Umbenennen geht nicht: ein 1:1-Kanal hat keinen Namen.
+    let (status, body) = patch_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}"),
+        &a,
+        json!({"name": "mein Liebling"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["field"], "channel_id", "{body}");
+
+    // Und geloescht wird er auch nicht -- die Meldung sagt, was stattdessen
+    // gilt. 400 und nicht 500: der Client nimmt den falschen Weg, er macht
+    // technisch nichts falsch.
+    let (status, body) = delete_mit_token(&app, &format!("/api/v1/channels/{kanal_id}"), &a).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["field"], "channel_id", "{body}");
+    assert!(
+        body["detail"].as_str().unwrap().contains("recipients/@me"),
+        "{body}",
+    );
+}
+
+#[tokio::test]
+async fn ein_gruppenkanal_ueber_die_rest_pfade() {
+    // Dieselbe Route mit einer Liste statt einer ID, dazu Aufnehmen,
+    // Umbenennen und Verlassen.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let c = token_fuer(&app, "elster").await;
+    let d = token_fuer(&app, "rabe").await;
+    befreunden(&app, &a, &b, "dohle").await;
+    befreunden(&app, &a, &c, "elster").await;
+    befreunden(&app, &a, &d, "rabe").await;
+    let b_id = eigene_id(&app, &b).await;
+    let c_id = eigene_id(&app, &c).await;
+    let d_id = eigene_id(&app, &d).await;
+
+    let (status, kanal) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/channels",
+        &a,
+        json!({"recipient_ids": [b_id, c_id], "name": "Die Kraehen vom Dach"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kanal}");
+    assert_eq!(kanal["kind"], "group_dm");
+    assert_eq!(kanal["name"], "Die Kraehen vom Dach");
+    assert!(kanal.get("guild_id").is_none(), "{kanal}");
+    assert_eq!(kanal["recipient_ids"].as_array().unwrap().len(), 3);
+    let kanal_id = kanal["id"].as_str().unwrap().to_owned();
+
+    // Aufnehmen darf jeder Teilnehmer, und nur einen eigenen Freund: `d`
+    // ist ein Freund von `a` und nicht von `b`, also nimmt `a` ihn auf.
+    let (status, erweitert) = put_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/recipients/{d_id}"),
+        &a,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{erweitert}");
+    assert_eq!(erweitert["recipient_ids"].as_array().unwrap().len(), 4);
+
+    // Ein zweites Mal ist kein Fehler, auch von einem anderen Teilnehmer
+    // aus: `PUT` ist idempotent.
+    let (status, noch_mal) = put_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/recipients/{d_id}"),
+        &b,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{noch_mal}");
+    assert_eq!(noch_mal["recipient_ids"].as_array().unwrap().len(), 4);
+
+    // Der Gruppenname aendert sich auf demselben Pfad wie der eines
+    // Server-Kanals, hinter der Verzweigung an `guild_id`.
+    let (status, umbenannt) = patch_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}"),
+        &c,
+        json!({"name": "Die Kraehen"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{umbenannt}");
+    assert_eq!(umbenannt["name"], "Die Kraehen");
+
+    // Verlassen: danach ist der Kanal fuer `c` nicht mehr da, und jeder
+    // weitere Versuch gibt 404 -- wie fuer jeden anderen Fremden auch.
+    let (status, _) = delete_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/recipients/@me"),
+        &c,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, liste) =
+        get_mit_token(&app, "/api/v1/users/@me/channels", &format!("Bearer {c}")).await;
+    assert_eq!(liste.as_array().unwrap().len(), 0, "{liste}");
+    let (status, body) = patch_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}"),
+        &c,
+        json!({"name": "trotzdem"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn der_koerper_muss_genau_eines_der_beiden_felder_tragen() {
+    // Ein DTO mit zwei `Option`-Feldern, und der Handler verzweigt. Keines
+    // gesetzt ist keine Absicht, beide sind zwei -- in beiden Faellen 400
+    // mit dem Feldnamen, damit der Client weiss, welches er meinte.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    befreunden(&app, &a, &b, "dohle").await;
+    let b_id = eigene_id(&app, &b).await;
+
+    for koerper in [
+        json!({}),
+        json!({"name": "ohne Teilnehmer"}),
+        json!({"recipient_id": b_id, "recipient_ids": [b_id]}),
+    ] {
+        let (status, body) =
+            post_mit_token(&app, "/api/v1/users/@me/channels", &a, koerper.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{koerper}: {body}");
+        assert_eq!(body["field"], "recipient_id", "{koerper}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn ohne_freundschaft_gibt_der_rest_pfad_404() {
+    // Dieselbe Antwort wie bei einem unbekannten Nutzer, und mit demselben
+    // Text: wer blockiert wurde, soll es nicht an einer anderen Antwort
+    // merken, und dazu muessen beide Faelle ununterscheidbar sein.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweites_token(&app).await;
+    let b_id = eigene_id(&app, &b).await;
+
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/channels",
+        &a,
+        json!({"recipient_id": b_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let text_ohne_freundschaft = body["detail"].as_str().unwrap().to_owned();
+
+    // Und ein Nutzer, den es gar nicht gibt, gibt genau dasselbe.
+    let (status, body) = post_mit_token(
+        &app,
+        "/api/v1/users/@me/channels",
+        &a,
+        json!({"recipient_id": "123456789"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["detail"].as_str().unwrap(), text_ohne_freundschaft);
+}
+
+#[tokio::test]
+async fn die_dm_pfade_brauchen_ein_token() {
+    let app = app();
+    let id = "123";
+    for (methode, pfad) in [
+        ("GET", "/api/v1/users/@me/channels".to_owned()),
+        ("POST", "/api/v1/users/@me/channels".to_owned()),
+        ("PUT", format!("/api/v1/channels/{id}/recipients/{id}")),
+        ("DELETE", format!("/api/v1/channels/{id}/recipients/@me")),
+    ] {
+        let (status, body) = anfrage(
+            &app,
+            Request::builder()
+                .method(methode)
+                .uri(&pfad)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"recipient_id": id}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}: {body}");
+    }
+}
+
+// ── Pins, Erwaehnungen und Stummschalten ────────────────────────────────
+
+/// `PUT` mit Token **und** Koerper.
+///
+/// `put_mit_token` schickt keinen, und die Einstellungen eines Kanals
+/// brauchen einen. Zwei Hilfsfunktionen und nicht eine mit
+/// `Option<Value>`: ein `None` am Aufruf laese sich schlechter als der
+/// andere Name.
+async fn put_mit_token_und_koerper(
+    app: &Router,
+    pfad: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("PUT")
+            .uri(pfad)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn eine_nachricht_zeigt_erwaehnungen_als_dezimalstrings_und_pinned_immer() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let ich = eigene_id(&app, &token).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+
+    // Ohne Erwaehnung: eine **leere Liste** und nicht `null`, und `pinned`
+    // steht da, obwohl es `false` ist. Beides ist die Entscheidung an
+    // `MessageBody`, und sie ist hier geprueft: ein weggelassenes Feld
+    // waere im erzeugten TypeScript-Typ `undefined`.
+    let (status, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &token,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{m}");
+    assert_eq!(m["mentions"], json!([]), "{m}");
+    assert_eq!(m["pinned"], json!(false), "{m}");
+
+    // Mit Erwaehnung: Dezimalstrings, wie jede ID in dieser API.
+    let (status, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &token,
+        json!({"content": format!("hallo <@{ich}>")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{m}");
+    assert_eq!(m["mentions"], json!([ich]), "{m}");
+    assert!(m["mentions"][0].is_string(), "{m}");
+    assert!(m["mentions"][0].as_str().unwrap().parse::<u64>().is_ok());
+}
+
+#[tokio::test]
+async fn pins_ueber_die_rest_pfade() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+
+    let (_, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &token,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    let nachricht = m["id"].as_str().unwrap().to_owned();
+
+    // Am Anfang leer.
+    let (status, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste, json!([]), "{liste}");
+
+    // Anpinnen gibt die Nachricht mit gesetztem Feld.
+    let (status, gepinnt) = put_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins/{nachricht}"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{gepinnt}");
+    assert_eq!(gepinnt["pinned"], json!(true), "{gepinnt}");
+    assert_eq!(gepinnt["id"], json!(nachricht));
+
+    let (_, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(liste.as_array().unwrap().len(), 1, "{liste}");
+    assert_eq!(liste[0]["id"], json!(nachricht));
+
+    // Und der Verlauf zeigt denselben Zustand: eine Quelle.
+    let (_, verlauf) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(verlauf[0]["pinned"], json!(true), "{verlauf}");
+
+    // Loesen gibt 204 und nicht die Nachricht: der Client hat sie.
+    let (status, _) = delete_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins/{nachricht}"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(liste, json!([]), "{liste}");
+}
+
+#[tokio::test]
+async fn eine_nachricht_aus_einem_fremden_kanal_gibt_auf_dem_pin_pfad_404() {
+    // Derselbe Fall wie im Dienst, hier noch einmal ueber die Route: der
+    // Kanal im Pfad ist keine Zierde. 404 und nicht 400 — dass die
+    // Nachricht woanders liegt, waere die Auskunft, dass es sie gibt.
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde, mein) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, anderer) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde}/channels"),
+        &token,
+        json!({"name": "woanders"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{anderer}");
+    let anderer = anderer["id"].as_str().unwrap().to_owned();
+
+    let (_, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{anderer}/messages"),
+        &token,
+        json!({"content": "woanders"}),
+    )
+    .await;
+    let nachricht = m["id"].as_str().unwrap().to_owned();
+
+    let (status, fehler) = put_mit_token(
+        &app,
+        &format!("/api/v1/channels/{mein}/pins/{nachricht}"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{fehler}");
+
+    // Und nichts ist gepinnt, in keinem der beiden Kanaele.
+    for k in [&mein, &anderer] {
+        let (_, liste) = get_mit_token(
+            &app,
+            &format!("/api/v1/channels/{k}/pins"),
+            &format!("Bearer {token}"),
+        )
+        .await;
+        assert_eq!(liste, json!([]), "{liste}");
+    }
+}
+
+#[tokio::test]
+async fn ein_fremder_kommt_ueber_die_pin_pfade_nicht_an_den_kanal() {
+    // 404 und nicht 403, wie ueberall: ein 403 auf einen Kanal, den es
+    // gibt, verraet, dass es ihn gibt.
+    let app = app();
+    let token = mit_token(&app).await;
+    let fremd = zweiter_nutzer(&app).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+    let (_, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &token,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    let nachricht = m["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins"),
+        &format!("Bearer {fremd}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = put_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/pins/{nachricht}"),
+        &fremd,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn kanaleinstellungen_ueber_die_rest_pfade() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+
+    // Am Anfang ist nichts stumm. Die Liste ist eine Liste von IDs und
+    // nicht von Objekten — die Begruendung steht am Handler.
+    let (status, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/channel-settings",
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste, json!([]), "{liste}");
+
+    // Stummschalten gibt zurueck, was danach gilt — ohne die eigene ID,
+    // denn das ist der Anfragende.
+    let (status, gesetzt) = put_mit_token_und_koerper(
+        &app,
+        &format!("/api/v1/channels/{kanal}/settings"),
+        &token,
+        json!({"muted": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{gesetzt}");
+    assert_eq!(gesetzt["muted"], json!(true), "{gesetzt}");
+    assert_eq!(gesetzt["channel_id"], json!(kanal), "{gesetzt}");
+    assert!(gesetzt["user_id"].is_null(), "{gesetzt}");
+
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/channel-settings",
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(liste, json!([kanal]), "{liste}");
+    assert!(liste[0].is_string(), "IDs sind Dezimalstrings: {liste}");
+
+    // Idempotent, und wieder laut nimmt die ID aus der Liste.
+    put_mit_token_und_koerper(
+        &app,
+        &format!("/api/v1/channels/{kanal}/settings"),
+        &token,
+        json!({"muted": true}),
+    )
+    .await;
+    let (_, laut) = put_mit_token_und_koerper(
+        &app,
+        &format!("/api/v1/channels/{kanal}/settings"),
+        &token,
+        json!({"muted": false}),
+    )
+    .await;
+    assert_eq!(laut["muted"], json!(false), "{laut}");
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/channel-settings",
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(liste, json!([]), "{liste}");
+}
+
+#[tokio::test]
+async fn ein_fremder_kann_einen_kanal_nicht_stummschalten() {
+    // Sonst waere "stummgeschaltet, ja/nein" eine Auskunft darueber, ob der
+    // Kanal ueberhaupt existiert.
+    let app = app();
+    let token = mit_token(&app).await;
+    let fremd = zweiter_nutzer(&app).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, fehler) = put_mit_token_und_koerper(
+        &app,
+        &format!("/api/v1/channels/{kanal}/settings"),
+        &fremd,
+        json!({"muted": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{fehler}");
+
+    let (_, liste) = get_mit_token(
+        &app,
+        "/api/v1/users/@me/channel-settings",
+        &format!("Bearer {fremd}"),
+    )
+    .await;
+    assert_eq!(liste, json!([]), "{liste}");
+}
+
+#[tokio::test]
+async fn die_pin_und_einstellungspfade_brauchen_ein_token() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal) = gilde_mit_kanal(&app, &token).await;
+    let (_, m) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal}/messages"),
+        &token,
+        json!({"content": "hallo"}),
+    )
+    .await;
+    let nachricht = m["id"].as_str().unwrap().to_owned();
+
+    for pfad in [
+        format!("/api/v1/channels/{kanal}/pins"),
+        "/api/v1/users/@me/channel-settings".to_owned(),
+    ] {
+        let (status, _) = anfrage(
+            &app,
+            Request::builder().uri(&pfad).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{pfad}");
+    }
+
+    for (methode, pfad) in [
+        ("PUT", format!("/api/v1/channels/{kanal}/pins/{nachricht}")),
+        (
+            "DELETE",
+            format!("/api/v1/channels/{kanal}/pins/{nachricht}"),
+        ),
+        ("PUT", format!("/api/v1/channels/{kanal}/settings")),
+    ] {
+        let (status, _) = anfrage(
+            &app,
+            Request::builder()
+                .method(methode)
+                .uri(&pfad)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"muted": true}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}");
+    }
 }

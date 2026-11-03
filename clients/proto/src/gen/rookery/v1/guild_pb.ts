@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQikAEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYiaAoEUm9sZRIKCgJpZBgBIAEoBhIQCghndWlsZF9pZBgCIAEoBhIMCgRuYW1lGAMgASgJEg0KBWNvbG9yGAQgASgNEhAKCHBvc2l0aW9uGAUgASgFEhMKC3Blcm1pc3Npb25zGAYgASgGIoIBChNQZXJtaXNzaW9uT3ZlcndyaXRlEhIKCmNoYW5uZWxfaWQYASABKAYSJwoEa2luZBgCIAEoDjIZLnJvb2tlcnkudjEuT3ZlcndyaXRlS2luZBIRCgl0YXJnZXRfaWQYAyABKAYSDQoFYWxsb3cYBCABKAYSDAoEZGVueRgFIAEoBiIqCgpSb2xlRGVsZXRlEhAKCGd1aWxkX2lkGAEgASgGEgoKAmlkGAIgASgGIkIKC01lbWJlclJvbGVzEhAKCGd1aWxkX2lkGAEgASgGEg8KB3VzZXJfaWQYAiABKAYSEAoIcm9sZV9pZHMYAyADKAYibgoRQ2hhbm5lbE92ZXJ3cml0ZXMSEAoIZ3VpbGRfaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIzCgpvdmVyd3JpdGVzGAMgAygLMh8ucm9va2VyeS52MS5QZXJtaXNzaW9uT3ZlcndyaXRlKlcKC0NoYW5uZWxLaW5kEhUKEUNIQU5ORUxfS0lORF9URVhUEAASFgoSQ0hBTk5FTF9LSU5EX1ZPSUNFEAISGQoVQ0hBTk5FTF9LSU5EX0NBVEVHT1JZEAQqvQQKClBlcm1pc3Npb24SGgoWUEVSTUlTU0lPTl9VTlNQRUNJRklFRBAAEhsKF1BFUk1JU1NJT05fTUFOQUdFX0dVSUxEEAESGwoXUEVSTUlTU0lPTl9NQU5BR0VfUk9MRVMQAhIeChpQRVJNSVNTSU9OX01BTkFHRV9DSEFOTkVMUxAEEhsKF1BFUk1JU1NJT05fS0lDS19NRU1CRVJTEAgSGgoWUEVSTUlTU0lPTl9CQU5fTUVNQkVSUxAQEhsKF1BFUk1JU1NJT05fVklFV19DSEFOTkVMECASHAoYUEVSTUlTU0lPTl9TRU5EX01FU1NBR0VTEEASHwoaUEVSTUlTU0lPTl9NQU5BR0VfTUVTU0FHRVMQgAESHAoXUEVSTUlTU0lPTl9BVFRBQ0hfRklMRVMQgAISGwoWUEVSTUlTU0lPTl9FTUJFRF9MSU5LUxCABBIdChhQRVJNSVNTSU9OX0FERF9SRUFDVElPTlMQgAgSFQoQUEVSTUlTU0lPTl9TUEVBSxCAEBIVChBQRVJNSVNTSU9OX1ZJREVPEIAgEhsKFlBFUk1JU1NJT05fU0NSRUVOU0hBUkUQgEASHQoXUEVSTUlTU0lPTl9NT1ZFX01FTUJFUlMQgIABEh0KF1BFUk1JU1NJT05fTVVURV9NRU1CRVJTEICAAhIhChtQRVJNSVNTSU9OX1BSSU9SSVRZX1NQRUFLRVIQgIAEEh4KGFBFUk1JU1NJT05fQURNSU5JU1RSQVRPUhCAgAgqYwoNT3ZlcndyaXRlS2luZBIeChpPVkVSV1JJVEVfS0lORF9VTlNQRUNJRklFRBAAEhcKE09WRVJXUklURV9LSU5EX1JPTEUQARIZChVPVkVSV1JJVEVfS0lORF9NRU1CRVIQAkJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiI6ChVDaGFubmVsU2V0dGluZ3NVcGRhdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhINCgVtdXRlZBgCIAEoCCJoCgRSb2xlEgoKAmlkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEgwKBG5hbWUYAyABKAkSDQoFY29sb3IYBCABKA0SEAoIcG9zaXRpb24YBSABKAUSEwoLcGVybWlzc2lvbnMYBiABKAYiggEKE1Blcm1pc3Npb25PdmVyd3JpdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhInCgRraW5kGAIgASgOMhkucm9va2VyeS52MS5PdmVyd3JpdGVLaW5kEhEKCXRhcmdldF9pZBgDIAEoBhINCgVhbGxvdxgEIAEoBhIMCgRkZW55GAUgASgGIioKClJvbGVEZWxldGUSEAoIZ3VpbGRfaWQYASABKAYSCgoCaWQYAiABKAYiQgoLTWVtYmVyUm9sZXMSEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIQCghyb2xlX2lkcxgDIAMoBiJuChFDaGFubmVsT3ZlcndyaXRlcxIQCghndWlsZF9pZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEjMKCm92ZXJ3cml0ZXMYAyADKAsyHy5yb29rZXJ5LnYxLlBlcm1pc3Npb25PdmVyd3JpdGUqhwEKC0NoYW5uZWxLaW5kEhUKEUNIQU5ORUxfS0lORF9URVhUEAASEwoPQ0hBTk5FTF9LSU5EX0RNEAESFgoSQ0hBTk5FTF9LSU5EX1ZPSUNFEAISGQoVQ0hBTk5FTF9LSU5EX0dST1VQX0RNEAMSGQoVQ0hBTk5FTF9LSU5EX0NBVEVHT1JZEAQqvQQKClBlcm1pc3Npb24SGgoWUEVSTUlTU0lPTl9VTlNQRUNJRklFRBAAEhsKF1BFUk1JU1NJT05fTUFOQUdFX0dVSUxEEAESGwoXUEVSTUlTU0lPTl9NQU5BR0VfUk9MRVMQAhIeChpQRVJNSVNTSU9OX01BTkFHRV9DSEFOTkVMUxAEEhsKF1BFUk1JU1NJT05fS0lDS19NRU1CRVJTEAgSGgoWUEVSTUlTU0lPTl9CQU5fTUVNQkVSUxAQEhsKF1BFUk1JU1NJT05fVklFV19DSEFOTkVMECASHAoYUEVSTUlTU0lPTl9TRU5EX01FU1NBR0VTEEASHwoaUEVSTUlTU0lPTl9NQU5BR0VfTUVTU0FHRVMQgAESHAoXUEVSTUlTU0lPTl9BVFRBQ0hfRklMRVMQgAISGwoWUEVSTUlTU0lPTl9FTUJFRF9MSU5LUxCABBIdChhQRVJNSVNTSU9OX0FERF9SRUFDVElPTlMQgAgSFQoQUEVSTUlTU0lPTl9TUEVBSxCAEBIVChBQRVJNSVNTSU9OX1ZJREVPEIAgEhsKFlBFUk1JU1NJT05fU0NSRUVOU0hBUkUQgEASHQoXUEVSTUlTU0lPTl9NT1ZFX01FTUJFUlMQgIABEh0KF1BFUk1JU1NJT05fTVVURV9NRU1CRVJTEICAAhIhChtQRVJNSVNTSU9OX1BSSU9SSVRZX1NQRUFLRVIQgIAEEh4KGFBFUk1JU1NJT05fQURNSU5JU1RSQVRPUhCAgAgqYwoNT3ZlcndyaXRlS2luZBIeChpPVkVSV1JJVEVfS0lORF9VTlNQRUNJRklFRBAAEhcKE09WRVJXUklURV9LSU5EX1JPTEUQARIZChVPVkVSV1JJVEVfS0lORF9NRU1CRVIQAkJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
@@ -108,11 +108,24 @@ export const GuildMemberSchema: GenMessage<GuildMember> = /*@__PURE__*/
   messageDesc(file_rookery_v1_guild, 1);
 
 /**
- * Ein Kanal innerhalb einer Gilde.
+ * Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
  *
- * `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
- * Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
- * eine Fehlerquelle.
+ * **`guild_id` 0 heisst: kein Server.** Direktnachrichten sind Kanaele ohne
+ * Gilde, kein eigener Nachrichtentyp.
+ *
+ * Warum 0 und nicht `optional`: eine Snowflake ist nie 0, weil sie immer
+ * einen Zeitanteil traegt — dieselbe Konvention traegt in dieser Nachricht
+ * schon `parent_id` (siehe Feld 7) und `eltern()` in
+ * crates/rookery-bus/src/delivery.rs. `optional` waere drahtkompatibel,
+ * aber eine zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+ *
+ * Die verworfene Alternative ist ein eigener Typ `DmChannel`: er kostet
+ * mehr, als er spart. Jeder Weg, der an einer `channel_id` haengt, muesste
+ * zwei Varianten fuehren — Nachrichtenspeicher, `GET /channels/{id}/
+ * messages`, Pins, Stummschalten, der offene Kanal im Client-Zustand —, und
+ * eine Nachricht muesste wissen, in welcher Tabelle ihr Kanal liegt. Das
+ * leere Feld wird **einmal** bezahlt, hier auf der Typebene; zwei Typen
+ * wuerden an jeder Aufrufstelle bezahlt.
  *
  * @generated from message rookery.v1.Channel
  */
@@ -163,6 +176,18 @@ export type Channel = Message<"rookery.v1.Channel"> & {
    * @generated from field: fixed64 parent_id = 7;
    */
   parentId: bigint;
+
+  /**
+   * Die Teilnehmer eines Kanals ohne Server. Bei einem Kanal in einer Gilde
+   * ist die Liste **leer**, und das ist kein unerfuelltes Versprechen,
+   * sondern die Aussage: dieser Kanal hat keine eigenen Teilnehmer — er hat
+   * die Mitglieder seines Servers.
+   *
+   * Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
+   *
+   * @generated from field: repeated fixed64 recipient_ids = 8;
+   */
+  recipientIds: bigint[];
 };
 
 /**
@@ -171,6 +196,60 @@ export type Channel = Message<"rookery.v1.Channel"> & {
  */
 export const ChannelSchema: GenMessage<Channel> = /*@__PURE__*/
   messageDesc(file_rookery_v1_guild, 2);
+
+/**
+ * Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
+ * sich geaendert.
+ *
+ * Kein Feld an `Channel`, und das ist die Entscheidung dahinter: eine
+ * Stummschaltung gehoert dem Nutzer und nicht dem Kanal. Stuende sie am
+ * Kanal, muesste jeder Leser von `Channel` wissen, fuer wen das Feld gilt --
+ * und in der Kanalliste eines Servers gilt es fuer den Anfragenden, im
+ * Ereignis an eine Gilde fuer niemanden.
+ *
+ * Die Datei ist guild.proto, weil `Channel` hier steht: die Nachricht ist
+ * die persoenliche Sicht auf genau diesen Kanal und haengt an ihm. Die
+ * verworfene Alternative war eine eigene Datei im Ton von
+ * relationship.proto -- dort war sie richtig, weil eine Freundschaft zu
+ * Gilde, Kanal und Nachricht gleich weit entfernt ist; hier waere sie eine
+ * Datei fuer zwei Felder neben dem Typ, auf den sie zeigt.
+ *
+ * **`user_id` steht nicht dabei.** Dieses Ereignis geht nur an den Nutzer
+ * selbst, je als eigenes `Envelope::to_user`, und niemals an eine Gilde --
+ * dass eine Stummschaltung allen Mitgliedern eines Servers zugestellt
+ * wuerde, waere eine Preisgabe ohne Zweck. Die ID des Empfaengers steht
+ * damit schon im Subject (`user.<id>`), und sie zusaetzlich in die Nutzlast
+ * zu legen hiesse, dem Nutzer seine eigene ID zurueckzuschicken.
+ *
+ * @generated from message rookery.v1.ChannelSettingsUpdate
+ */
+export type ChannelSettingsUpdate = Message<"rookery.v1.ChannelSettingsUpdate"> & {
+  /**
+   * @generated from field: fixed64 channel_id = 1;
+   */
+  channelId: bigint;
+
+  /**
+   * Ob dieser Kanal fuer diesen Nutzer stummgeschaltet ist.
+   *
+   * Heute ist das eine **gespeicherte Einstellung und sonst nichts**: es
+   * gibt keine Push-Benachrichtigungen (push_tokens steht im Zielschema,
+   * nicht im Code) und keine Ungelesen-Zaehler, also gibt es nichts, was
+   * sie unterdruecken koennte. Was sie bewirkt, bewirkt der Client: er
+   * stellt den Kanal leiser dar. Das steht hier, damit es niemand fuer
+   * mehr haelt.
+   *
+   * @generated from field: bool muted = 2;
+   */
+  muted: boolean;
+};
+
+/**
+ * Describes the message rookery.v1.ChannelSettingsUpdate.
+ * Use `create(ChannelSettingsUpdateSchema)` to create a new message.
+ */
+export const ChannelSettingsUpdateSchema: GenMessage<ChannelSettingsUpdate> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 3);
 
 /**
  * Eine Rolle einer Gilde.
@@ -227,7 +306,7 @@ export type Role = Message<"rookery.v1.Role"> & {
  * Use `create(RoleSchema)` to create a new message.
  */
 export const RoleSchema: GenMessage<Role> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 3);
+  messageDesc(file_rookery_v1_guild, 4);
 
 /**
  * Was ein Kanal gegenueber der Gildenebene zusaetzlich erlaubt oder verbietet.
@@ -271,7 +350,7 @@ export type PermissionOverwrite = Message<"rookery.v1.PermissionOverwrite"> & {
  * Use `create(PermissionOverwriteSchema)` to create a new message.
  */
 export const PermissionOverwriteSchema: GenMessage<PermissionOverwrite> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 4);
+  messageDesc(file_rookery_v1_guild, 5);
 
 /**
  * Eine Rolle ist verschwunden. Nur die beiden IDs, weil der Client nach dem
@@ -296,7 +375,7 @@ export type RoleDelete = Message<"rookery.v1.RoleDelete"> & {
  * Use `create(RoleDeleteSchema)` to create a new message.
  */
 export const RoleDeleteSchema: GenMessage<RoleDelete> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 5);
+  messageDesc(file_rookery_v1_guild, 6);
 
 /**
  * Die Rollen eines Mitglieds, **vollstaendig**.
@@ -331,7 +410,7 @@ export type MemberRoles = Message<"rookery.v1.MemberRoles"> & {
  * Use `create(MemberRolesSchema)` to create a new message.
  */
 export const MemberRolesSchema: GenMessage<MemberRoles> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 6);
+  messageDesc(file_rookery_v1_guild, 7);
 
 /**
  * Die Ueberschreibungen eines Kanals, **vollstaendig**. Aus demselben Grund
@@ -365,13 +444,18 @@ export type ChannelOverwrites = Message<"rookery.v1.ChannelOverwrites"> & {
  * Use `create(ChannelOverwritesSchema)` to create a new message.
  */
 export const ChannelOverwritesSchema: GenMessage<ChannelOverwrites> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 7);
+  messageDesc(file_rookery_v1_guild, 8);
 
 /**
  * Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
- * damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
- * nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
- * den jeweiligen Funktionen und behalten dann diese Nummern.
+ * damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
+ * Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
+ * Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit den jeweiligen
+ * Funktionen und behalten dann diese Nummern.
+ *
+ * 1 und 3 waren die einzigen beiden Luecken, die dieser Kommentar nicht
+ * erklaert hat. Jetzt sind sie erklaert: es sind dieselben Zahlen wie bei
+ * Discord, und die Luecken waren dafuer da.
  *
  * @generated from enum rookery.v1.ChannelKind
  */
@@ -382,9 +466,24 @@ export enum ChannelKind {
   TEXT = 0,
 
   /**
+   * 1:1-Direktnachricht. Ein Kanal ohne Server, mit genau zwei Teilnehmern.
+   *
+   * @generated from enum value: CHANNEL_KIND_DM = 1;
+   */
+  DM = 1,
+
+  /**
    * @generated from enum value: CHANNEL_KIND_VOICE = 2;
    */
   VOICE = 2,
+
+  /**
+   * Gruppen-Direktnachricht. Ein Kanal ohne Server, mit mehreren
+   * Teilnehmern und einem Namen, der fehlen darf.
+   *
+   * @generated from enum value: CHANNEL_KIND_GROUP_DM = 3;
+   */
+  GROUP_DM = 3,
 
   /**
    * @generated from enum value: CHANNEL_KIND_CATEGORY = 4;

@@ -592,6 +592,35 @@ const fn sicht(event: &v1::dispatch::Event) -> Sicht {
         E::PresenceUpdate(_) | E::GuildCreate(_) | E::GuildUpdate(_) | E::GuildDelete(_) => {
             Sicht::Egal
         }
+        // Ein Pin passiert **in** einem Kanal. Bei einem Server-Kanal geht er
+        // auf dessen Kanal-Subject, also genau wie `MessageCreate` -- und
+        // genau wie dort darf er nur durch, wenn der Kanal sichtbar ist.
+        // Ungefiltert waere er die Auskunft, dass es in diesem Server einen
+        // Kanal mit dieser ID gibt und darin eine Nachricht mit jener, an
+        // einen Nutzer, der den Kanal nicht sehen darf.
+        //
+        // Bei einem Kanal **ohne** Server kommt er als Lieferung an einen
+        // einzelnen Nutzer und ist in [`Sitzung::durchlaesst`] schon vor
+        // dieser Funktion durch: dort ist der Empfaengerkreis die Erlaubnis.
+        E::MessagePinUpdate(p) => Sicht::Kanal(Snowflake::from_raw(p.channel_id)),
+        // Die fuenf, die **nur** ueber `user.<id>` gehen: zwei Kanaele ohne
+        // Server, zwei Beziehungen, eine persoenliche Einstellung. Keines
+        // kann auf einem Gilden-Subject ankommen -- eine Direktnachricht und
+        // eine Freundschaft haben keinen Server, und eine Stummschaltung geht
+        // nur an den, der sie gesetzt hat. `Sicht::Egal` ist darum nicht
+        // „ungeprueft", sondern die Feststellung, dass die Pruefung dieser
+        // Funktion auf sie nicht anwendbar ist: es gibt keinen Server, dessen
+        // Ueberschreibungen zaehlen koennten, und der Dienst hat beim
+        // Verteilen entschieden, wer sie bekommt.
+        //
+        // Kaeme eines davon doch auf einem Gilden-Subject an, waere das ein
+        // Fehler beim Verteilen und nicht hier; `subject::tests` in
+        // `rookery-bus` haelt fest, dass es nicht passiert.
+        E::DmChannelCreate(_)
+        | E::DmChannelUpdate(_)
+        | E::RelationshipUpdate(_)
+        | E::RelationshipDelete(_)
+        | E::ChannelSettingsUpdate(_) => Sicht::Egal,
     }
 }
 
@@ -738,10 +767,14 @@ impl Sitzung {
     /// was er nicht deckt.
     async fn durchlaesst(&mut self, geliefert: &Delivery) -> Result<bool, Error> {
         // Ein Ereignis an einen einzelnen Nutzer ist an **diesen** Nutzer
-        // gerichtet; der Empfaengerkreis ist die Erlaubnis. Es gibt dort
-        // heute keinen Kanalinhalt (Direktnachrichten sind ein eigener
-        // Schritt), und waere er da, haengt er an keinem Server, dessen
-        // Ueberschreibungen zaehlen koennten.
+        // gerichtet; der Empfaengerkreis ist die Erlaubnis. Seit den
+        // Direktnachrichten traegt es dort auch Kanalinhalt -- eine Nachricht
+        // aus einem Kanal ohne Server kommt als je eine Lieferung an jeden
+        // Teilnehmer. Gefiltert wird sie trotzdem nicht, und das ist kein
+        // Versehen: so ein Kanal haengt an keinem Server, dessen
+        // Ueberschreibungen zaehlen koennten, und wer kein Teilnehmer ist,
+        // bekommt die Lieferung gar nicht -- `Chat::send_message` verteilt an
+        // die Teilnehmerliste und an niemanden sonst.
         let Audience::Guild(server_id) = geliefert.audience else {
             return Ok(true);
         };

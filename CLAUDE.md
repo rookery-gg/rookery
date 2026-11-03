@@ -118,8 +118,8 @@ nacherzählt. Deutsch. Keine Emoji.
 ## Was es noch nicht gibt
 
 Einladungen, Moderation (Kick, Ban, Timeout), Bearbeiten und Löschen von
-Nachrichten, Reaktionen, Anhänge an Nachrichten, Direktnachrichten, Suche,
-Ungelesen-Zähler, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
+Nachrichten, Reaktionen, Anhänge an Nachrichten, Suche, Ungelesen-Zähler,
+Anwesenheit, Passkeys, E-Mail-Bestätigung, Ratelimits, Sprache und Video.
 Wer eines dieser Themen anfasst, prüft zuerst
 `rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist begründet.
 
@@ -133,9 +133,46 @@ anlegt — im Client, im Gateway, irgendwo —, baut die Lücke ein, die
 dieses Rechtesystem gerade geschlossen hat. Geprüft werden heute
 `manage_guild`, `manage_channels`, `manage_roles`, `view_channel` und
 `send_messages`; die übrigen Rechte sind definiert, aber es gibt noch
-keine Handlung, die sie bewacht. Einen Rechte-Cache gibt es nicht, die Sprachrechte haben
-keine Übertragung. `rookery-docs/docs/10-featureliste.md` Abschnitt 3
-sagt es im Einzelnen.
+keine Handlung, die sie bewacht. Ein Pin hängt heute nur an
+`view_channel`; dass in einem Server `manage_messages` davorgehörte, ist
+eine benannte Lücke und steht an `Chat::pin_message`. Einen Rechte-Cache
+gibt es nicht, die Sprachrechte haben keine Übertragung.
+`rookery-docs/docs/10-featureliste.md` Abschnitt 3 sagt es im Einzelnen.
+
+## Freunde und Direktnachrichten
+
+Es **gibt** sie, und mit ihnen ein Kanal **ohne** Server:
+`Channel.guild_id` ist `Option<Snowflake>`. Wer `Channel` liest, muss den
+Fall kennen; die Begründung steht an der Struktur und in
+`proto/rookery/v1/guild.proto`. Drei Regeln, damit die Null nicht doch
+noch als Server-ID weiterläuft:
+
+- **Rust** sagt `Option`, der **Draht** sagt `0`, **JSON** lässt das Feld
+  weg, **PostgreSQL** sagt `NULL`. Umgerechnet wird je Richtung an genau
+  einer Stelle: `delivery::server` hinaus, `channel_from_row` und
+  `message_from_row` herein.
+- Der Zugang zu einem Kanal hängt an einer von zwei Fragen, nie an beiden:
+  Server-Kanal → Mitgliedschaft im Server **und** die Rechnung aus Rollen
+  und Überschreibungen, Kanal ohne Server → Teilnahme an diesem Kanal, und
+  die Rechte sind dort die feste Menge `Permissions::OHNE_SERVER`. Beides
+  steht in `Chat::kanalzugang`, und nirgends sonst.
+- Verteilt wird ein Server-Kanal mit **einem** Umschlag an
+  `guild.<id>.channel.<id>`, ein Kanal ohne Server mit **je einem** an
+  `user.<id>`. Das Gateway bleibt davon unberührt: es folgt dem eigenen
+  Nutzer ohnehin seit dem IDENTIFY.
+
+Eine Freundschaft sind **zwei** Zeilen, eine je Richtung, jede mit der
+Sicht ihres Besitzers. Eine Anfrage geht an einen **exakten**
+Benutzernamen; es gibt keine Suche, und das ist eine Entscheidung — eine
+Namenssuche macht jeden Nutzer auffindbar. Ein unbekannter Name und ein
+Block antworten gleich.
+
+Noch nicht da: Anwesenheit (der Reiter „Online" sagt das hin, statt alle
+Freunde als online zu zeigen), Anrufe in Direktnachrichten (hängt an
+Schritt 4), ein Gruppenbild, eine Auswahlliste zum Schreiben von
+Erwähnungen (gelesen werden sie), und eine Stummschaltung, die mehr tut
+als eine Zeile zu speichern — es gibt nichts, was sie unterdrücken
+könnte.
 
 ## Datei-Uploads
 

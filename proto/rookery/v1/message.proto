@@ -8,6 +8,13 @@ enum MessageKind {
   MESSAGE_KIND_UNSPECIFIED = 0;
   MESSAGE_KIND_DEFAULT = 1;
   MESSAGE_KIND_MEMBER_JOIN = 2;
+  // "X hat eine Nachricht angepinnt". **Der Dienst erzeugt sie nicht.**
+  // Systemnachrichten haben in diesem Projekt keinen Schreibpfad: sie
+  // tragen keinen Nutzertext, brauchen also einen Autor, der kein Nutzer
+  // ist, und eine Darstellung, die der Client aus kind statt aus content
+  // baut. Beides gibt es nicht, und eine halbe Systemnachricht waere eine
+  // Zusage ohne Deckung. Das Ereignis MessagePinUpdate reicht fuer das,
+  // was ein Pin dem Client sagen muss.
   MESSAGE_KIND_PIN = 3;
   MESSAGE_KIND_CALL = 4;
   MESSAGE_KIND_BRIDGED = 5;
@@ -58,6 +65,34 @@ message Reaction {
   bool me = 3;
 }
 
+// Eine Nachricht ist angepinnt oder geloest worden.
+//
+// Eigene Nachricht und keine volle `Message`: geaendert hat sich **ein Bit**,
+// und eine ganze Nachricht zu schicken waere die Zusage, dass jedes Feld
+// darin aktuell ist -- derselbe Grund, aus dem `GuildUpdate` nicht `Guild`
+// ist. Der Client setzt MESSAGE_FLAG_PINNED an der Nachricht, die er schon
+// hat, und laedt die Pin-Liste nur, wenn er sie anzeigt.
+//
+// Die Datei ist message.proto und nicht gateway.proto, wo MessageDelete und
+// ReactionUpdate stehen: ein Pin ist eine Eigenschaft der Nachricht, und
+// Message.flags traegt ihn (Feld 7, MESSAGE_FLAG_PINNED). Die beiden dort
+// stehen bei den Gateway-Ereignissen, weil sie **nur** als Ereignis
+// vorkommen; dieses hier hat sein Gegenstueck im Nachrichtenmodell selbst.
+//
+// Die **Gilde** steht nicht dabei. Sie steckt bei einem Server-Kanal schon
+// im Subject (`guild.<id>.channel.<id>`), und bei einem Kanal ohne Server
+// gibt es sie nicht -- ein Feld dafuer waere dort eine 0, also genau die
+// Null-Server-ID, gegen die dieser ganze Schritt gebaut ist. Welchen Kanal
+// es betrifft, steht in `channel_id`, und das ist, was der Client braucht.
+message MessagePinUpdate {
+  fixed64 message_id = 1;
+  fixed64 channel_id = 2;
+  // true = angepinnt, false = geloest. Zwei Ereignisse daraus zu machen
+  // waere derselbe Vorgang unter zwei Namen -- ReactionUpdate.added macht
+  // es aus demselben Grund so.
+  bool pinned = 3;
+}
+
 message Message {
   fixed64 id = 1;
   fixed64 channel_id = 2;
@@ -73,7 +108,20 @@ message Message {
   fixed64 reply_to = 9;
   fixed64 thread_id = 10;
   fixed64 webhook_id = 11;
+  // Die erwaehnten Nutzer, in der Reihenfolge ihres Auftretens im Text und
+  // ohne Doppelte. Der Dienst liest sie beim Schreiben aus `content`: die
+  // Form ist `<@` + Dezimalzahl + `>`, wie bei Discord.
+  //
+  // **Nicht geprueft wird, ob die ID ueberhaupt ein Nutzer ist oder Zugang
+  // zu diesem Kanal hat.** Das waere je Erwaehnung eine Abfrage, und sie
+  // kaufte nichts: eine Erwaehnung, die ins Leere zeigt, zeigt ins Leere,
+  // und der Client stellt sie dann als ID dar. Eine bewusste Luecke, kein
+  // Versehen.
   repeated fixed64 mentions = 12;
+  // **Bleibt leer.** Rollen gibt es in diesem Projekt noch nicht, und
+  // `@everyone` ist kein Name, sondern ein Recht -- beides gehoert dem
+  // Schritt mit den Rollen und Rechten. Ein Feld, das der Dienst heute
+  // fuellen wuerde, waere eine Zusage ohne Deckung.
   repeated fixed64 mention_roles = 13;
   repeated Attachment attachments = 14;
   repeated Embed embeds = 15;

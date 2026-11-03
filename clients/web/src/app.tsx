@@ -1,10 +1,11 @@
-// Die Huelle: Gildenleiste, Kanalliste, Kanal.
+// Die Huelle: Gildenleiste, zweite Spalte, Kanal.
 //
-// Drei Spalten, wie man es erwartet. Was hier auffaellt und kein
-// Versehen ist: neben dem eigenen Namen steht bei fremden Nachrichten
-// nur eine gekuerzte ID. Es gibt noch keinen Endpunkt, der zu einer
-// Nutzer-ID einen Namen liefert, und erfundene Namen waeren schlimmer
-// als sichtbare Luecken.
+// Drei Spalten, wie man es erwartet. Die **zweite** gibt es seit den
+// Direktnachrichten in zwei Ausfuehrungen: die Kanalliste eines Servers
+// und die Liste der Gespraeche. Welche steht, entscheidet `offen.gilde`
+// -- `null` heisst "kein Server offen", und dann sind die
+// Direktnachrichten zu sehen. Ein eigenes Feld fuer die Ansicht waere ein
+// zweiter Zustand, der mit diesem auseinanderlaufen kann.
 
 import {
   BILD_ARTEN,
@@ -21,6 +22,9 @@ import { Permission } from "@rookery/proto";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { Anmeldung } from "./anmeldung";
+import { Direktspalte, Freunde } from "./direkt";
+import { meldung, Spaltenfuss } from "./gemeinsam";
+import { Kanalkopf } from "./kopf";
 import { Nachrichten } from "./nachrichten";
 import { Rollen } from "./rollen";
 import { sitzung, useSpeicher } from "./sitzung";
@@ -35,6 +39,7 @@ const SERVER_VERWALTEN = BigInt(Permission.MANAGE_GUILD);
 
 export function App() {
   const nutzer = useSpeicher((z) => z.nutzer);
+  const offen = useSpeicher((z) => z.offen);
   const [geprueft, setGeprueft] = useState(false);
 
   useEffect(() => {
@@ -45,13 +50,26 @@ export function App() {
   if (!geprueft) return <main className="tor"><p className="leise">…</p></main>;
   if (nutzer === null) return <Anmeldung />;
 
+  // Kein Server und kein Kanal offen: das ist die Freundesliste. Es ist
+  // nicht derselbe Fall wie "kein Kanal offen" in einem Server -- dort
+  // fehlt etwas (die Vorlage `leer` legt keinen Kanal an), hier ist es
+  // der Ort, an dem man steht.
+  const beiFreunden = offen.gilde === null && offen.kanal === null;
+
   return (
     <div className="huelle">
       <Gildenleiste />
-      <Kanalspalte />
+      {offen.gilde === null ? <Direktspalte /> : <Kanalspalte />}
       <section className="kanal">
-        <Nachrichten />
-        <Verfassen />
+        {beiFreunden ? (
+          <Freunde />
+        ) : (
+          <>
+            <Kanalkopf />
+            <Nachrichten />
+            <Verfassen />
+          </>
+        )}
       </section>
       <Zustandszeile />
     </div>
@@ -75,6 +93,16 @@ function Gildenleiste() {
     // lassen; die faellt mit dem zwanzigsten Server um.
     <>
       <nav className="gilden">
+        {/* Der Weg zu den Direktnachrichten, oben und nicht unten: sie
+            sind kein Server, aber sie stehen in derselben Leiste, weil
+            sie dieselbe Frage beantworten -- wohin als Naechstes. */}
+        <button
+          className={offen === null ? "gilde heim offen" : "gilde heim"}
+          title="Direktnachrichten"
+          onClick={() => sitzung.speicher.getState().oeffnen(null, null)}
+        >
+          @
+        </button>
         {folge.map((id) => {
           const gilde = gilden[id];
           if (gilde === undefined) return null;
@@ -321,8 +349,15 @@ function Kanalspalte() {
     z.offen.gilde === null ? KEINE_RECHTE : (z.rechte[z.offen.gilde] ?? KEINE_RECHTE),
   );
 
-  const gilde = offen.gilde === null ? undefined : gilden[offen.gilde];
-  const liste = offen.gilde === null ? [] : (kanaele[offen.gilde] ?? []);
+  // Eine eigene Konstante und nicht `offen.gilde` an jeder Stelle: so
+  // verengt der Uebersetzer den Typ einmal und behaelt die Verengung auch
+  // im Rueckruf des Knopfes. Die Spalte zeigt nur Kanaele **eines Servers**
+  // -- `kanaele` ist nach Server geschluesselt, und ein Kanal ohne Server
+  // steht dort nicht. Darum ist der Server dieser Kanaele der offene und
+  // nicht `k.guild_id`, das seit den Direktnachrichten fehlen darf.
+  const server = offen.gilde;
+  const gilde = server === null ? undefined : gilden[server];
+  const liste = server === null ? [] : (kanaele[server] ?? []);
 
   const [neu, setNeu] = useState(false);
   const [einstellungen, setEinstellungen] = useState(false);
@@ -406,7 +441,16 @@ function Kanalspalte() {
             <li key={k.id}>
               <button
                 className={k.id === offen.kanal ? "offen" : ""}
-                onClick={() => void sitzung.kanalOeffnen(k.guild_id, k.id)}
+                onClick={() => {
+                  // `server` und nicht `k.guild_id`: diese Spalte zeigt die
+                  // Kanaele des offenen Servers, und seit es Kanaele ohne
+                  // Server gibt, darf `k.guild_id` fehlen. Der Abbruch ist
+                  // unerreichbar, solange `liste` nur bei einem offenen
+                  // Server gefuellt ist -- aber er steht hier, damit die
+                  // Verengung im Rueckruf nicht von dieser Annahme lebt.
+                  if (server === null) return;
+                  void sitzung.kanalOeffnen(server, k.id);
+                }}
               >
                 <span className="raute">#</span>
                 {k.name}
@@ -436,12 +480,7 @@ function Kanalspalte() {
           </button>
         )
       ) : null}
-      <footer>
-        <span title={nutzer?.id}>{nutzer?.display_name}</span>
-        <button className="flach" onClick={() => void sitzung.abmelden()}>
-          abmelden
-        </button>
-      </footer>
+      <Spaltenfuss />
     </aside>
   );
 }
@@ -562,18 +601,6 @@ function Zustandszeile() {
       {text}
     </div>
   );
-}
-
-/**
- * Der Satz, der dem Nutzer gezeigt wird.
- *
- * Gezeigt wird nur, was fuer Menschen gemeint ist: die Problemmeldung des
- * Servers und die Pruefung im Client. Der Text eines beliebigen Wurfs --
- * ein `TypeError` aus `fetch`, wenn das Netz weg ist -- ist englisch und
- * technisch; dafuer steht der Ersatz.
- */
-function meldung(e: unknown, ersatz: string): string {
-  return istApiFehler(e) || istClientFehler(e) ? e.message : ersatz;
 }
 
 /** Zwei Zeichen fuer die Gildenleiste: Anfangsbuchstaben der Woerter. */

@@ -3,12 +3,22 @@ syntax = "proto3";
 package rookery.v1;
 
 // Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
-// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
-// nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
-// den jeweiligen Funktionen und behalten dann diese Nummern.
+// damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
+// Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
+// Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit den jeweiligen
+// Funktionen und behalten dann diese Nummern.
+//
+// 1 und 3 waren die einzigen beiden Luecken, die dieser Kommentar nicht
+// erklaert hat. Jetzt sind sie erklaert: es sind dieselben Zahlen wie bei
+// Discord, und die Luecken waren dafuer da.
 enum ChannelKind {
   CHANNEL_KIND_TEXT = 0;
+  // 1:1-Direktnachricht. Ein Kanal ohne Server, mit genau zwei Teilnehmern.
+  CHANNEL_KIND_DM = 1;
   CHANNEL_KIND_VOICE = 2;
+  // Gruppen-Direktnachricht. Ein Kanal ohne Server, mit mehreren
+  // Teilnehmern und einem Namen, der fehlen darf.
+  CHANNEL_KIND_GROUP_DM = 3;
   CHANNEL_KIND_CATEGORY = 4;
 }
 
@@ -47,11 +57,24 @@ message GuildMember {
   uint64 joined_at_ms = 3;
 }
 
-// Ein Kanal innerhalb einer Gilde.
+// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
 //
-// `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
-// Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
-// eine Fehlerquelle.
+// **`guild_id` 0 heisst: kein Server.** Direktnachrichten sind Kanaele ohne
+// Gilde, kein eigener Nachrichtentyp.
+//
+// Warum 0 und nicht `optional`: eine Snowflake ist nie 0, weil sie immer
+// einen Zeitanteil traegt — dieselbe Konvention traegt in dieser Nachricht
+// schon `parent_id` (siehe Feld 7) und `eltern()` in
+// crates/rookery-bus/src/delivery.rs. `optional` waere drahtkompatibel,
+// aber eine zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+//
+// Die verworfene Alternative ist ein eigener Typ `DmChannel`: er kostet
+// mehr, als er spart. Jeder Weg, der an einer `channel_id` haengt, muesste
+// zwei Varianten fuehren — Nachrichtenspeicher, `GET /channels/{id}/
+// messages`, Pins, Stummschalten, der offene Kanal im Client-Zustand —, und
+// eine Nachricht muesste wissen, in welcher Tabelle ihr Kanal liegt. Das
+// leere Feld wird **einmal** bezahlt, hier auf der Typebene; zwei Typen
+// wuerden an jeder Aufrufstelle bezahlt.
 message Channel {
   fixed64 id = 1;
   fixed64 guild_id = 2;
@@ -69,6 +92,48 @@ message Channel {
   // Die uebergeordnete Kategorie; 0, wenn keiner. Eine Kategorie in einer
   // Kategorie wird serverseitig abgelehnt.
   fixed64 parent_id = 7;
+  // Die Teilnehmer eines Kanals ohne Server. Bei einem Kanal in einer Gilde
+  // ist die Liste **leer**, und das ist kein unerfuelltes Versprechen,
+  // sondern die Aussage: dieser Kanal hat keine eigenen Teilnehmer — er hat
+  // die Mitglieder seines Servers.
+  //
+  // Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
+  repeated fixed64 recipient_ids = 8;
+}
+
+// Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
+// sich geaendert.
+//
+// Kein Feld an `Channel`, und das ist die Entscheidung dahinter: eine
+// Stummschaltung gehoert dem Nutzer und nicht dem Kanal. Stuende sie am
+// Kanal, muesste jeder Leser von `Channel` wissen, fuer wen das Feld gilt --
+// und in der Kanalliste eines Servers gilt es fuer den Anfragenden, im
+// Ereignis an eine Gilde fuer niemanden.
+//
+// Die Datei ist guild.proto, weil `Channel` hier steht: die Nachricht ist
+// die persoenliche Sicht auf genau diesen Kanal und haengt an ihm. Die
+// verworfene Alternative war eine eigene Datei im Ton von
+// relationship.proto -- dort war sie richtig, weil eine Freundschaft zu
+// Gilde, Kanal und Nachricht gleich weit entfernt ist; hier waere sie eine
+// Datei fuer zwei Felder neben dem Typ, auf den sie zeigt.
+//
+// **`user_id` steht nicht dabei.** Dieses Ereignis geht nur an den Nutzer
+// selbst, je als eigenes `Envelope::to_user`, und niemals an eine Gilde --
+// dass eine Stummschaltung allen Mitgliedern eines Servers zugestellt
+// wuerde, waere eine Preisgabe ohne Zweck. Die ID des Empfaengers steht
+// damit schon im Subject (`user.<id>`), und sie zusaetzlich in die Nutzlast
+// zu legen hiesse, dem Nutzer seine eigene ID zurueckzuschicken.
+message ChannelSettingsUpdate {
+  fixed64 channel_id = 1;
+  // Ob dieser Kanal fuer diesen Nutzer stummgeschaltet ist.
+  //
+  // Heute ist das eine **gespeicherte Einstellung und sonst nichts**: es
+  // gibt keine Push-Benachrichtigungen (push_tokens steht im Zielschema,
+  // nicht im Code) und keine Ungelesen-Zaehler, also gibt es nichts, was
+  // sie unterdruecken koennte. Was sie bewirkt, bewirkt der Client: er
+  // stellt den Kanal leiser dar. Das steht hier, damit es niemand fuer
+  // mehr haelt.
+  bool muted = 2;
 }
 
 // Ein Recht ist ein Bit. Die Werte sind Bitmasken und nicht Indizes —

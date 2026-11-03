@@ -11,18 +11,20 @@ use rookery_chat::model::{
     Page, RolePatch, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
 };
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+    ChannelStore as _, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
+    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore, MessageStore as _,
 };
 use rookery_chat::{
     guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
-    OverwriteKind, Permissions, RecordedEvents, Role, Stores,
+    Message, OverwriteKind, Permissions, RecordedEvents, Role, Stores,
 };
 use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
 
 /// Ein Dienst mit frischem Speicher, dazu die Mitschrift seiner Ereignisse.
 fn chat() -> (Chat, Arc<RecordedEvents>) {
-    chat_mit_dateien().0
+    let (chat, events, _, _, _) = chat_mit_speichern();
+    (chat, events)
 }
 
 /// Wie [`chat`], gibt aber auch den Dateispeicher heraus.
@@ -30,21 +32,59 @@ fn chat() -> (Chat, Arc<RecordedEvents>) {
 /// Den brauchen die Tests zu Logo und Banner: ob eine abgewiesene Anfrage
 /// eine Datei abgelegt hat, steht nicht am Fehler, sondern im Speicher.
 fn chat_mit_dateien() -> ((Chat, Arc<RecordedEvents>), Arc<MemoryFileStore>) {
+    let (chat, events, _, _, dateien) = chat_mit_speichern();
+    ((chat, events), dateien)
+}
+
+/// Derselbe Dienst, aber mit den Speichern in der Hand.
+///
+/// Fuer die Tests zu Kanaelen ohne Server: es gibt noch keinen Weg, einen
+/// anzulegen — `create_channel` lehnt die Arten ausdruecklich ab —, also
+/// wird er direkt in den Speicher gelegt. Damit prueft der Test den Zugang
+/// und nicht einen Anlegepfad, den es noch nicht gibt.
+fn chat_mit_speichern() -> (
+    Chat,
+    Arc<RecordedEvents>,
+    Arc<MemoryChannelStore>,
+    Arc<MemoryMessageStore>,
+    Arc<MemoryFileStore>,
+) {
     let events = Arc::new(RecordedEvents::new());
+    let channels = Arc::new(MemoryChannelStore::new());
+    let messages = Arc::new(MemoryMessageStore::new());
     let dateispeicher = Arc::new(MemoryFileStore::new());
     let chat = Chat::new(
         Stores {
             guilds: Arc::new(MemoryGuildStore::new()),
-            channels: Arc::new(MemoryChannelStore::new()),
-            messages: Arc::new(MemoryMessageStore::new()),
+            channels: Arc::clone(&channels) as Arc<dyn rookery_chat::store::ChannelStore>,
+            messages: Arc::clone(&messages) as Arc<dyn rookery_chat::store::MessageStore>,
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
+            // Freundschaften spielen in dieser Datei keine Rolle; sie haben
+            // ihre eigene, `freunde.rs`.
+            relationships: Arc::new(MemoryRelationshipStore::new()),
         },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),
     );
-    ((chat, events), dateispeicher)
+    (chat, events, channels, messages, dateispeicher)
+}
+
+/// Ein Kanal ohne Server mit genau diesen Teilnehmern.
+fn dm(id: Snowflake, teilnehmer: &[Snowflake]) -> Channel {
+    Channel {
+        id,
+        guild_id: None,
+        kind: ChannelKind::Dm,
+        // Ein 1:1-Kanal hat keinen Namen; die Beschriftung baut der Client
+        // aus den Teilnehmern.
+        name: String::new(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        recipients: teilnehmer.to_vec(),
+    }
 }
 
 /// Die Kanalfelder, die fast jeder Test braucht: Name und Position, kein
@@ -292,7 +332,11 @@ async fn nachricht_schreiben_und_wiederfinden() {
         .await
         .unwrap();
     assert_eq!(m.content, "hallo Welt");
-    assert_eq!(m.guild_id, gilde.id, "die Gilde wird aus dem Kanal gelesen");
+    assert_eq!(
+        m.guild_id,
+        Some(gilde.id),
+        "die Gilde wird aus dem Kanal gelesen"
+    );
     assert_eq!(m.author_id, a);
     assert_eq!(m.created_at_ms(), m.id.timestamp_ms());
 
@@ -1432,6 +1476,125 @@ async fn jede_rollenaenderung_erzeugt_ihr_ereignis() {
 
     assert!(events.is_empty(), "kein Schreibvorgang verteilt doppelt");
 }
+
+#[tokio::test]
+async fn ein_kanal_ohne_server_entsteht_nicht_in_einem_server() {
+    // Die Arten gibt es im Modell und auf dem Draht, und die Zugangspruefung
+    // kennt sie — aber ueber die Server-Routen entsteht nur ein Kanal **in
+    // einem Server**. Ein `POST /guilds/{id}/channels` mit `"kind": "dm"`
+    // waere ein Kanal mit Server und der Art Direktnachricht, also keines
+    // von beidem richtig.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    for kind in [ChannelKind::Dm, ChannelKind::GroupDm] {
+        let err = chat
+            .create_channel(gilde.id, a, kind, &attrs("heimlich", 0))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{kind:?}");
+        assert_eq!(err.to_problem().field.as_deref(), Some("kind"), "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn die_kanalliste_eines_servers_zeigt_keinen_kanal_ohne_server() {
+    // Die Falle, um die es bei der ganzen Uebung geht: eine fehlende
+    // Server-ID, die als 0 weiterlaeuft und den Kanal in die Liste eines
+    // Servers haengt, den es nicht gibt. `for_guild` filtert auf
+    // `Some(guild_id)`, und hier steht, dass das geprueft ist.
+    let (chat, _, channels, _, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    channels.insert(dm(nutzer(50), &[a, b])).await.unwrap();
+
+    let liste = chat.channels(gilde.id, a).await.unwrap();
+    assert_eq!(liste.len(), 1, "nur der Kanal aus der Gilde");
+    assert_eq!(liste[0].guild_id, Some(gilde.id));
+    assert!(
+        liste.iter().all(|c| c.guild_id.is_some()),
+        "kein Kanal ohne Server in der Liste eines Servers",
+    );
+    // Und der Kanal ohne Server steht trotzdem im Speicher — er ist nicht
+    // weg, er gehoert nur nicht in diese Liste.
+    assert!(channels.by_id(nutzer(50)).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn ein_nichtteilnehmer_sieht_einen_kanal_ohne_server_nicht_einmal() {
+    // 404 und nicht 403, aus demselben Grund wie bei einer Gilde — hier
+    // sogar dringender: wer nicht teilnimmt, soll nicht einmal erfahren,
+    // dass zwei Leute miteinander schreiben.
+    let (chat, _, channels, _, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let fremd = nutzer(3);
+    let kanal = nutzer(50);
+    channels.insert(dm(kanal, &[a, b])).await.unwrap();
+
+    for status in [
+        chat.channel_by_id(kanal, fremd).await.unwrap_err().status(),
+        chat.messages(kanal, fremd, Page::newest(10))
+            .await
+            .unwrap_err()
+            .status(),
+        chat.send_message(kanal, fremd, "hallo", "")
+            .await
+            .unwrap_err()
+            .status(),
+    ] {
+        assert_eq!(status.as_u16(), 404);
+    }
+}
+
+#[tokio::test]
+async fn ein_teilnehmer_kommt_an_den_kanal_und_an_seine_nachrichten() {
+    let (chat, _, channels, messages, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let kanal = nutzer(50);
+    channels.insert(dm(kanal, &[a, b])).await.unwrap();
+
+    // Die Nachricht kommt direkt in den Speicher: dieser Test prueft den
+    // **Zugang** zu Kanal und Verlauf, und der soll nicht daran haengen,
+    // dass der Schreibpfad funktioniert. Den prueft `direktnachrichten.rs`.
+    let m = messages
+        .insert(Message {
+            id: nutzer(60),
+            channel_id: kanal,
+            guild_id: None,
+            author_id: a,
+            content: "hallo".to_owned(),
+            nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(m.guild_id, None, "eine Nachricht im DM hat keinen Server");
+
+    for wer in [a, b] {
+        let gelesen = chat.channel_by_id(kanal, wer).await.unwrap();
+        assert_eq!(gelesen.id, kanal);
+        assert_eq!(gelesen.guild_id, None);
+        assert_eq!(gelesen.recipients, vec![a, b], "{wer}");
+        assert_eq!(
+            chat.messages(kanal, wer, Page::newest(10)).await.unwrap(),
+            vec![m.clone()],
+            "{wer}",
+        );
+    }
+}
+
+// Dass in einen Kanal ohne Server geschrieben **wird** und die Nachricht an
+// jeden Teilnehmer geht, prueft `direktnachrichten.rs`. Hier stand dafuer
+// ein Test, der die Luecke festhielt: `send_message` gab einen 500, weil es
+// das Verteilen je Teilnehmer nicht gab. Die Luecke ist geschlossen, und ein
+// Test auf den Fehler von damals waere jetzt ein Test auf das Gegenteil der
+// Zusage.
 
 #[tokio::test]
 async fn mehr_als_ein_ereignis_je_schreibvorgang_gibt_es_nicht() {

@@ -6,7 +6,14 @@
 // schickt, Shift+Enter bricht die Zeile um -- und eine ehrliche
 // Fehlermeldung, wenn der Server ablehnt.
 
-import { hat, istApiFehler, KEINE_RECHTE } from "@rookery/client-core";
+import {
+  direktbeschriftung,
+  hat,
+  istApiFehler,
+  istOhneServer,
+  KEINE_RECHTE,
+  offenerKanal,
+} from "@rookery/client-core";
 import { Permission } from "@rookery/proto";
 import { useState, type KeyboardEvent } from "react";
 
@@ -16,12 +23,17 @@ const SENDEN = BigInt(Permission.SEND_MESSAGES);
 
 export function Verfassen() {
   const kanal = useSpeicher((z) => z.offen.kanal);
-  const kanaele = useSpeicher((z) => z.kanaele);
-  const offen = useSpeicher((z) => z.offen.gilde);
+  const offener = useSpeicher(offenerKanal);
+  const leute = useSpeicher((z) => z.leute);
+  const ich = useSpeicher((z) => z.nutzer);
   // Die Rechte **im Kanal**, mit den Ueberschreibungen gerechnet, so wie
   // der Server sie geschickt hat (`channels/{id}/permissions/@me`).
   // Fehlt der Eintrag, ist er noch nicht gefragt -- dann gilt die
   // Serverebene, und das Feld bleibt eher offen als zu Unrecht gesperrt.
+  //
+  // In einem Kanal **ohne Server** gibt es keine Serverebene, auf die man
+  // zurueckfallen koennte: dort steht im Eintrag die feste Menge, die ein
+  // Teilnehmer hat, und `SEND_MESSAGES` ist darin.
   const rechte = useSpeicher((z) => {
     const kanal = z.offen.kanal;
     if (kanal !== null) {
@@ -33,10 +45,23 @@ export function Verfassen() {
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
 
+  // Die Anrede nennt, wohin es geht. Ein Kanal ohne Server hat keinen
+  // Namen, der danebenstehen koennte -- darum derselbe Weg zur
+  // Beschriftung wie in der Spalte und im Kopf.
+  //
+  // Eine Erwaehnung schreibt man heute als `<@ID>`. Es gibt **keine**
+  // Auswahlliste dafuer, und das hat einen Grund: die braeuchte die
+  // Mitglieder eines Servers, und die Liste dazu gehoert dem Schritt mit
+  // den Rollen (`GET /api/v1/guilds/{id}/members`) -- in diesem Zweig gibt
+  // es sie nicht. Eine Auswahl, die nur in Direktnachrichten erschiene,
+  // waere ein Unterschied, der wie ein Fehler aussieht; also gibt es sie
+  // nirgends, bis es sie ueberall geben kann.
   const name =
-    offen === null || kanal === null
+    offener === undefined || ich === null
       ? null
-      : (kanaele[offen]?.find((k) => k.id === kanal)?.name ?? null);
+      : istOhneServer(offener)
+        ? direktbeschriftung(offener, ich.id, (id) => leute[id]?.display_name)
+        : `#${offener.name}`;
 
   // Gerechnet wird nicht: der Client liest, was der Server ausgewertet
   // hat. Eine zweite Auswertung hier liefe mit der ersten auseinander,
@@ -84,10 +109,10 @@ export function Verfassen() {
         value={text}
         disabled={gesperrt}
         placeholder={
-          kanal === null
+          kanal === null || name === null
             ? "Kein Kanal offen"
             : darfSenden
-              ? `Nachricht an #${name ?? "?"}`
+              ? `Nachricht an ${name}`
               : "Nachrichten senden fehlt"
         }
         onChange={(e) => setText(e.target.value)}

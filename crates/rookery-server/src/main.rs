@@ -32,7 +32,8 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, Use
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore, MemoryRoleStore,
+    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
+    MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, Stores};
 use rookery_core::{telemetry, Config};
@@ -91,6 +92,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                 messages: Arc::new(store.messages()),
                 roles: Arc::new(store.roles()),
                 overwrites: Arc::new(store.overwrites()),
+                relationships: Arc::new(store.relationships()),
             },
             Arc::new(store.files()),
         )
@@ -119,6 +121,7 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                 messages: Arc::new(MemoryMessageStore::new()),
                 roles: Arc::new(MemoryRoleStore::new()),
                 overwrites: Arc::new(MemoryOverwriteStore::new()),
+                relationships: Arc::new(MemoryRelationshipStore::new()),
             },
             Arc::new(MemoryFileStore::new()),
         )
@@ -141,7 +144,7 @@ where
     U: UserStore,
     S: SessionStore,
 {
-    // Die fuenf Speicher gehen an **einen** Aufrufer, den Chat-Dienst, und
+    // Die sechs Speicher gehen an **einen** Aufrufer, den Chat-Dienst, und
     // darum als Buendel durch bis zu ihm. Was das Gateway davon braucht,
     // bekommt es nicht hier, sondern als lesende Haelfte vom Dienst selbst
     // — siehe unten.

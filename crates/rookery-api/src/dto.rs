@@ -420,9 +420,17 @@ impl ChannelPermissionsBody {
 pub struct ChannelBody {
     /// Snowflake, als Dezimalstring.
     pub id: Snowflake,
-    /// Zu welcher Gilde.
-    pub guild_id: Snowflake,
-    /// Art des Kanals, klein geschrieben: `text`, `voice`, `category`.
+    /// Zu welcher Gilde. **Fehlt**, wenn der Kanal keinen Server hat.
+    ///
+    /// Kein `"guild_id": "0"` wie auf dem Draht: dort ist die Null
+    /// eindeutig, weil eine Snowflake nie 0 ist, in JSON saehe sie aber wie
+    /// eine gueltige ID aus — ein Client, der nicht nachdenkt, sortierte den
+    /// Kanal unter den Server mit der ID 0. Ein fehlendes Feld zwingt
+    /// TypeScript zur Fallunterscheidung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<Snowflake>,
+    /// Art des Kanals, klein geschrieben: `text`, `dm`, `voice`,
+    /// `group_dm`, `category`.
     ///
     /// Ein Name und keine Zahl, anders als auf der Leitung und in der
     /// Datenbank: in einem JSON-Koerper ist `"kind": 0` nicht lesbar, und die
@@ -439,6 +447,13 @@ pub struct ChannelBody {
     pub position: i32,
     /// Zeitpunkt der Erstellung, aus der ID gelesen.
     pub created_at_ms: u64,
+    /// Die Teilnehmer eines Kanals ohne Server; bei einem Server-Kanal leer.
+    ///
+    /// Der Name ist der der Draht-API und nicht `teilnehmer`: in einem DTO
+    /// ist der Feldname die Schnittstelle, und sie traegt die Begriffe des
+    /// Protokolls.
+    #[serde(default)]
+    pub recipient_ids: Vec<Snowflake>,
 }
 
 impl From<&rookery_chat::Channel> for ChannelBody {
@@ -452,6 +467,7 @@ impl From<&rookery_chat::Channel> for ChannelBody {
             parent_id: c.parent_id,
             position: c.position,
             created_at_ms: c.created_at_ms(),
+            recipient_ids: c.recipients.clone(),
         }
     }
 }
@@ -463,8 +479,10 @@ pub struct MessageBody {
     pub id: Snowflake,
     /// In welchem Kanal.
     pub channel_id: Snowflake,
-    /// Zu welcher Gilde.
-    pub guild_id: Snowflake,
+    /// Zu welcher Gilde. **Fehlt**, wenn der Kanal keinen Server hat — aus
+    /// demselben Grund wie bei [`ChannelBody::guild_id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<Snowflake>,
     /// Wer sie geschrieben hat.
     pub author_id: Snowflake,
     /// Der Text.
@@ -474,6 +492,44 @@ pub struct MessageBody {
     /// Die Kennung des Clients, nur wenn er eine gesetzt hat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
+    /// Die erwaehnten Nutzer, je als Dezimalstring, in der Reihenfolge ihres
+    /// Auftretens im Text und ohne Doppelte.
+    ///
+    /// **Immer da, notfalls leer** — und nicht wie `nonce` weggelassen, wenn
+    /// nichts drinsteht. Bei `nonce` ist das Fehlen die Aussage „der Client
+    /// hat keine gesetzt"; hier waere es dieselbe Aussage wie `[]`, also
+    /// zwei Formen fuer eine Sache. Dass eine leere Liste da ist und nicht
+    /// `null`, erspart jedem Leser das `?? []`.
+    ///
+    /// Der Name ist der der Draht-API (`mentions`) und nicht
+    /// `mention_ids`: in einem DTO ist der Feldname die Schnittstelle.
+    ///
+    /// Was hier **fehlt**: die Nutzer selbst, also Name und Anzeigename. Aus
+    /// demselben Grund, aus dem [`RelationshipBody`] sie nicht traegt — eine
+    /// zweite Quelle fuer dieselbe Tatsache. Ob die ID ueberhaupt zu einem
+    /// Nutzer gehoert, ist ausserdem nicht geprueft; die Begruendung steht
+    /// an `rookery_chat::mentions_in`.
+    #[serde(default)]
+    pub mentions: Vec<Snowflake>,
+    /// Ob die Nachricht in ihrem Kanal angepinnt ist.
+    ///
+    /// **Immer da, auch wenn `false`.** Das ist die Entscheidung gegen
+    /// `skip_serializing_if`, und sie geht anders aus als bei `guild_id`
+    /// und `nonce`: bei denen bedeutet das Fehlen etwas anderes als jeder
+    /// moegliche Wert („kein Server", „keine Kennung"), hier bedeutet es
+    /// genau `false`. Ein weggelassenes Feld waere im erzeugten
+    /// TypeScript-Typ `boolean | undefined`, und jede Lesestelle traege ein
+    /// `?? false` — fuer eine Ersparnis von rund zwanzig Byte in einer
+    /// Antwort, die der Nachrichtentext beherrscht.
+    ///
+    /// Auf dem Draht steht derselbe Pin als Bit `MESSAGE_FLAG_PINNED` in
+    /// `rookery.v1.Message.flags`. Hier ein eigenes Feld und keine
+    /// Bitmaske: eine Zahl, aus der ein JSON-Leser Bits holen muss, ist
+    /// keine REST-API — dieselbe Entscheidung wie bei
+    /// [`ChannelBody::kind`], das auf dem Draht eine Zahl ist und hier ein
+    /// Name.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl From<&rookery_chat::Message> for MessageBody {
@@ -486,6 +542,8 @@ impl From<&rookery_chat::Message> for MessageBody {
             content: m.content.clone(),
             created_at_ms: m.created_at_ms(),
             nonce: (!m.nonce.is_empty()).then(|| m.nonce.clone()),
+            mentions: m.mentions.clone(),
+            pinned: m.pinned,
         }
     }
 }
@@ -592,6 +650,144 @@ pub struct PasswordBody {
     pub old_password: String,
     /// Neues Passwort.
     pub new_password: String,
+}
+
+/// Eine Beziehung, wie sie die API zeigt.
+///
+/// Immer aus Sicht des Anfragenden: `user_id` ist er selbst, `other_id` der
+/// andere, und `state` ist **seine** Sicht. Eine Beziehung sind zwei Zeilen,
+/// eine je Richtung, und dies ist seine.
+///
+/// Was hier ausdruecklich **fehlt**, ist der Anzeigename des anderen. Den
+/// gibt `GET /api/v1/users/{user_id}`, und ihn hier ein zweites Mal zu
+/// serialisieren waere eine zweite Quelle fuer dieselbe Tatsache — mit der
+/// Folge, dass eine Namensaenderung in der Freundesliste anders aussieht als
+/// im Profil. Die Oberflaeche laedt die Nutzer, die sie anzeigt, und haelt
+/// sie an **einer** Stelle in ihrem Zustand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelationshipBody {
+    /// Wem die Zeile gehoert — der Anfragende selbst. Als Dezimalstring.
+    pub user_id: Snowflake,
+    /// Der andere. Als Dezimalstring.
+    pub other_id: Snowflake,
+    /// Der Zustand, klein geschrieben: `pending_outgoing`,
+    /// `pending_incoming`, `friend`, `blocked`.
+    ///
+    /// Ein Name und keine Zahl, aus demselben Grund wie bei
+    /// [`ChannelBody::kind`]: die Zahl ist die Drahtkodierung von Protobuf
+    /// und die der Spalte, nicht die der REST-API.
+    pub state: String,
+    /// Entstehung in Millisekunden seit der Unix-Epoche.
+    ///
+    /// Ein eigenes Feld und nicht aus der ID gelesen: eine Beziehung hat
+    /// keine eigene ID, sie ist das Paar.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Relationship> for RelationshipBody {
+    fn from(r: &rookery_chat::Relationship) -> Self {
+        Self {
+            user_id: r.user_id,
+            other_id: r.other_id,
+            state: r.state.as_name().to_owned(),
+            created_at_ms: r.created_at_ms,
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/users/@me/relationships`.
+///
+/// Ein **exakter** Benutzername und keine ID: wer jemanden anfragen will,
+/// kennt seinen Namen. Es gibt dazu ausdruecklich keine Suchroute — siehe
+/// den Kommentar am Handler.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRelationshipBody {
+    /// Der exakte Benutzername des anderen.
+    pub username: String,
+}
+
+/// Anfragekoerper von `POST /api/v1/users/@me/channels`.
+///
+/// **Ein** DTO fuer beide Faelle, mit `Option`-Feldern, und der Handler
+/// verzweigt: `{"recipient_id": "…"}` ist der 1:1-Kanal,
+/// `{"recipient_ids": ["…", "…"], "name": "…"}` die Gruppe. Genau **eines**
+/// von beidem muss gesetzt sein; sonst gibt es [`rookery_core::Error`] mit
+/// dem Feldnamen.
+///
+/// Warum eine Route und nicht zwei: es ist dieselbe Sache mit einer anderen
+/// Zahl von Teilnehmern. Zwei Routen waeren zwei Namen fuer einen Vorgang,
+/// und die Grenze zwischen ihnen laege genau dort, wo dieser Dienst sie
+/// ohnehin verschiebt — mit **einem** anderen in `recipient_ids` entsteht
+/// kein Gruppenkanal, sondern der 1:1-Kanal, weil ein Gruppenkanal mit zwei
+/// Teilnehmern ein zweiter Verlauf neben dem ersten waere. Discord macht es
+/// aus demselben Grund mit einer Route.
+///
+/// Das zweite Feld heisst `recipient_ids` und nicht `recipient_id` mit
+/// einer Liste darin: ein Feld, das einmal eine ID und einmal eine Liste
+/// traegt, muesste jeder Leser erst auf seinen Typ pruefen, und ein Client,
+/// der die Liste vergisst, legte stillschweigend den falschen Kanal an.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateDmChannelBody {
+    /// Der andere Teilnehmer eines 1:1-Kanals, als Dezimalstring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_id: Option<Snowflake>,
+    /// Die anderen Teilnehmer eines Gruppenkanals, je als Dezimalstring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_ids: Option<Vec<Snowflake>>,
+    /// Der Name des Gruppenkanals. Leer ist erlaubt und heisst: der Client
+    /// baut die Beschriftung aus den Teilnehmern. Bei einem 1:1-Kanal hat
+    /// das Feld keine Wirkung — der hat keinen Namen.
+    #[serde(default)]
+    pub name: String,
+}
+
+/// Die persoenlichen Einstellungen eines Nutzers zu **einem** Kanal.
+///
+/// Die Antwort von `PUT /api/v1/channels/{channel_id}/settings`: was nach dem
+/// Aufruf gilt. Der Nutzer steht nicht darin — es ist der Anfragende, und
+/// ihm seine eigene ID zurueckzuschicken sagt ihm nichts; dieselbe
+/// Entscheidung wie auf dem Draht an `rookery.v1.ChannelSettingsUpdate`.
+///
+/// `GET /api/v1/users/@me/channel-settings` antwortet **nicht** mit einer
+/// Liste davon, und das ist bewusst: dort sind nur die stummen Kanaele
+/// gespeichert, `muted` waere also in jeder Zeile `true` — ein Feld, das
+/// immer dasselbe sagt, ist schlechter als keines. Die Route gibt darum eine
+/// Liste von IDs. Zwei Formen fuer zwei Fragen: „was gilt hier jetzt" gegen
+/// „welche Kanaele sind stumm".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSettingsBody {
+    /// Fuer welchen Kanal, als Dezimalstring.
+    pub channel_id: Snowflake,
+    /// Ob der Kanal fuer den Anfragenden stummgeschaltet ist.
+    ///
+    /// Was das heute bewirkt, und was nicht, steht an
+    /// `rookery_chat::Chat::set_channel_muted`: es ist eine gespeicherte
+    /// Einstellung und sonst nichts — es gibt serverseitig keine
+    /// Benachrichtigung, die sie unterdruecken koennte.
+    pub muted: bool,
+}
+
+impl From<&rookery_chat::ChannelSettings> for ChannelSettingsBody {
+    fn from(s: &rookery_chat::ChannelSettings) -> Self {
+        Self {
+            channel_id: s.channel_id,
+            muted: s.muted,
+        }
+    }
+}
+
+/// Anfragekoerper von `PUT /api/v1/channels/{channel_id}/settings`.
+///
+/// Ein Feld, und kein `Option<bool>` mit „fehlt heisst: nicht aendern": bei
+/// genau einer Einstellung waere der leere Koerper ein Aufruf, der nichts
+/// tut, und `PUT` sagt ohnehin „so soll es danach sein" und nicht „aendere
+/// das hier". Kommt eine zweite Einstellung dazu, wird daraus ein `PATCH`
+/// mit `Option`-Feldern — und das ist dann eine sichtbare Aenderung der
+/// Route und kein stilles Umdeuten dieser.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct UpdateChannelSettingsBody {
+    /// Ob der Kanal stummgeschaltet sein soll.
+    pub muted: bool,
 }
 
 /// Eine Sitzung, wie sie die Geraeteliste zeigt.

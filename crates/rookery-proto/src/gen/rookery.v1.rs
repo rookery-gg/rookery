@@ -131,11 +131,24 @@ pub struct GuildMember {
     #[prost(uint64, tag="3")]
     pub joined_at_ms: u64,
 }
-/// Ein Kanal innerhalb einer Gilde.
+/// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
 ///
-/// `guild_id` ist heute immer gesetzt. Direktnachrichten sind Kanaele ohne
-/// Gilde — die gibt es noch nicht, und bis dahin waere ein leeres Feld nur
-/// eine Fehlerquelle.
+/// **`guild_id` 0 heisst: kein Server.** Direktnachrichten sind Kanaele ohne
+/// Gilde, kein eigener Nachrichtentyp.
+///
+/// Warum 0 und nicht `optional`: eine Snowflake ist nie 0, weil sie immer
+/// einen Zeitanteil traegt — dieselbe Konvention traegt in dieser Nachricht
+/// schon `parent_id` (siehe Feld 7) und `eltern()` in
+/// crates/rookery-bus/src/delivery.rs. `optional` waere drahtkompatibel,
+/// aber eine zweite Konvention fuer dieselbe Sache in derselben Nachricht.
+///
+/// Die verworfene Alternative ist ein eigener Typ `DmChannel`: er kostet
+/// mehr, als er spart. Jeder Weg, der an einer `channel_id` haengt, muesste
+/// zwei Varianten fuehren — Nachrichtenspeicher, `GET /channels/{id}/
+/// messages`, Pins, Stummschalten, der offene Kanal im Client-Zustand —, und
+/// eine Nachricht muesste wissen, in welcher Tabelle ihr Kanal liegt. Das
+/// leere Feld wird **einmal** bezahlt, hier auf der Typebene; zwei Typen
+/// wuerden an jeder Aufrufstelle bezahlt.
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Channel {
@@ -162,6 +175,52 @@ pub struct Channel {
     /// Kategorie wird serverseitig abgelehnt.
     #[prost(fixed64, tag="7")]
     pub parent_id: u64,
+    /// Die Teilnehmer eines Kanals ohne Server. Bei einem Kanal in einer Gilde
+    /// ist die Liste **leer**, und das ist kein unerfuelltes Versprechen,
+    /// sondern die Aussage: dieser Kanal hat keine eigenen Teilnehmer — er hat
+    /// die Mitglieder seines Servers.
+    ///
+    /// Neue Nummer, hinten angehaengt: 1 bis 7 bleiben, wo sie sind.
+    #[prost(fixed64, repeated, tag="8")]
+    pub recipient_ids: ::prost::alloc::vec::Vec<u64>,
+}
+/// Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
+/// sich geaendert.
+///
+/// Kein Feld an `Channel`, und das ist die Entscheidung dahinter: eine
+/// Stummschaltung gehoert dem Nutzer und nicht dem Kanal. Stuende sie am
+/// Kanal, muesste jeder Leser von `Channel` wissen, fuer wen das Feld gilt --
+/// und in der Kanalliste eines Servers gilt es fuer den Anfragenden, im
+/// Ereignis an eine Gilde fuer niemanden.
+///
+/// Die Datei ist guild.proto, weil `Channel` hier steht: die Nachricht ist
+/// die persoenliche Sicht auf genau diesen Kanal und haengt an ihm. Die
+/// verworfene Alternative war eine eigene Datei im Ton von
+/// relationship.proto -- dort war sie richtig, weil eine Freundschaft zu
+/// Gilde, Kanal und Nachricht gleich weit entfernt ist; hier waere sie eine
+/// Datei fuer zwei Felder neben dem Typ, auf den sie zeigt.
+///
+/// **`user_id` steht nicht dabei.** Dieses Ereignis geht nur an den Nutzer
+/// selbst, je als eigenes `Envelope::to_user`, und niemals an eine Gilde --
+/// dass eine Stummschaltung allen Mitgliedern eines Servers zugestellt
+/// wuerde, waere eine Preisgabe ohne Zweck. Die ID des Empfaengers steht
+/// damit schon im Subject (`user.<id>`), und sie zusaetzlich in die Nutzlast
+/// zu legen hiesse, dem Nutzer seine eigene ID zurueckzuschicken.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct ChannelSettingsUpdate {
+    #[prost(fixed64, tag="1")]
+    pub channel_id: u64,
+    /// Ob dieser Kanal fuer diesen Nutzer stummgeschaltet ist.
+    ///
+    /// Heute ist das eine **gespeicherte Einstellung und sonst nichts**: es
+    /// gibt keine Push-Benachrichtigungen (push_tokens steht im Zielschema,
+    /// nicht im Code) und keine Ungelesen-Zaehler, also gibt es nichts, was
+    /// sie unterdruecken koennte. Was sie bewirkt, bewirkt der Client: er
+    /// stellt den Kanal leiser dar. Das steht hier, damit es niemand fuer
+    /// mehr haelt.
+    #[prost(bool, tag="2")]
+    pub muted: bool,
 }
 /// Eine Rolle einer Gilde.
 ///
@@ -253,14 +312,24 @@ pub struct ChannelOverwrites {
     pub overwrites: ::prost::alloc::vec::Vec<PermissionOverwrite>,
 }
 /// Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und
-/// damit Drahtkodierung: 0 Text, 2 Sprache, 4 Kategorie. Die Luecken sind
-/// nicht zufaellig — 5 Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit
-/// den jeweiligen Funktionen und behalten dann diese Nummern.
+/// damit Drahtkodierung: 0 Text, 1 Direktnachricht, 2 Sprache, 3 Gruppen-
+/// Direktnachricht, 4 Kategorie. Die Luecken sind nicht zufaellig — 5
+/// Ankuendigung, 11 Thread, 13 Buehne, 15 Forum kommen mit den jeweiligen
+/// Funktionen und behalten dann diese Nummern.
+///
+/// 1 und 3 waren die einzigen beiden Luecken, die dieser Kommentar nicht
+/// erklaert hat. Jetzt sind sie erklaert: es sind dieselben Zahlen wie bei
+/// Discord, und die Luecken waren dafuer da.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum ChannelKind {
     Text = 0,
+    /// 1:1-Direktnachricht. Ein Kanal ohne Server, mit genau zwei Teilnehmern.
+    Dm = 1,
     Voice = 2,
+    /// Gruppen-Direktnachricht. Ein Kanal ohne Server, mit mehreren
+    /// Teilnehmern und einem Namen, der fehlen darf.
+    GroupDm = 3,
     Category = 4,
 }
 impl ChannelKind {
@@ -271,7 +340,9 @@ impl ChannelKind {
     pub fn as_str_name(&self) -> &'static str {
         match self {
             ChannelKind::Text => "CHANNEL_KIND_TEXT",
+            ChannelKind::Dm => "CHANNEL_KIND_DM",
             ChannelKind::Voice => "CHANNEL_KIND_VOICE",
+            ChannelKind::GroupDm => "CHANNEL_KIND_GROUP_DM",
             ChannelKind::Category => "CHANNEL_KIND_CATEGORY",
         }
     }
@@ -279,7 +350,9 @@ impl ChannelKind {
     pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
         match value {
             "CHANNEL_KIND_TEXT" => Some(Self::Text),
+            "CHANNEL_KIND_DM" => Some(Self::Dm),
             "CHANNEL_KIND_VOICE" => Some(Self::Voice),
+            "CHANNEL_KIND_GROUP_DM" => Some(Self::GroupDm),
             "CHANNEL_KIND_CATEGORY" => Some(Self::Category),
             _ => None,
         }
@@ -473,6 +546,38 @@ pub struct Reaction {
     #[prost(bool, tag="3")]
     pub me: bool,
 }
+/// Eine Nachricht ist angepinnt oder geloest worden.
+///
+/// Eigene Nachricht und keine volle `Message`: geaendert hat sich **ein Bit**,
+/// und eine ganze Nachricht zu schicken waere die Zusage, dass jedes Feld
+/// darin aktuell ist -- derselbe Grund, aus dem `GuildUpdate` nicht `Guild`
+/// ist. Der Client setzt MESSAGE_FLAG_PINNED an der Nachricht, die er schon
+/// hat, und laedt die Pin-Liste nur, wenn er sie anzeigt.
+///
+/// Die Datei ist message.proto und nicht gateway.proto, wo MessageDelete und
+/// ReactionUpdate stehen: ein Pin ist eine Eigenschaft der Nachricht, und
+/// Message.flags traegt ihn (Feld 7, MESSAGE_FLAG_PINNED). Die beiden dort
+/// stehen bei den Gateway-Ereignissen, weil sie **nur** als Ereignis
+/// vorkommen; dieses hier hat sein Gegenstueck im Nachrichtenmodell selbst.
+///
+/// Die **Gilde** steht nicht dabei. Sie steckt bei einem Server-Kanal schon
+/// im Subject (`guild.<id>.channel.<id>`), und bei einem Kanal ohne Server
+/// gibt es sie nicht -- ein Feld dafuer waere dort eine 0, also genau die
+/// Null-Server-ID, gegen die dieser ganze Schritt gebaut ist. Welchen Kanal
+/// es betrifft, steht in `channel_id`, und das ist, was der Client braucht.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct MessagePinUpdate {
+    #[prost(fixed64, tag="1")]
+    pub message_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub channel_id: u64,
+    /// true = angepinnt, false = geloest. Zwei Ereignisse daraus zu machen
+    /// waere derselbe Vorgang unter zwei Namen -- ReactionUpdate.added macht
+    /// es aus demselben Grund so.
+    #[prost(bool, tag="3")]
+    pub pinned: bool,
+}
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Message {
@@ -501,8 +606,21 @@ pub struct Message {
     pub thread_id: u64,
     #[prost(fixed64, tag="11")]
     pub webhook_id: u64,
+    /// Die erwaehnten Nutzer, in der Reihenfolge ihres Auftretens im Text und
+    /// ohne Doppelte. Der Dienst liest sie beim Schreiben aus `content`: die
+    /// Form ist `<@` + Dezimalzahl + `>`, wie bei Discord.
+    ///
+    /// **Nicht geprueft wird, ob die ID ueberhaupt ein Nutzer ist oder Zugang
+    /// zu diesem Kanal hat.** Das waere je Erwaehnung eine Abfrage, und sie
+    /// kaufte nichts: eine Erwaehnung, die ins Leere zeigt, zeigt ins Leere,
+    /// und der Client stellt sie dann als ID dar. Eine bewusste Luecke, kein
+    /// Versehen.
     #[prost(fixed64, repeated, tag="12")]
     pub mentions: ::prost::alloc::vec::Vec<u64>,
+    /// **Bleibt leer.** Rollen gibt es in diesem Projekt noch nicht, und
+    /// `@everyone` ist kein Name, sondern ein Recht -- beides gehoert dem
+    /// Schritt mit den Rollen und Rechten. Ein Feld, das der Dienst heute
+    /// fuellen wuerde, waere eine Zusage ohne Deckung.
     #[prost(fixed64, repeated, tag="13")]
     pub mention_roles: ::prost::alloc::vec::Vec<u64>,
     #[prost(message, repeated, tag="14")]
@@ -523,6 +641,13 @@ pub enum MessageKind {
     Unspecified = 0,
     Default = 1,
     MemberJoin = 2,
+    /// "X hat eine Nachricht angepinnt". **Der Dienst erzeugt sie nicht.**
+    /// Systemnachrichten haben in diesem Projekt keinen Schreibpfad: sie
+    /// tragen keinen Nutzertext, brauchen also einen Autor, der kein Nutzer
+    /// ist, und eine Darstellung, die der Client aus kind statt aus content
+    /// baut. Beides gibt es nicht, und eine halbe Systemnachricht waere eine
+    /// Zusage ohne Deckung. Das Ereignis MessagePinUpdate reicht fuer das,
+    /// was ein Pin dem Client sagen muss.
     Pin = 3,
     Call = 4,
     Bridged = 5,
@@ -590,6 +715,103 @@ impl MessageFlag {
             "MESSAGE_FLAG_TTS" => Some(Self::Tts),
             "MESSAGE_FLAG_EDITED" => Some(Self::Edited),
             "MESSAGE_FLAG_EPHEMERAL" => Some(Self::Ephemeral),
+            _ => None,
+        }
+    }
+}
+/// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
+///
+/// Zwei Zeilen je Beziehung, eine pro Richtung, und darum geht dieses
+/// Ereignis an **beide** Seiten -- jeder mit seiner Sicht: wer fragt, bekommt
+/// PENDING_OUTGOING, wer gefragt wird, PENDING_INCOMING. `user_id` ist immer
+/// der Empfaenger; wer es anders liest, zeigt dem Fragenden eine eingehende
+/// Anfrage an sich selbst.
+///
+/// Eine eigene ID hat eine Beziehung nicht: sie **ist** das Paar. Darum
+/// traegt sie `created_at_ms` als Feld, wie GuildMember seinen
+/// `joined_at_ms` -- es steckt in keiner Snowflake, weil es keine gibt.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RelationshipUpdate {
+    #[prost(fixed64, tag="1")]
+    pub user_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub other_id: u64,
+    #[prost(enumeration="RelationshipState", tag="3")]
+    pub state: i32,
+    /// Millisekunden seit Unix-Epoche.
+    #[prost(uint64, tag="4")]
+    pub created_at_ms: u64,
+}
+/// Die Beziehung ist weg: abgelehnt, zurueckgenommen, beendet oder durch
+/// einen Block aufgeloest.
+///
+/// Ein Ereignis fuer alle vier, weil der Client in allen vier Faellen
+/// dasselbe tut: die Zeile aus seiner Liste nehmen. Die Unterscheidung waere
+/// vier Ereignisse mit gleicher Wirkung -- und bei einem Block sogar die
+/// Auskunft, die der Block verhindern soll.
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RelationshipDelete {
+    #[prost(fixed64, tag="1")]
+    pub user_id: u64,
+    #[prost(fixed64, tag="2")]
+    pub other_id: u64,
+}
+// Freundschaften und Blocks.
+//
+// Eigene Datei und nicht in guild.proto: dort stehen Gilde, Mitgliedschaft
+// und Kanal, und eine Freundschaft gehoert zu keinem davon. Sie ist eine
+// Beziehung zwischen zwei Nutzern und haengt an keinem Server -- sie in die
+// Datei zu legen, die "guild" im Namen traegt, waere dieselbe Art
+// Fehlablage wie ein `ServerStore` in der Kiste rookery-server.
+//
+// Die verworfene Alternative war message.proto, weil Direktnachrichten die
+// Freundschaft voraussetzen. Das ist aber die Richtung der Fachregel und
+// nicht die der Datenstruktur: eine Nachricht weiss nichts von einer
+// Beziehung, nur der Dienst weiss es.
+
+/// Der Zustand einer Beziehung, aus Sicht **eines** der beiden.
+///
+/// Die Zahlen sind gleichzeitig die der `smallint`-Spalte `relationships.state`
+/// und die Drahtkodierung; sie aendern sich nie. 0 bleibt frei und heisst
+/// "unbekannt bzw. keine Beziehung" -- eine fehlende Beziehung wird nicht
+/// uebertragen, sie ist das Fehlen der Zeile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum RelationshipState {
+    Unspecified = 0,
+    /// Ich habe gefragt.
+    PendingOutgoing = 1,
+    /// Der andere hat gefragt.
+    PendingIncoming = 2,
+    Friend = 3,
+    /// Ich habe den anderen blockiert. Einseitig in der Zeile, wirksam in
+    /// beide Richtungen -- und der Blockierte bekommt darueber kein Ereignis.
+    Blocked = 4,
+}
+impl RelationshipState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            RelationshipState::Unspecified => "RELATIONSHIP_STATE_UNSPECIFIED",
+            RelationshipState::PendingOutgoing => "RELATIONSHIP_STATE_PENDING_OUTGOING",
+            RelationshipState::PendingIncoming => "RELATIONSHIP_STATE_PENDING_INCOMING",
+            RelationshipState::Friend => "RELATIONSHIP_STATE_FRIEND",
+            RelationshipState::Blocked => "RELATIONSHIP_STATE_BLOCKED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "RELATIONSHIP_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "RELATIONSHIP_STATE_PENDING_OUTGOING" => Some(Self::PendingOutgoing),
+            "RELATIONSHIP_STATE_PENDING_INCOMING" => Some(Self::PendingIncoming),
+            "RELATIONSHIP_STATE_FRIEND" => Some(Self::Friend),
+            "RELATIONSHIP_STATE_BLOCKED" => Some(Self::Blocked),
             _ => None,
         }
     }
@@ -741,7 +963,7 @@ pub struct VoiceServerUpdate {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Dispatch {
-    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 30, 31, 32, 33, 34")]
+    #[prost(oneof="dispatch::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 30, 31, 32, 33, 34, 50, 51, 52, 53, 54, 55")]
     pub event: ::core::option::Option<dispatch::Event>,
 }
 /// Nested message and enum types in `Dispatch`.
@@ -801,6 +1023,54 @@ pub mod dispatch {
         MemberRolesUpdate(super::MemberRoles),
         #[prost(message, tag="34")]
         ChannelOverwritesUpdate(super::ChannelOverwrites),
+        /// 50-59 sind fuer "Freunde & Direktnachrichten" reserviert. Belegt sind
+        /// jetzt 50 bis 55: 54 und 55 gehoeren dem uebrigen Teil desselben
+        /// Schritts, den Pins und dem Stummschalten, und sie werden hier
+        /// eingetragen, weil der Dienst sie **sendet** -- vorsorglich eingetragen
+        /// waren sie nie. 56-59 bleiben frei und werden nicht vorsorglich
+        /// belegt: eine Nummer, die schon dasteht, verleitet dazu, sie mit dem
+        /// naechsten Typ zu belegen, der gerade passt.
+        ///
+        /// 50 bis 53 gehen ueber `user.<id>`, nie ueber ein Gilden-Subject:
+        /// weder eine Freundschaft noch eine Direktnachricht hat einen Server.
+        /// Bei 54 und 55 ist es nicht dasselbe, und der Unterschied ist der
+        /// Punkt:
+        ///
+        /// - `message_pin_update` passiert **in** einem Kanal und geht darum bei
+        ///    einem Server-Kanal auf dessen Kanal-Subject
+        ///    (`guild.<id>.channel.<id>`), genau wie `message_create`. Bei einem
+        ///    Kanal ohne Server gibt es das nicht, also je ein Umschlag an jeden
+        ///    Teilnehmer.
+        /// - `channel_settings_update` geht **immer** nur an den Nutzer selbst,
+        ///    auch bei einem Server-Kanal: eine Stummschaltung ist persoenlich,
+        ///    und sie allen Mitgliedern eines Servers zuzustellen waere eine
+        ///    Preisgabe ohne Zweck. Darum leitet `subject()` sein Subject aus dem
+        ///    Ereignis ab und nicht aus dem Empfaengerkreis -- wie bei den
+        ///    Beziehungen, und aus demselben Grund: so ist die Verwechslung nicht
+        ///    moeglich, statt nur unwahrscheinlich.
+        ///
+        /// Warum `dm_channel_create` eine eigene Nummer hat und nicht
+        /// `channel_create` (Feld 9) mitbenutzt: ein Client, der nicht
+        /// verzweigt, wuerde einen DM-Kanal in die Kanalliste eines Servers mit
+        /// der ID 0 einsortieren -- `guild_id` ist dort 0, und 0 heisst "kein
+        /// Server". Ein eigenes Feld macht die Unterscheidung unuebersehbar und
+        /// kostet eine Nummer, die fuer diesen Schritt ohnehin reserviert ist.
+        ///
+        /// Beide tragen `Channel` und nicht `ChannelUpdate`: bei einem Kanal
+        /// ohne Server aendert sich auch die Teilnehmerliste, und die steht nur
+        /// in `Channel` (Feld 8, `recipient_ids`).
+        #[prost(message, tag="50")]
+        DmChannelCreate(super::Channel),
+        #[prost(message, tag="51")]
+        DmChannelUpdate(super::Channel),
+        #[prost(message, tag="52")]
+        RelationshipUpdate(super::RelationshipUpdate),
+        #[prost(message, tag="53")]
+        RelationshipDelete(super::RelationshipDelete),
+        #[prost(message, tag="54")]
+        MessagePinUpdate(super::MessagePinUpdate),
+        #[prost(message, tag="55")]
+        ChannelSettingsUpdate(super::ChannelSettingsUpdate),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]

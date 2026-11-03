@@ -19,6 +19,30 @@ pub const CHANNEL_NAME_MIN: usize = 1;
 pub const CHANNEL_NAME_MAX: usize = 100;
 /// Laengster erlaubter Text eines Kanal-Themas.
 pub const CHANNEL_TOPIC_MAX: usize = 1024;
+/// Wie viele Teilnehmer ein Gruppen-DM hoechstens hat — den Anlegenden
+/// **eingeschlossen**.
+///
+/// Zehn, und das ist keine technische Grenze: die Teilnehmer stehen in
+/// `channel_recipients`, und die Tabelle traegt auch hundert. Die Zahl ist
+/// dieselbe wie bei Discord, und sie steht hier aus zwei Gruenden. Erstens
+/// baut der Client die Beschriftung eines Gruppenkanals ohne Namen aus den
+/// Teilnehmern — bei zehn ist das noch eine Zeile, bei hundert eine Liste.
+/// Zweitens ist ein Gruppen-DM ohne Rollen und ohne Moderation nur so lange
+/// benutzbar, wie jeder jeden kennt; wer mehr braucht, legt einen Server an,
+/// und genau dort gibt es spaeter Rechte.
+///
+/// Die Grenze steht im Modell und nicht als Zahl im Dienst, weil die REST-
+/// Schicht sie in ihrer Fehlermeldung nennen muss und ein zweiter Ort fuer
+/// dieselbe Zahl der Weg ist, auf dem die beiden auseinanderlaufen.
+pub const GROUP_DM_RECIPIENTS_MAX: usize = 10;
+
+/// Wie viele **andere** ein Gruppen-DM mindestens hat.
+///
+/// Zwei, denn mit genau einem anderen ist es kein Gruppen-DM, sondern ein
+/// 1:1-Kanal — und der entsteht auf seinem eigenen Weg, siehe
+/// `Chat::open_dm`.
+pub const GROUP_DM_OTHERS_MIN: usize = 2;
+
 /// Laengster erlaubter Nachrichtentext, in Zeichen.
 pub const CONTENT_MAX: usize = 4000;
 /// Laengste erlaubte Client-Kennung einer Nachricht.
@@ -36,6 +60,22 @@ pub const EVERYONE_NAME: &str = "@everyone";
 pub const PAGE_LIMIT_DEFAULT: u32 = 50;
 /// Wie viele Nachrichten eine Seite hoechstens liefert.
 pub const PAGE_LIMIT_MAX: u32 = 100;
+
+/// Wie viele Nachrichten ein Kanal hoechstens angepinnt haben kann.
+///
+/// Die Pin-Liste eines Kanals wird **ungeblaettert** ausgeliefert, und das
+/// ist Absicht: eine Pinnwand ist eine Uebersicht, und wer durch sie
+/// blaettern muss, hat keine mehr. Dann braucht aber das Pinnen eine
+/// Obergrenze, sonst waechst die eine Antwort ohne Deckel -- und eine Liste
+/// ohne Grenze **und** ohne Blaettern ist genau die Stelle, an der ein
+/// einzelner Kanal eine Antwort von beliebiger Groesse erzeugt.
+///
+/// Die Grenze steht darum beim Pinnen und nicht beim Lesen: ein Limit auf
+/// der Leseseite wuerde Pins verschweigen, die es gibt, und das ist
+/// schlechter als ein ehrliches "hier ist Schluss" beim Setzen. Dieselbe
+/// Zahl wie bei Discord -- nicht aus Nachahmung, sondern weil sie dort an
+/// derselben Abwaegung haengt und sich bewaehrt hat.
+pub const PINS_MAX: usize = 50;
 
 /// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,9 +137,17 @@ pub struct GuildMember {
 pub enum ChannelKind {
     /// Textkanal.
     Text,
+    /// 1:1-Direktnachricht: ein Kanal ohne Server mit genau zwei
+    /// Teilnehmern. Er hat keinen Namen — die Beschriftung baut der Client
+    /// aus den Teilnehmern.
+    Dm,
     /// Sprachkanal. Angelegt werden kann er noch nicht — das braucht
     /// LiveKit und gehoert in Phase 2.
     Voice,
+    /// Gruppen-Direktnachricht: ein Kanal ohne Server mit mehreren
+    /// Teilnehmern. Der Name darf leer sein und heisst dann dasselbe wie
+    /// bei einem 1:1-Kanal.
+    GroupDm,
     /// Kategorie, also ein Kanal, der nur andere gruppiert.
     Category,
 }
@@ -110,7 +158,9 @@ impl ChannelKind {
     pub const fn as_db(self) -> i16 {
         match self {
             Self::Text => 0,
+            Self::Dm => 1,
             Self::Voice => 2,
+            Self::GroupDm => 3,
             Self::Category => 4,
         }
     }
@@ -125,7 +175,9 @@ impl ChannelKind {
     pub fn from_db(raw: i16) -> Result<Self, Error> {
         match raw {
             0 => Ok(Self::Text),
+            1 => Ok(Self::Dm),
             2 => Ok(Self::Voice),
+            3 => Ok(Self::GroupDm),
             4 => Ok(Self::Category),
             other => Err(Error::internal(format!("unbekannte Kanalart {other}"))),
         }
@@ -136,7 +188,9 @@ impl ChannelKind {
     pub const fn as_name(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::Dm => "dm",
             Self::Voice => "voice",
+            Self::GroupDm => "group_dm",
             Self::Category => "category",
         }
     }
@@ -149,24 +203,48 @@ impl ChannelKind {
     pub fn from_name(raw: &str) -> Result<Self, Error> {
         match raw {
             "text" => Ok(Self::Text),
+            "dm" => Ok(Self::Dm),
             "voice" => Ok(Self::Voice),
+            "group_dm" => Ok(Self::GroupDm),
             "category" => Ok(Self::Category),
             other => Err(Error::invalid(
                 "kind",
-                format!("{other} ist keine Kanalart; text, voice oder category"),
+                format!("{other} ist keine Kanalart; text, dm, voice, group_dm oder category"),
             )),
         }
     }
 }
 
-/// Ein Kanal innerhalb einer Gilde.
+/// Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
+///
+/// `guild_id` ist `Option`, und das ist die Entscheidung, die jeden Leser
+/// dieses Typs betrifft: **Direktnachrichten sind Kanaele ohne Server**,
+/// kein eigener Typ.
+///
+/// Drei Gruende, in dieser Reihenfolge:
+///
+/// 1. Das Zielschema in `rookery-docs/schema/postgres.sql` sagt es schon:
+///    `guild_id bigint REFERENCES guilds(id) ON DELETE CASCADE` mit dem
+///    Zusatz „NULL = DM". Ein eigener Typ waere eine zweite Wahrheit neben
+///    dem Datenmodell.
+/// 2. `migrations/0002_guilds.sql` hat es angekuendigt: „Mit den
+///    Direktnachrichten kommt ein DROP NOT NULL, und das kostet nichts."
+/// 3. Die verworfene Alternative — ein eigener Typ `DirectChannel` bzw.
+///    `DmChannel` — kostet mehr, als sie spart: jeder Weg, der heute an
+///    einer `channel_id` haengt, muesste zwei Varianten fuehren. Das sind
+///    der Nachrichtenspeicher, `GET /channels/{id}/messages`, Pins, das
+///    Stummschalten und der offene Kanal im Client-Zustand. Eine Nachricht
+///    muesste ausserdem wissen, in welcher Tabelle ihr Kanal liegt. Das
+///    leere Feld wird **einmal** bezahlt, hier auf der Typebene, wo
+///    `Option` jeden Leser zu einer Entscheidung zwingt; zwei Typen wuerden
+///    an jeder Aufrufstelle bezahlt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     /// Snowflake, enthaelt den Zeitpunkt der Erstellung.
     pub id: Snowflake,
-    /// Die Gilde. Direktnachrichten waeren Kanaele ohne Gilde; die gibt es
-    /// noch nicht, darum ist das Feld hier nicht optional.
-    pub guild_id: Snowflake,
+    /// Die Gilde, oder `None` bei einem Kanal ohne Server — die Begruendung
+    /// steht an der Struktur, weil sie jeden Leser betrifft.
+    pub guild_id: Option<Snowflake>,
     /// Art des Kanals.
     pub kind: ChannelKind,
     /// Angezeigter Name.
@@ -178,6 +256,17 @@ pub struct Channel {
     pub parent_id: Option<Snowflake>,
     /// Reihenfolge in der Liste, kleiner zuerst.
     pub position: i32,
+    /// Die Teilnehmer, wenn der Kanal keinen Server hat.
+    ///
+    /// Bei einem Server-Kanal ist die Liste **leer**. Das ist keine Luecke,
+    /// sondern die Aussage „dieser Kanal hat keine eigenen Teilnehmer — er
+    /// hat die Mitglieder seines Servers". Der Speicher fuellt sie darum nur
+    /// fuer Kanaele ohne Server.
+    ///
+    /// Verworfene Alternative: ein eigener Typ mit Kanalfeldern **und**
+    /// Teilnehmern. Das waere ein zweiter Typ fuer dieselbe Sache, bloss
+    /// damit ein Feld bei Server-Kanaelen nicht leer steht.
+    pub recipients: Vec<Snowflake>,
 }
 
 impl Channel {
@@ -396,10 +485,12 @@ pub struct Message {
     pub id: Snowflake,
     /// In welchem Kanal.
     pub channel_id: Snowflake,
-    /// Zu welcher Gilde der Kanal gehoert. Doppelt gehalten, weil das
-    /// Verteilen danach entscheidet und eine Nachricht ihr Ziel kennen soll,
-    /// ohne den Kanal nachzuladen.
-    pub guild_id: Snowflake,
+    /// Zu welcher Gilde der Kanal gehoert, oder `None`, wenn er keinen
+    /// Server hat. Doppelt gehalten, weil das Verteilen danach entscheidet
+    /// und eine Nachricht ihr Ziel kennen soll, ohne den Kanal nachzuladen —
+    /// und darum traegt sie auch das leere Feld: eine Nachricht in einer
+    /// Direktnachricht hat keinen Server.
+    pub guild_id: Option<Snowflake>,
     /// Wer sie geschrieben hat.
     pub author_id: Snowflake,
     /// Der Text.
@@ -407,6 +498,29 @@ pub struct Message {
     /// Vom Client gesetzte Kennung, damit seine optimistische Kopie
     /// zusammengefuehrt werden kann. Leer heisst: keine.
     pub nonce: String,
+    /// Die erwaehnten Nutzer, in der Reihenfolge ihres Auftretens im Text
+    /// und ohne Doppelte.
+    ///
+    /// Gelesen wird die Liste beim Schreiben aus [`Message::content`], von
+    /// [`mentions_in`]; gespeichert wird sie, weil sie die Nachricht
+    /// ueberleben muss. Die Begruendung, warum sie neben dem Text steht und
+    /// nicht bei jedem Lesen neu zerlegt wird, steht an [`mentions_in`].
+    ///
+    /// Leer heisst: niemand erwaehnt. Darum `Vec` und nicht
+    /// `Option<Vec<..>>` — eine leere Liste und „keine Liste" wuerden
+    /// dasselbe bedeuten, und zwei Formen fuer dieselbe Aussage sind eine zu
+    /// viel.
+    pub mentions: Vec<Snowflake>,
+    /// Ob die Nachricht in ihrem Kanal angepinnt ist.
+    ///
+    /// Ein Feld an der Nachricht und **keine** eigene Tabelle `pins` mit
+    /// einem `pinned_at`: die waere eine zweite Quelle fuer dieselbe
+    /// Tatsache, und auf dem Draht traegt den Pin ohnehin
+    /// `rookery.v1.Message.flags` mit `MESSAGE_FLAG_PINNED` — das Feld
+    /// muesste dann aus ihr abgeleitet werden. Wann gepinnt wurde, weiss
+    /// damit niemand, und niemand fragt danach: die Pin-Liste eines Kanals
+    /// kommt wie jede Seite neueste zuerst, also nach der ID der Nachricht.
+    pub pinned: bool,
 }
 
 impl Message {
@@ -414,6 +528,147 @@ impl Message {
     #[must_use]
     pub const fn created_at_ms(&self) -> u64 {
         self.id.timestamp_ms()
+    }
+}
+
+/// Die Nutzer, die ein Text erwaehnt — in der Reihenfolge ihres Auftretens
+/// und ohne Doppelte.
+///
+/// Die Form ist `<@` + Dezimalzahl + `>`, wie bei Discord. Sie ist nicht
+/// schoen und darum die richtige: sie enthaelt keinen Namen. Ein
+/// `@benutzername` im Text waere eine Erwaehnung, die bricht, sobald der
+/// Nutzer sich umbenennt; die ID bricht nie, und den Namen dazu holt der
+/// Client aus dem Nutzer, den er ohnehin laedt.
+///
+/// **Geprueft wird nicht, ob die ID ueberhaupt ein Nutzer ist oder Zugang zu
+/// dem Kanal hat, in dem die Nachricht steht.** Das waere je Erwaehnung eine
+/// Abfrage, und sie kaufte nichts: eine Erwaehnung, die ins Leere zeigt,
+/// zeigt ins Leere — der Client stellt sie dann als ID dar, so wie er jede
+/// ID darstellt, zu der er keinen Nutzer kennt. Eine Pruefung waere
+/// ausserdem die Auskunft „diese ID gehoert einem Nutzer", und zwar an
+/// jeden, der eine Nachricht schreiben darf. Das ist eine **bewusste
+/// Luecke**, kein Versehen.
+///
+/// Was es ausdruecklich nicht gibt: `@everyone` und Erwaehnungen von Rollen.
+/// Rollen **gibt** es inzwischen, aber eine Rollenerwaehnung ist nicht
+/// dasselbe wie eine Nutzererwaehnung: sie braucht die Rollenliste des
+/// Servers zum Aufloesen, und `@everyone` waere eine Erwaehnung aller, also
+/// eine, die hinter ein Recht gehoert. Beides gehoert in den Schritt, der
+/// Erwaehnungen anzeigt und zaehlt.
+/// `rookery.v1.Message.mention_roles` (Feld 13) bleibt darum leer.
+///
+/// Und es gibt **keinen Erwaehnungszaehler**.
+/// `rookery.v1.ReadState.mention_count` steht im Gateway-Protokoll, aber ein
+/// Schreibpfad dafuer haengt am Ungelesen-Zaehler, und den gibt es nicht:
+/// ohne ihn ist nicht bekannt, bis wohin ein Nutzer gelesen hat, also auch
+/// nicht, wie viele Erwaehnungen danach kamen. Eine Zahl, die immer 0 ist,
+/// ist schlechter als keine.
+///
+/// Gezaehlt wird in **Bytes** und nicht in Zeichen: `<`, `@`, `>` und die
+/// Ziffern sind alle ASCII, und ein Byte-Scan ueber einen UTF-8-Text kann
+/// an keiner Mehrbytefolge in die Mitte eines Zeichens geraten — die
+/// Folgebytes haben alle das hohe Bit gesetzt und sehen keiner Ziffer
+/// gleich.
+#[must_use]
+pub fn mentions_in(text: &str) -> Vec<Snowflake> {
+    let bytes = text.as_bytes();
+    let mut gefunden: Vec<Snowflake> = Vec::new();
+    let mut i = 0;
+
+    while i + 2 < bytes.len() {
+        if bytes[i] != b'<' || bytes[i + 1] != b'@' {
+            i += 1;
+            continue;
+        }
+        let anfang = i + 2;
+        let mut ende = anfang;
+        while ende < bytes.len() && bytes[ende].is_ascii_digit() {
+            ende += 1;
+        }
+        // Keine Ziffer oder kein `>` dahinter: das sieht nur aus wie eine
+        // Erwaehnung. Weiter **beim naechsten Byte** und nicht hinter dem
+        // Fehlschlag, denn in `<<@1>` beginnt die Erwaehnung am zweiten `<`.
+        if ende == anfang || ende >= bytes.len() || bytes[ende] != b'>' {
+            i += 1;
+            continue;
+        }
+        // Eine Zahl, die in keine `u64` passt, ist keine Snowflake und damit
+        // keine Erwaehnung. Uebersprungen und nicht abgelehnt: eine
+        // Nachricht wegen einer Ziffernfolge im Text zurueckzuweisen waere
+        // eine Pruefung des Textes, und der Text ist frei.
+        //
+        // Die 0 faellt mit heraus, und zwar nicht nebenbei: eine Snowflake
+        // ist nie 0, weil sie immer einen Zeitanteil traegt, und genau
+        // darauf beruht die Konvention „0 heisst kein Server" bzw. „keine
+        // Kategorie" auf dem Draht. Ein `<@0>` im Text in die Liste zu
+        // nehmen hiesse, diese Null in ein Feld zu tragen, in dem sie
+        // anderswo das Fehlen bedeutet.
+        match text[anfang..ende].parse::<u64>() {
+            Ok(roh) if roh != 0 => {
+                let id = Snowflake::from_raw(roh);
+                // Entdoppelt ueber eine lineare Suche und nicht ueber ein
+                // Set: die Reihenfolge des Auftretens ist die Zusage dieser
+                // Funktion, und bei hoechstens einer Handvoll Erwaehnungen
+                // je Nachricht ist `contains` der kuerzere Weg zu ihr.
+                if !gefunden.contains(&id) {
+                    gefunden.push(id);
+                }
+            }
+            _ => {}
+        }
+        i = ende + 1;
+    }
+    gefunden
+}
+
+/// Was ein Nutzer fuer **einen** Kanal persoenlich eingestellt hat.
+///
+/// Steht in `model.rs` und nicht in einer eigenen Datei im Ton von
+/// [`crate::relationship`]: dort war die eigene Datei richtig, weil eine
+/// Freundschaft zu Gilde, Kanal und Nachricht gleich weit entfernt ist — sie
+/// ist das Paar aus zwei Nutzern und haengt an keinem davon. Eine
+/// Kanaleinstellung haengt an genau einem Ding dieser Datei, am [`Channel`],
+/// und sie steht darum daneben.
+///
+/// **Kein Feld am [`Channel`]**, und das ist die Entscheidung dahinter: die
+/// Einstellung gehoert dem Nutzer. Stuende sie am Kanal, muesste jeder Leser
+/// von [`Channel`] wissen, fuer wen sie gilt — in der Kanalliste eines
+/// Servers fuer den Anfragenden, in einem Ereignis an eine Gilde fuer
+/// niemanden.
+///
+/// Eine eigene Snowflake hat sie nicht: sie **ist** das Paar aus Nutzer und
+/// Kanal, dieselbe Lage wie bei [`GuildMember`] und
+/// [`crate::Relationship`]. Einen Zeitpunkt traegt sie anders als die beiden
+/// trotzdem nicht — niemand fragt, seit wann ein Kanal stumm ist, und eine
+/// Spalte dafuer waere ein Feld, das heute leer bliebe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelSettings {
+    /// Wem die Einstellung gehoert.
+    pub user_id: Snowflake,
+    /// Fuer welchen Kanal sie gilt.
+    pub channel_id: Snowflake,
+    /// Ob der Kanal fuer diesen Nutzer stummgeschaltet ist.
+    ///
+    /// Was das heute **bewirkt**, steht an
+    /// [`crate::Chat::set_channel_muted`], und es ist weniger, als der Name
+    /// verspricht.
+    pub muted: bool,
+}
+
+impl ChannelSettings {
+    /// Der Zustand eines Kanals, zu dem ein Nutzer nichts eingestellt hat.
+    ///
+    /// Keine Zeile heisst „nicht stummgeschaltet", und nicht „unbekannt":
+    /// eine Einstellung, die es nicht gibt, ist die Vorgabe. Darum steht der
+    /// Standard hier und nicht als `unwrap_or_else` an jeder Lesestelle —
+    /// die zweite davon wuerde ihn irgendwann anders setzen.
+    #[must_use]
+    pub const fn vorgabe(user_id: Snowflake, channel_id: Snowflake) -> Self {
+        Self {
+            user_id,
+            channel_id,
+            muted: false,
+        }
     }
 }
 
@@ -519,6 +774,40 @@ pub fn normalize_guild_description(raw: &str) -> Result<String, Error> {
 /// [`Error::InvalidArgument`] mit dem Feld `name`.
 pub fn normalize_channel_name(raw: &str) -> Result<String, Error> {
     normalize_name(raw, CHANNEL_NAME_MIN, CHANNEL_NAME_MAX)
+}
+
+/// Prueft und normalisiert den Namen eines Gruppen-DM.
+///
+/// Eigene Pruefung und nicht [`normalize_channel_name`], obwohl es um
+/// dasselbe Feld derselben Struktur geht: diese verlangt mindestens
+/// [`CHANNEL_NAME_MIN`] Zeichen, und bei einem Gruppen-DM ist **leer
+/// erlaubt** und heisst etwas — „dieser Kanal hat keinen Namen, der Client
+/// baut die Beschriftung aus den Teilnehmern". Das ist dieselbe Bedeutung
+/// wie bei einem 1:1-Kanal, der nie einen Namen hat.
+///
+/// Darum im Ton von [`normalize_channel_topic`], das Leerstring ebenfalls
+/// erlaubt, und nicht als Sonderfall im Dienst: ein `if name.is_empty()`
+/// neben dem Aufruf von [`normalize_channel_name`] waere eine Pruefung an
+/// zwei Stellen, und die zweite vergisst irgendwann jemand.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `name`.
+pub fn normalize_group_dm_name(raw: &str) -> Result<String, Error> {
+    let name = raw.trim();
+    if name.chars().count() > CHANNEL_NAME_MAX {
+        return Err(Error::invalid(
+            "name",
+            format!("hoechstens {CHANNEL_NAME_MAX} Zeichen"),
+        ));
+    }
+    if rookery_core::text::has_invisible(name) {
+        return Err(Error::invalid(
+            "name",
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 /// Prueft und normalisiert ein Kanal-Thema.

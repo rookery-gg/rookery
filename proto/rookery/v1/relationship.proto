@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package rookery.v1;
+
+// Freundschaften und Blocks.
+//
+// Eigene Datei und nicht in guild.proto: dort stehen Gilde, Mitgliedschaft
+// und Kanal, und eine Freundschaft gehoert zu keinem davon. Sie ist eine
+// Beziehung zwischen zwei Nutzern und haengt an keinem Server -- sie in die
+// Datei zu legen, die "guild" im Namen traegt, waere dieselbe Art
+// Fehlablage wie ein `ServerStore` in der Kiste rookery-server.
+//
+// Die verworfene Alternative war message.proto, weil Direktnachrichten die
+// Freundschaft voraussetzen. Das ist aber die Richtung der Fachregel und
+// nicht die der Datenstruktur: eine Nachricht weiss nichts von einer
+// Beziehung, nur der Dienst weiss es.
+
+// Der Zustand einer Beziehung, aus Sicht **eines** der beiden.
+//
+// Die Zahlen sind gleichzeitig die der `smallint`-Spalte `relationships.state`
+// und die Drahtkodierung; sie aendern sich nie. 0 bleibt frei und heisst
+// "unbekannt bzw. keine Beziehung" -- eine fehlende Beziehung wird nicht
+// uebertragen, sie ist das Fehlen der Zeile.
+enum RelationshipState {
+  RELATIONSHIP_STATE_UNSPECIFIED = 0;
+  // Ich habe gefragt.
+  RELATIONSHIP_STATE_PENDING_OUTGOING = 1;
+  // Der andere hat gefragt.
+  RELATIONSHIP_STATE_PENDING_INCOMING = 2;
+  RELATIONSHIP_STATE_FRIEND = 3;
+  // Ich habe den anderen blockiert. Einseitig in der Zeile, wirksam in
+  // beide Richtungen -- und der Blockierte bekommt darueber kein Ereignis.
+  RELATIONSHIP_STATE_BLOCKED = 4;
+}
+
+// Eine Beziehung ist entstanden oder hat ihren Zustand gewechselt.
+//
+// Zwei Zeilen je Beziehung, eine pro Richtung, und darum geht dieses
+// Ereignis an **beide** Seiten -- jeder mit seiner Sicht: wer fragt, bekommt
+// PENDING_OUTGOING, wer gefragt wird, PENDING_INCOMING. `user_id` ist immer
+// der Empfaenger; wer es anders liest, zeigt dem Fragenden eine eingehende
+// Anfrage an sich selbst.
+//
+// Eine eigene ID hat eine Beziehung nicht: sie **ist** das Paar. Darum
+// traegt sie `created_at_ms` als Feld, wie GuildMember seinen
+// `joined_at_ms` -- es steckt in keiner Snowflake, weil es keine gibt.
+message RelationshipUpdate {
+  fixed64 user_id = 1;
+  fixed64 other_id = 2;
+  RelationshipState state = 3;
+  // Millisekunden seit Unix-Epoche.
+  uint64 created_at_ms = 4;
+}
+
+// Die Beziehung ist weg: abgelehnt, zurueckgenommen, beendet oder durch
+// einen Block aufgeloest.
+//
+// Ein Ereignis fuer alle vier, weil der Client in allen vier Faellen
+// dasselbe tut: die Zeile aus seiner Liste nehmen. Die Unterscheidung waere
+// vier Ereignisse mit gleicher Wirkung -- und bei einem Block sogar die
+// Auskunft, die der Block verhindern soll.
+message RelationshipDelete {
+  fixed64 user_id = 1;
+  fixed64 other_id = 2;
+}

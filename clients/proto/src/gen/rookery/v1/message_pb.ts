@@ -10,7 +10,7 @@ import type { Message as Message$1 } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/message.proto.
  */
 export const file_rookery_v1_message: GenFile = /*@__PURE__*/
-  fileDesc("Chhyb29rZXJ5L3YxL21lc3NhZ2UucHJvdG8SCnJvb2tlcnkudjEiswEKCkF0dGFjaG1lbnQSCgoCaWQYASABKAYSEAoIZmlsZW5hbWUYAiABKAkSFAoMY29udGVudF90eXBlGAMgASgJEgwKBHNpemUYBCABKAQSDQoFd2lkdGgYBSABKA0SDgoGaGVpZ2h0GAYgASgNEhMKC2R1cmF0aW9uX21zGAcgASgNEhAKCGJsdXJoYXNoGAggASgJEhAKCHdhdmVmb3JtGAkgASgMEgsKA3VybBgKIAEoCSJ8CgVFbWJlZBIMCgRraW5kGAEgASgJEgsKA3VybBgCIAEoCRINCgV0aXRsZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRINCgVjb2xvchgFIAEoDRIOCgZhdXRob3IYBiABKAkSFQoNdGh1bWJuYWlsX3VybBgHIAEoCSI0CghSZWFjdGlvbhINCgVlbW9qaRgBIAEoCRINCgVjb3VudBgCIAEoDRIKCgJtZRgDIAEoCCKVAwoHTWVzc2FnZRIKCgJpZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEhAKCGd1aWxkX2lkGAMgASgGEhEKCWF1dGhvcl9pZBgEIAEoBhIlCgRraW5kGAUgASgOMhcucm9va2VyeS52MS5NZXNzYWdlS2luZBIPCgdjb250ZW50GAYgASgJEg0KBWZsYWdzGAcgASgNEhQKDGVkaXRlZF9hdF9tcxgIIAEoBBIQCghyZXBseV90bxgJIAEoBhIRCgl0aHJlYWRfaWQYCiABKAYSEgoKd2ViaG9va19pZBgLIAEoBhIQCghtZW50aW9ucxgMIAMoBhIVCg1tZW50aW9uX3JvbGVzGA0gAygGEisKC2F0dGFjaG1lbnRzGA4gAygLMhYucm9va2VyeS52MS5BdHRhY2htZW50EiEKBmVtYmVkcxgPIAMoCzIRLnJvb2tlcnkudjEuRW1iZWQSJwoJcmVhY3Rpb25zGBAgAygLMhQucm9va2VyeS52MS5SZWFjdGlvbhINCgVub25jZRgRIAEoCSqqAQoLTWVzc2FnZUtpbmQSHAoYTUVTU0FHRV9LSU5EX1VOU1BFQ0lGSUVEEAASGAoUTUVTU0FHRV9LSU5EX0RFRkFVTFQQARIcChhNRVNTQUdFX0tJTkRfTUVNQkVSX0pPSU4QAhIUChBNRVNTQUdFX0tJTkRfUElOEAMSFQoRTUVTU0FHRV9LSU5EX0NBTEwQBBIYChRNRVNTQUdFX0tJTkRfQlJJREdFRBAFKrEBCgtNZXNzYWdlRmxhZxIcChhNRVNTQUdFX0ZMQUdfVU5TUEVDSUZJRUQQABIXChNNRVNTQUdFX0ZMQUdfUElOTkVEEAESIAocTUVTU0FHRV9GTEFHX1NVUFBSRVNTX0VNQkVEUxACEhQKEE1FU1NBR0VfRkxBR19UVFMQBBIXChNNRVNTQUdFX0ZMQUdfRURJVEVEEAgSGgoWTUVTU0FHRV9GTEFHX0VQSEVNRVJBTBAQQmcKDmNvbS5yb29rZXJ5LnYxQgxNZXNzYWdlUHJvdG9QAaICA1JYWKoCClJvb2tlcnkuVjHKAgpSb29rZXJ5XFYx4gIWUm9va2VyeVxWMVxHUEJNZXRhZGF0YeoCC1Jvb2tlcnk6OlYxYgZwcm90bzM");
+  fileDesc("Chhyb29rZXJ5L3YxL21lc3NhZ2UucHJvdG8SCnJvb2tlcnkudjEiswEKCkF0dGFjaG1lbnQSCgoCaWQYASABKAYSEAoIZmlsZW5hbWUYAiABKAkSFAoMY29udGVudF90eXBlGAMgASgJEgwKBHNpemUYBCABKAQSDQoFd2lkdGgYBSABKA0SDgoGaGVpZ2h0GAYgASgNEhMKC2R1cmF0aW9uX21zGAcgASgNEhAKCGJsdXJoYXNoGAggASgJEhAKCHdhdmVmb3JtGAkgASgMEgsKA3VybBgKIAEoCSJ8CgVFbWJlZBIMCgRraW5kGAEgASgJEgsKA3VybBgCIAEoCRINCgV0aXRsZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRINCgVjb2xvchgFIAEoDRIOCgZhdXRob3IYBiABKAkSFQoNdGh1bWJuYWlsX3VybBgHIAEoCSI0CghSZWFjdGlvbhINCgVlbW9qaRgBIAEoCRINCgVjb3VudBgCIAEoDRIKCgJtZRgDIAEoCCJKChBNZXNzYWdlUGluVXBkYXRlEhIKCm1lc3NhZ2VfaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIOCgZwaW5uZWQYAyABKAgilQMKB01lc3NhZ2USCgoCaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIQCghndWlsZF9pZBgDIAEoBhIRCglhdXRob3JfaWQYBCABKAYSJQoEa2luZBgFIAEoDjIXLnJvb2tlcnkudjEuTWVzc2FnZUtpbmQSDwoHY29udGVudBgGIAEoCRINCgVmbGFncxgHIAEoDRIUCgxlZGl0ZWRfYXRfbXMYCCABKAQSEAoIcmVwbHlfdG8YCSABKAYSEQoJdGhyZWFkX2lkGAogASgGEhIKCndlYmhvb2tfaWQYCyABKAYSEAoIbWVudGlvbnMYDCADKAYSFQoNbWVudGlvbl9yb2xlcxgNIAMoBhIrCgthdHRhY2htZW50cxgOIAMoCzIWLnJvb2tlcnkudjEuQXR0YWNobWVudBIhCgZlbWJlZHMYDyADKAsyES5yb29rZXJ5LnYxLkVtYmVkEicKCXJlYWN0aW9ucxgQIAMoCzIULnJvb2tlcnkudjEuUmVhY3Rpb24SDQoFbm9uY2UYESABKAkqqgEKC01lc3NhZ2VLaW5kEhwKGE1FU1NBR0VfS0lORF9VTlNQRUNJRklFRBAAEhgKFE1FU1NBR0VfS0lORF9ERUZBVUxUEAESHAoYTUVTU0FHRV9LSU5EX01FTUJFUl9KT0lOEAISFAoQTUVTU0FHRV9LSU5EX1BJThADEhUKEU1FU1NBR0VfS0lORF9DQUxMEAQSGAoUTUVTU0FHRV9LSU5EX0JSSURHRUQQBSqxAQoLTWVzc2FnZUZsYWcSHAoYTUVTU0FHRV9GTEFHX1VOU1BFQ0lGSUVEEAASFwoTTUVTU0FHRV9GTEFHX1BJTk5FRBABEiAKHE1FU1NBR0VfRkxBR19TVVBQUkVTU19FTUJFRFMQAhIUChBNRVNTQUdFX0ZMQUdfVFRTEAQSFwoTTUVTU0FHRV9GTEFHX0VESVRFRBAIEhoKFk1FU1NBR0VfRkxBR19FUEhFTUVSQUwQEEJnCg5jb20ucm9va2VyeS52MUIMTWVzc2FnZVByb3RvUAGiAgNSWFiqAgpSb29rZXJ5LlYxygIKUm9va2VyeVxWMeICFlJvb2tlcnlcVjFcR1BCTWV0YWRhdGHqAgtSb29rZXJ5OjpWMWIGcHJvdG8z");
 
 /**
  * @generated from message rookery.v1.Attachment
@@ -161,6 +161,57 @@ export const ReactionSchema: GenMessage<Reaction> = /*@__PURE__*/
   messageDesc(file_rookery_v1_message, 2);
 
 /**
+ * Eine Nachricht ist angepinnt oder geloest worden.
+ *
+ * Eigene Nachricht und keine volle `Message`: geaendert hat sich **ein Bit**,
+ * und eine ganze Nachricht zu schicken waere die Zusage, dass jedes Feld
+ * darin aktuell ist -- derselbe Grund, aus dem `GuildUpdate` nicht `Guild`
+ * ist. Der Client setzt MESSAGE_FLAG_PINNED an der Nachricht, die er schon
+ * hat, und laedt die Pin-Liste nur, wenn er sie anzeigt.
+ *
+ * Die Datei ist message.proto und nicht gateway.proto, wo MessageDelete und
+ * ReactionUpdate stehen: ein Pin ist eine Eigenschaft der Nachricht, und
+ * Message.flags traegt ihn (Feld 7, MESSAGE_FLAG_PINNED). Die beiden dort
+ * stehen bei den Gateway-Ereignissen, weil sie **nur** als Ereignis
+ * vorkommen; dieses hier hat sein Gegenstueck im Nachrichtenmodell selbst.
+ *
+ * Die **Gilde** steht nicht dabei. Sie steckt bei einem Server-Kanal schon
+ * im Subject (`guild.<id>.channel.<id>`), und bei einem Kanal ohne Server
+ * gibt es sie nicht -- ein Feld dafuer waere dort eine 0, also genau die
+ * Null-Server-ID, gegen die dieser ganze Schritt gebaut ist. Welchen Kanal
+ * es betrifft, steht in `channel_id`, und das ist, was der Client braucht.
+ *
+ * @generated from message rookery.v1.MessagePinUpdate
+ */
+export type MessagePinUpdate = Message$1<"rookery.v1.MessagePinUpdate"> & {
+  /**
+   * @generated from field: fixed64 message_id = 1;
+   */
+  messageId: bigint;
+
+  /**
+   * @generated from field: fixed64 channel_id = 2;
+   */
+  channelId: bigint;
+
+  /**
+   * true = angepinnt, false = geloest. Zwei Ereignisse daraus zu machen
+   * waere derselbe Vorgang unter zwei Namen -- ReactionUpdate.added macht
+   * es aus demselben Grund so.
+   *
+   * @generated from field: bool pinned = 3;
+   */
+  pinned: boolean;
+};
+
+/**
+ * Describes the message rookery.v1.MessagePinUpdate.
+ * Use `create(MessagePinUpdateSchema)` to create a new message.
+ */
+export const MessagePinUpdateSchema: GenMessage<MessagePinUpdate> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_message, 3);
+
+/**
  * @generated from message rookery.v1.Message
  */
 export type Message = Message$1<"rookery.v1.Message"> & {
@@ -225,11 +276,26 @@ export type Message = Message$1<"rookery.v1.Message"> & {
   webhookId: bigint;
 
   /**
+   * Die erwaehnten Nutzer, in der Reihenfolge ihres Auftretens im Text und
+   * ohne Doppelte. Der Dienst liest sie beim Schreiben aus `content`: die
+   * Form ist `<@` + Dezimalzahl + `>`, wie bei Discord.
+   *
+   * **Nicht geprueft wird, ob die ID ueberhaupt ein Nutzer ist oder Zugang
+   * zu diesem Kanal hat.** Das waere je Erwaehnung eine Abfrage, und sie
+   * kaufte nichts: eine Erwaehnung, die ins Leere zeigt, zeigt ins Leere,
+   * und der Client stellt sie dann als ID dar. Eine bewusste Luecke, kein
+   * Versehen.
+   *
    * @generated from field: repeated fixed64 mentions = 12;
    */
   mentions: bigint[];
 
   /**
+   * **Bleibt leer.** Rollen gibt es in diesem Projekt noch nicht, und
+   * `@everyone` ist kein Name, sondern ein Recht -- beides gehoert dem
+   * Schritt mit den Rollen und Rechten. Ein Feld, das der Dienst heute
+   * fuellen wuerde, waere eine Zusage ohne Deckung.
+   *
    * @generated from field: repeated fixed64 mention_roles = 13;
    */
   mentionRoles: bigint[];
@@ -262,7 +328,7 @@ export type Message = Message$1<"rookery.v1.Message"> & {
  * Use `create(MessageSchema)` to create a new message.
  */
 export const MessageSchema: GenMessage<Message> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_message, 3);
+  messageDesc(file_rookery_v1_message, 4);
 
 /**
  * Art einer Nachricht. Systemnachrichten werden vom Server erzeugt und
@@ -287,6 +353,14 @@ export enum MessageKind {
   MEMBER_JOIN = 2,
 
   /**
+   * "X hat eine Nachricht angepinnt". **Der Dienst erzeugt sie nicht.**
+   * Systemnachrichten haben in diesem Projekt keinen Schreibpfad: sie
+   * tragen keinen Nutzertext, brauchen also einen Autor, der kein Nutzer
+   * ist, und eine Darstellung, die der Client aus kind statt aus content
+   * baut. Beides gibt es nicht, und eine halbe Systemnachricht waere eine
+   * Zusage ohne Deckung. Das Ereignis MessagePinUpdate reicht fuer das,
+   * was ein Pin dem Client sagen muss.
+   *
    * @generated from enum value: MESSAGE_KIND_PIN = 3;
    */
   PIN = 3,

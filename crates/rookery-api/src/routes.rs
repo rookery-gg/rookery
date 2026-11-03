@@ -22,11 +22,13 @@ use serde_json::{json, Value};
 
 use crate::dto::OverwriteBody;
 use crate::dto::{
-    ChannelBody, ChannelPermissionsBody, CreateChannelBody, CreateGuildBody, CreateMessageBody,
+    ChannelBody, ChannelPermissionsBody, ChannelSettingsBody, CreateChannelBody,
+    CreateDmChannelBody, CreateGuildBody, CreateMessageBody, CreateRelationshipBody,
     CreateRoleBody, DisplayNameBody, GuildBody, GuildTemplateBody, LoginBody, LoginResponse,
     MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody,
-    PermissionsBody, PutOverwriteBody, RegisterBody, RoleBody, RolePositionBody, RoleViewBody,
-    SessionBody, UpdateChannelBody, UpdateGuildBody, UserBody,
+    PermissionsBody, PutOverwriteBody, RegisterBody, RelationshipBody, RoleBody, RolePositionBody,
+    RoleViewBody, SessionBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody,
+    UserBody,
 };
 use crate::state::AppState;
 
@@ -58,6 +60,33 @@ where
             delete(end_session::<U, S, C>),
         )
         .route("/users/@me/guilds", get(my_guilds::<U, S, C>))
+        // Direktnachrichten: meine Kanaele ohne Server, und beide Arten,
+        // einen anzulegen. Eine Route fuer 1:1 und Gruppe -- die
+        // Begruendung steht an `CreateDmChannelBody`.
+        .route(
+            "/users/@me/channels",
+            get(my_dm_channels::<U, S, C>).post(create_dm_channel::<U, S, C>),
+        )
+        // Freundschaften. Die eigene Liste und die Anfrage an einen
+        // exakten Namen liegen auf demselben Pfad; die Uebergaenge an einer
+        // einzelnen Beziehung haengen an der ID des anderen.
+        .route(
+            "/users/@me/relationships",
+            get(relationships::<U, S, C>).post(request_relationship::<U, S, C>),
+        )
+        .route(
+            "/users/@me/relationships/{user_id}",
+            put(accept_relationship::<U, S, C>).delete(remove_relationship::<U, S, C>),
+        )
+        // Blocks liegen auf einem eigenen Pfad und nicht als Zustand unter
+        // `relationships`: ein `PUT` mit `{"state": "blocked"}` waere eine
+        // Route, auf der ein Client aus Versehen jeden Zustand setzen
+        // koennte — auch `friend`, und damit eine Freundschaft ohne
+        // Zustimmung des anderen.
+        .route(
+            "/users/@me/blocks/{user_id}",
+            put(block_user::<U, S, C>).delete(unblock_user::<U, S, C>),
+        )
         // Gilden
         .route("/guilds", post(create_guild::<U, S, C>))
         // Alle drei Methoden in einem Aufruf: zwei .route() auf denselben
@@ -127,6 +156,31 @@ where
             "/channels/{channel_id}",
             patch(update_channel::<U, S, C>).delete(delete_channel::<U, S, C>),
         )
+        // Teilnehmer eines Kanals ohne Server. Zwei Pfade und nicht einer
+        // mit `@me` als Sonderfall im Handler: `{user_id}` wird als
+        // Snowflake eingelesen, und `@me` ist keine. Der statische Pfad
+        // gewinnt gegen den Parameter, also faengt `recipients/@me` nicht
+        // beim Einlesen einer ID.
+        //
+        // `DELETE` gibt es nur fuer `@me`: einen anderen hinauszuwerfen
+        // waere eine Rechtepruefung, und eine Besitzerrolle fuer Gruppen
+        // gibt es nicht.
+        .route(
+            "/channels/{channel_id}/recipients/@me",
+            delete(leave_dm_channel::<U, S, C>),
+        )
+        .route(
+            "/channels/{channel_id}/recipients/{user_id}",
+            put(add_dm_recipient::<U, S, C>),
+        )
+        // Meine persoenlichen Kanaleinstellungen. Eigene Route unter
+        // `@me` und nicht unter `/channels`: gefragt ist nicht, was an
+        // einem Kanal haengt, sondern was an mir haengt -- und die Antwort
+        // nennt Kanaele aus Servern und Direktnachrichten in einer Liste.
+        .route(
+            "/users/@me/channel-settings",
+            get(my_channel_settings::<U, S, C>),
+        )
         // Nachrichten
         .route(
             "/channels/{channel_id}/messages",
@@ -175,6 +229,29 @@ where
         .route(
             "/channels/{channel_id}/permissions/{target_id}",
             put(set_overwrite::<U, S, C>).delete(delete_overwrite::<U, S, C>),
+        )
+        // Pins. Die Liste liegt auf dem Pfad, die Uebergaenge an der ID der
+        // Nachricht -- dieselbe Form wie bei den Beziehungen, und aus
+        // demselben Grund: `PUT` und `DELETE` auf dieselbe Ressource sind
+        // ein Zustand und nicht zwei Vorgaenge.
+        //
+        // Beide Methoden in **einem** `.route()`: zwei Aufrufe auf denselben
+        // Pfad fuehrt axum zwar zusammen, aber nur solange keine Methode
+        // doppelt vorkommt -- dann ist es ein Panic beim Start und kein
+        // Uebersetzungsfehler.
+        .route("/channels/{channel_id}/pins", get(pins::<U, S, C>))
+        .route(
+            "/channels/{channel_id}/pins/{message_id}",
+            put(pin_message::<U, S, C>).delete(unpin_message::<U, S, C>),
+        )
+        // Die Einstellungen **eines** Kanals. Eigener Pfad und kein Feld in
+        // `PATCH /channels/{id}`: dort aendert der Aufrufer den Kanal fuer
+        // alle, hier nur fuer sich. Ein `muted` neben `name` waere ein
+        // Koerper, in dem zwei verschiedene Reichweiten nebeneinander
+        // stehen.
+        .route(
+            "/channels/{channel_id}/settings",
+            put(set_channel_settings::<U, S, C>),
         );
 
     // Oeffentliche Nutzerauskunft: sichtbar fuer Angemeldete.
@@ -590,6 +667,22 @@ where
     Ok(Json(channels.iter().map(ChannelBody::from).collect()))
 }
 
+/// Aendert einen Kanal — mit Server seine Felder, ohne Server den
+/// Gruppennamen.
+///
+/// Die **eine** Verzweigung an `channel.guild_id` in dieser Schicht, und sie
+/// steht hier, wo vorher `server_des_kanals` mit einem `Error::internal` als
+/// Platzhalter stand: der Fall war nicht erreichbar, solange kein Weg einen
+/// Kanal ohne Server anlegte. Jetzt ist er erreichbar, und es ist derselbe
+/// REST-Pfad fuer dieselbe Absicht („dieser Kanal soll anders heissen") mit
+/// zwei Wegen dahinter. Eine eigene Route fuer den Gruppennamen waere ein
+/// zweiter Name fuer eine Sache, die der Client ohnehin an der Antwort
+/// unterscheidet — `guild_id` fehlt dort.
+///
+/// Dass der Dienst dabei **nicht** mit einer 0 als Server weiterlaeuft, ist
+/// der ganze Punkt: `Chat::update_channel` nimmt eine Gilde, prueft
+/// Mitgliedschaft darin und verteilt an sie; mit einer 0 waere das
+/// Mitgliedschaft im Server 0 und ein Subject `guild.0.meta`.
 async fn update_channel<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
@@ -603,23 +696,48 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let channel = state.chat.channel_by_id(channel_id, user.id).await?;
-    let updated = state
-        .chat
-        .update_channel(
-            channel_id,
-            channel.guild_id,
-            user.id,
-            &ChannelAttrs {
-                name: &body.name,
-                topic: &body.topic,
-                position: body.position,
-                parent_id: body.parent_id,
-            },
-        )
-        .await?;
+    let updated = match channel.guild_id {
+        Some(guild_id) => {
+            state
+                .chat
+                .update_channel(
+                    channel_id,
+                    guild_id,
+                    user.id,
+                    &ChannelAttrs {
+                        name: &body.name,
+                        topic: &body.topic,
+                        position: body.position,
+                        parent_id: body.parent_id,
+                    },
+                )
+                .await?
+        }
+        // Von den vier Feldern wirkt hier nur `name`. Die anderen drei
+        // stillschweigend zu uebernehmen waere die schlechtere Variante:
+        // ein Kanal ohne Server hat kein Thema, steht in keiner Kategorie
+        // und in keiner sortierten Liste, und ein `position`, das irgendwo
+        // steht, waere eine Zusage, die keine Liste einloest.
+        None => {
+            state
+                .chat
+                .rename_group_dm(channel_id, user.id, &body.name)
+                .await?
+        }
+    };
     Ok(Json(ChannelBody::from(&updated)))
 }
 
+/// Loescht einen Kanal in einem Server.
+///
+/// Ein Kanal **ohne** Server wird hier abgelehnt, und zwar mit `400` statt
+/// mit dem `Error::internal`, das hier als Platzhalter stand: der Client
+/// macht nichts falsch an seiner Technik, er nimmt den falschen Weg. Einen
+/// Gruppen-DM **loescht** niemand — jeder Teilnehmer kann nur fuer sich
+/// gehen, und das ist `DELETE /api/v1/channels/{id}/recipients/@me`. Ein
+/// Loeschen durch einen Teilnehmer waere das Entfernen aller anderen mit,
+/// also eine Rechtepruefung ohne Rechtesystem; geht der Letzte, raeumt der
+/// Dienst den Kanal von selbst weg.
 async fn delete_channel<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
@@ -632,10 +750,134 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let channel = state.chat.channel_by_id(channel_id, user.id).await?;
+    let Some(guild_id) = channel.guild_id else {
+        return Err(Error::invalid(
+            "channel_id",
+            "ein Kanal ohne Server wird nicht geloescht, sondern verlassen: \
+             DELETE /api/v1/channels/{channel_id}/recipients/@me",
+        )
+        .into());
+    };
     state
         .chat
-        .delete_channel(channel_id, channel.guild_id, user.id)
+        .delete_channel(channel_id, guild_id, user.id)
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── Direktnachrichten ───────────────────────────────────────────────────
+
+/// Meine Kanaele ohne Server, aeltester zuerst.
+///
+/// Eigene Route und nicht Teil von `GET /api/v1/users/@me/guilds`: diese
+/// Kanaele gehoeren in keine Gilde, und sie unter einer einzusortieren waere
+/// genau die Null-Server-ID, gegen die der ganze Schritt gebaut ist.
+async fn my_dm_channels<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ChannelBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let kanaele = state.chat.dm_channels_of(user.id).await?;
+    Ok(Json(kanaele.iter().map(ChannelBody::from).collect()))
+}
+
+/// Legt einen Kanal ohne Server an: 1:1 oder Gruppe.
+///
+/// Genau **eines** der beiden Felder muss gesetzt sein. Beide zusammen sind
+/// zwei Absichten in einem Koerper, und keines ist keine — in beiden Faellen
+/// `400` mit dem Feldnamen, damit der Client weiss, welches er meinte.
+///
+/// `200` und nicht `201`, und zwar in **beiden** Faellen: der Aufruf ist
+/// idempotent, und ob der Kanal gerade entstand oder schon bestand,
+/// unterscheidet diese Antwort nicht. Ein `201` nur beim ersten Mal waere
+/// ehrlicher, setzte aber voraus, dass der Handler es weiss — er muesste
+/// die ID des Kanals gegen den Zeitpunkt dieser Anfrage rechnen, also eine
+/// Snowflake auf Millisekunden auslegen, um einen Statuscode zu waehlen. Was
+/// der Client braucht, ist der Kanal, und der steht in der Antwort.
+async fn create_dm_channel<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateDmChannelBody>,
+) -> Result<Json<ChannelBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let channel = match (body.recipient_id, body.recipient_ids.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(Error::invalid(
+                "recipient_id",
+                "entweder recipient_id oder recipient_ids, nicht beides",
+            )
+            .into())
+        }
+        (Some(other), None) => state.chat.open_dm(user.id, other).await?,
+        (None, Some(others)) => {
+            state
+                .chat
+                .create_group_dm(user.id, others, &body.name)
+                .await?
+        }
+        (None, None) => {
+            return Err(Error::invalid(
+                "recipient_id",
+                "recipient_id fuer einen 1:1-Kanal oder recipient_ids fuer eine Gruppe",
+            )
+            .into())
+        }
+    };
+    Ok(Json(ChannelBody::from(&channel)))
+}
+
+/// Nimmt einen eigenen Freund in einen Gruppenkanal auf.
+///
+/// `PUT` und nicht `POST`: der Aufruf ist idempotent — wer schon dabei ist,
+/// bleibt dabei, und der Kanal kommt unveraendert zurueck.
+///
+/// Darf jeder Teilnehmer. Eine Besitzerrolle fuer Gruppen gibt es nicht:
+/// Rollen gibt es nur in einem Server, und dieser Kanal hat keinen.
+async fn add_dm_recipient<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, user_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<ChannelBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let channel = state
+        .chat
+        .add_dm_recipient(channel_id, user.id, user_id)
+        .await?;
+    Ok(Json(ChannelBody::from(&channel)))
+}
+
+/// Verlaesst einen Gruppenkanal.
+///
+/// Nur `@me`: einen anderen hinauszuwerfen waere eine Rechtepruefung. Geht
+/// der letzte Teilnehmer, loescht der Dienst den Kanal — an einen Kanal ohne
+/// Teilnehmer kommt niemand mehr heran.
+async fn leave_dm_channel<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.leave_dm(channel_id, user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -679,6 +921,299 @@ where
     };
     let messages = state.chat.messages(channel_id, user.id, page).await?;
     Ok(Json(messages.iter().map(MessageBody::from).collect()))
+}
+
+// ── Pins und Stummschalten ──────────────────────────────────────────────
+//
+// Alle fuenf Routen hier gelten fuer **Server-Kanaele genauso wie fuer
+// Kanaele ohne Server**, und zwar ohne eine Verzweigung in diesem Modul: der
+// Dienst prueft den Zugang mit `Chat::channel_access`, und die traegt beide
+// Faelle schon. Das ist kein zusaetzliches Versprechen, sondern dieselbe
+// Funktion an einer Stelle.
+
+/// Pinnt eine Nachricht an.
+///
+/// `PUT` und nicht `POST`: der Aufruf ist idempotent — wer eine schon
+/// angepinnte Nachricht anpinnt, bekommt sie unveraendert zurueck, und es
+/// gibt kein zweites Ereignis.
+///
+/// Darf jeder, der den Kanal sehen darf: `VIEW_CHANNEL`, und mehr nicht.
+/// Dass in einem Server eigentlich `MANAGE_MESSAGES` davorgehoerte, ist eine
+/// benannte Luecke — die Begruendung steht an `Chat::pin_message`.
+///
+/// Dass die Nachricht wirklich in **diesem** Kanal liegt, prueft
+/// `Chat::pin_message`, und die Antwort darauf ist 404. Die Begruendung steht
+/// dort; hier genuegt: der Kanal im Pfad ist keine Zierde.
+async fn pin_message<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<MessageBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let message = state
+        .chat
+        .pin_message(channel_id, message_id, user.id, true)
+        .await?;
+    Ok(Json(MessageBody::from(&message)))
+}
+
+/// Loest einen Pin.
+///
+/// `204` und nicht die Nachricht: der Client hat sie, und was sich geaendert
+/// hat, ist ein Bit, das er schon gesetzt hat. Das ist der Unterschied zum
+/// Anpinnen — dort kommt die Nachricht zurueck, weil der Aufrufer sie
+/// moeglicherweise aus der Pin-Liste gar nicht kennt.
+///
+/// Idempotent wie das Anpinnen: einen Pin zu loesen, den es nicht gibt, ist
+/// kein Fehler.
+async fn unpin_message<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((channel_id, message_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state
+        .chat
+        .pin_message(channel_id, message_id, user.id, false)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Die angepinnten Nachrichten eines Kanals, neueste zuerst.
+///
+/// Ohne Seitenangabe, anders als `GET /channels/{id}/messages`: die Pins
+/// eines Kanals sind eine Handvoll und werden als Ganzes angezeigt. Kaeme
+/// eine Grenze dafuer, stuende sie im Modell und nicht hier.
+///
+/// Derselben Zugangspruefung unterworfen wie die Nachrichten selbst, und das
+/// ist der Punkt: sonst waere diese Route der zweite Weg, den Inhalt eines
+/// fremden Kanals zu lesen.
+async fn pins<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+) -> Result<Json<Vec<MessageBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let gepinnt = state.chat.pins(channel_id, user.id).await?;
+    Ok(Json(gepinnt.iter().map(MessageBody::from).collect()))
+}
+
+/// Setzt die persoenlichen Einstellungen des Anfragenden zu einem Kanal.
+///
+/// `PUT` und nicht `PATCH`: der Koerper sagt, wie es danach sein soll, und
+/// bei genau einer Einstellung ist das dasselbe. Idempotent.
+///
+/// Zugang ueber `Chat::channel_access`, also 404 fuer jeden, der den Kanal
+/// nicht sehen darf — und das ist nicht Formsache: sonst waere
+/// „stummgeschaltet, ja/nein" eine Auskunft darueber, ob der Kanal
+/// ueberhaupt existiert.
+///
+/// **Was das heute bewirkt, und was nicht:** es speichert eine Zeile. Es
+/// gibt keine Push-Benachrichtigungen und keine Ungelesen-Zaehler, also
+/// serverseitig nichts, was eine Stummschaltung unterdruecken koennte.
+/// Wirksam wird sie allein dadurch, dass der Client den Kanal leiser
+/// darstellt. Die ausfuehrliche Begruendung steht an
+/// `Chat::set_channel_muted`.
+async fn set_channel_settings<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(channel_id): Path<Snowflake>,
+    Json(body): Json<UpdateChannelSettingsBody>,
+) -> Result<Json<ChannelSettingsBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let einstellungen = state
+        .chat
+        .set_channel_muted(channel_id, user.id, body.muted)
+        .await?;
+    Ok(Json(ChannelSettingsBody::from(&einstellungen)))
+}
+
+/// Meine stummgeschalteten Kanaele, je als Dezimalstring.
+///
+/// Eine Liste von **IDs** und nicht von `ChannelSettingsBody`: gespeichert
+/// sind hier nur die stummen Kanaele, `muted` waere also in jeder Zeile
+/// `true` — ein Feld, das immer dasselbe sagt, ist schlechter als keines.
+/// Die Einzelantwort auf `PUT .../settings` traegt es, weil dort beide Werte
+/// vorkommen.
+///
+/// Die Liste mischt Kanaele aus Servern und Kanaele ohne Server, und das ist
+/// richtig: die Einstellung gehoert dem Nutzer, nicht dem Server. Woher ein
+/// Kanal kommt, weiss der Client aus seiner eigenen Kanalliste.
+///
+/// Ohne Zugangspruefung je Kanal — die Begruendung und die Luecke, die das
+/// offen laesst, stehen an `Chat::muted_channels_of`.
+async fn my_channel_settings<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Snowflake>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    Ok(Json(state.chat.muted_channels_of(user.id).await?))
+}
+
+// ── Freundschaften ──────────────────────────────────────────────────────
+
+/// Die eigenen Beziehungen: Freunde, ausstehende Anfragen, Blocks.
+///
+/// Alle vier Zustaende in einer Antwort, weil der Client sie ohnehin
+/// zusammen anzeigt und drei Routen dieselben Zeilen dreimal lesen wuerden.
+/// Welcher Reiter eine Zeile zeigt, entscheidet ihr `state`.
+async fn relationships<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RelationshipBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehungen = state.chat.relationships_of(user.id).await?;
+    Ok(Json(
+        beziehungen.iter().map(RelationshipBody::from).collect(),
+    ))
+}
+
+/// Stellt eine Freundschaftsanfrage an einen **exakten** Benutzernamen.
+///
+/// **Es gibt hier keine Suche**, und das ist Absicht und keine fehlende
+/// Funktion: eine Namenssuche macht jeden Nutzer auffindbar, und wer den
+/// Namen nicht genau kennt, soll niemanden finden. Kein Praefix, keine
+/// Aehnlichkeit, keine Vorschlaege — nur der ganze Name.
+///
+/// Dass die Route einen Namen nimmt und der Dienst zwei IDen, ist der
+/// Grund, warum dieser Handler laenger aussieht als die anderen:
+/// `rookery_chat::Chat` kennt keine Nutzer, nur IDs, und das soll so
+/// bleiben. Also wird hier nachgeschlagen und dort nur noch verglichen.
+///
+/// Ein unbekannter Name und ein Block geben **dieselbe** Antwort: 404 mit
+/// demselben Text. Wer blockiert wurde, soll es nicht an einer anderen
+/// Antwort merken.
+async fn request_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateRelationshipBody>,
+) -> Result<(StatusCode, Json<RelationshipBody>), ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let andere = state.auth.user_by_username(&body.username).await?;
+    let beziehung = state.chat.request_friendship(user.id, andere.id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(RelationshipBody::from(&beziehung)),
+    ))
+}
+
+/// Nimmt eine Freundschaftsanfrage an.
+///
+/// `PUT` und nicht `POST`: der Aufruf ist idempotent — zweimal annehmen
+/// ergibt dieselbe Freundschaft und keinen Fehler.
+async fn accept_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<Json<RelationshipBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehung = state.chat.accept_friendship(user.id, user_id).await?;
+    Ok(Json(RelationshipBody::from(&beziehung)))
+}
+
+/// Lehnt eine Anfrage ab, nimmt eine eigene zurueck oder beendet eine
+/// Freundschaft.
+///
+/// Alle drei auf **einer** Route, weil es alle drei derselbe Vorgang sind:
+/// die Beziehung gibt es danach nicht mehr. Drei Routen dafuer waeren drei
+/// Namen fuer eine Wirkung, und der Client muesste erst in seiner Liste
+/// nachsehen, welche er nehmen darf.
+///
+/// Einen **Block** hebt diese Route nicht auf — dafuer gibt es
+/// `DELETE /api/v1/users/@me/blocks/{user_id}`.
+async fn remove_relationship<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.decline_friendship(user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Blockiert einen Nutzer.
+///
+/// Beendet eine bestehende Freundschaft und ausstehende Anfragen in beide
+/// Richtungen. Der Blockierte erfaehrt es nicht: er bekommt kein Ereignis
+/// ueber den Block, nur das Verschwinden der Beziehung, wenn eine bestand.
+async fn block_user<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<Json<RelationshipBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let beziehung = state.chat.block_user(user.id, user_id).await?;
+    Ok(Json(RelationshipBody::from(&beziehung)))
+}
+
+/// Hebt einen eigenen Block auf.
+///
+/// Eine Freundschaft, die vor dem Block bestand, kommt dadurch **nicht**
+/// zurueck: danach ist zwischen den beiden nichts, und wer wieder befreundet
+/// sein will, fragt neu.
+async fn unblock_user<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(user_id): Path<Snowflake>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.unblock_user(user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ── Kontoverwaltung ──────────────────────────────────────────────────────────

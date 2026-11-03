@@ -569,3 +569,40 @@ async fn ein_nutzer_den_es_nicht_gibt_ist_ein_404() {
     let err = w.auth.user(erfunden).await.unwrap_err();
     assert_eq!(err.status().as_u16(), 404);
 }
+
+#[tokio::test]
+async fn der_exakte_name_wird_gefunden_und_sonst_nichts() {
+    // Fuer die Freundschaftsanfrage: ein **exakter** Name, keine Suche.
+    let w = welt();
+    let nutzer = w
+        .auth
+        .register(anmeldung("kraehe", "lk@example.com"))
+        .await
+        .unwrap();
+
+    // Gross- und Kleinschreibung spielt keine Rolle, Rand auch nicht:
+    // `username` ist ohnehin unabhaengig davon eindeutig.
+    for geschrieben in ["kraehe", "KRAEHE", "  Kraehe  "] {
+        assert_eq!(
+            w.auth.user_by_username(geschrieben).await.unwrap().id,
+            nutzer.id,
+            "{geschrieben}",
+        );
+    }
+
+    // Ein Teil des Namens findet niemanden. Das ist Absicht und keine
+    // fehlende Funktion: eine Suche macht jeden Nutzer auffindbar.
+    for daneben in ["kraeh", "kraehen", "raehe"] {
+        let err = w.auth.user_by_username(daneben).await.unwrap_err();
+        assert_eq!(err.status().as_u16(), 404, "{daneben}");
+    }
+
+    // Und ein Name, der schon die Formregeln verletzt, ist **auch** ein
+    // 404 und kein 400. Ein InvalidArgument wuerde dem Fragenden sagen,
+    // dass es diesen Namen so gar nicht geben kann — also die Regeln
+    // ausplaudern, nach denen Namen gebildet sind.
+    for unmoeglich in ["", "a", "mit leerzeichen", "*", &"x".repeat(200)] {
+        let err = w.auth.user_by_username(unmoeglich).await.unwrap_err();
+        assert_eq!(err.status().as_u16(), 404, "{unmoeglich:?}");
+    }
+}

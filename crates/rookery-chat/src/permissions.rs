@@ -135,6 +135,35 @@ impl Permissions {
             | Self::SCREENSHARE.0,
     );
 
+    /// Die Rechte in einem Kanal **ohne Server**.
+    ///
+    /// Eine feste Menge und keine Rechnung: ein Kanal ohne Server hat keine
+    /// Rollen und keine Ueberschreibungen, an denen eine Rechnung ansetzen
+    /// koennte. Wer teilnimmt, hat genau das hier; wer nicht teilnimmt, sieht
+    /// den Kanal gar nicht.
+    ///
+    /// Dieselben Bits wie [`Permissions::EVERYONE_DEFAULT`], aber
+    /// ausgeschrieben und nicht abgeleitet: die Vorgabe der Standardrolle ist
+    /// eine Entscheidung ueber Server, die sich aendern darf, ohne dass sich
+    /// damit stillschweigend aendert, was in einer Direktnachricht erlaubt
+    /// ist.
+    ///
+    /// Was **nicht** darin steht, ist der eigentliche Punkt: nichts, was
+    /// verwaltet. Kein `MANAGE_CHANNELS`, kein `MANAGE_ROLES`, kein
+    /// `MANAGE_MESSAGES`, kein `ADMINISTRATOR`. Jede Pruefung im Dienst, die
+    /// eines davon verlangt, weist damit einen Kanal ohne Server ab, ohne
+    /// dass sie den Fall selbst kennen muss.
+    pub const OHNE_SERVER: Self = Self(
+        Self::VIEW_CHANNEL.0
+            | Self::SEND_MESSAGES.0
+            | Self::ADD_REACTIONS.0
+            | Self::ATTACH_FILES.0
+            | Self::EMBED_LINKS.0
+            | Self::SPEAK.0
+            | Self::VIDEO.0
+            | Self::SCREENSHARE.0,
+    );
+
     /// Das Bitfeld selbst.
     #[must_use]
     pub const fn bits(self) -> u64 {

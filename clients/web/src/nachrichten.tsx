@@ -10,7 +10,8 @@
 import { entstanden, type Message } from "@rookery/client-core";
 import { useEffect, useRef } from "react";
 
-import { useSpeicher } from "./sitzung";
+import { mitErwaehnungen, nameVon, useTat } from "./gemeinsam";
+import { sitzung, useSpeicher } from "./sitzung";
 
 // Ein Selektor muss bei gleichem Zustand dieselbe Referenz liefern.
 // Ein frisches `[]` im Zweig "noch nichts geladen" sieht fuer React
@@ -23,6 +24,8 @@ export function Nachrichten() {
     kanal === null ? LEERE : (z.nachrichten[kanal] ?? LEERE),
   );
   const ich = useSpeicher((z) => z.nutzer);
+  const leute = useSpeicher((z) => z.leute);
+  const tat = useTat();
   const kasten = useRef<HTMLDivElement>(null);
   const warUnten = useRef(true);
 
@@ -60,17 +63,46 @@ export function Nachrichten() {
           noch nicht.
         </p>
       )}
-      {nachrichten.map((m) => (
-        <article key={m.id} className="nachricht">
-          <span className="verfasser">
-            {m.author_id === ich?.id ? (ich?.display_name ?? "ich") : `#${m.author_id.slice(-4)}`}
-          </span>
-          <time dateTime={new Date(entstanden(m.id)).toISOString()}>
-            {uhrzeit(entstanden(m.id))}
-          </time>
-          <p>{m.content}</p>
-        </article>
-      ))}
+      {nachrichten.map((m) => {
+        // Eine Erwaehnung **meiner** ID hebt die Zeile hervor. Geprueft
+        // wird an der Liste, die der Server mitschickt, und nicht am Text:
+        // dieselbe Regel ein zweites Mal im Client umzusetzen heisst, zwei
+        // Antworten auf eine Frage zu haben.
+        const meint = ich !== null && m.mentions.includes(ich.id);
+        return (
+          <article
+            key={m.id}
+            className={["nachricht", meint ? "erwaehnt" : "", m.pinned ? "gepinnt" : ""]
+              .filter((c) => c.length > 0)
+              .join(" ")}
+          >
+            <span className="verfasser">{nameVon(leute, m.author_id)}</span>
+            <time dateTime={new Date(entstanden(m.id)).toISOString()}>
+              {uhrzeit(entstanden(m.id))}
+            </time>
+            {m.pinned ? (
+              <span className="nadel" title="angepinnt">
+                {"\u{1F4CC}"}
+              </span>
+            ) : null}
+            <button
+              className="flach pinnknopf"
+              disabled={tat.laeuft || kanal === null}
+              onClick={() => {
+                if (kanal === null) return;
+                tat.fuehren(
+                  () => sitzung.pinSetzen(kanal, m.id, !m.pinned),
+                  "nicht geaendert",
+                );
+              }}
+            >
+              {m.pinned ? "loesen" : "anpinnen"}
+            </button>
+            <p>{mitErwaehnungen(m.content, leute)}</p>
+          </article>
+        );
+      })}
+      {tat.fehler !== null ? <p className="fehler">{tat.fehler}</p> : null}
     </div>
   );
 }

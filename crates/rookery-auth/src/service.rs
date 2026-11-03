@@ -314,6 +314,43 @@ where
             .ok_or_else(|| Error::not_found(format!("Nutzer {user_id}")))
     }
 
+    /// Sucht einen Nutzer zu einem **exakten** Benutzernamen.
+    ///
+    /// Exakt heisst: keine Suche, keine Vorschlaege, kein Praefix, keine
+    /// Aehnlichkeit. Gross- und Kleinschreibung spielt keine Rolle, weil
+    /// `username` sie ohnehin nicht unterscheidet
+    /// ([`model::normalize_username`] schreibt klein, und die Spalte ist
+    /// `citext UNIQUE`) — das ist keine Unschaerfe, sondern dieselbe
+    /// Eindeutigkeit wie beim Anmelden.
+    ///
+    /// Gebraucht wird das von `POST /api/v1/users/@me/relationships`: eine
+    /// Freundschaftsanfrage geht an einen Namen, den der Fragende kennt. Dass
+    /// es daneben **keine** Namenssuche gibt, ist Absicht und keine fehlende
+    /// Funktion — eine Suche macht jeden Nutzer auffindbar, und wer den Namen
+    /// nicht genau kennt, soll niemanden finden.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Namen nicht gibt — und **auch** dann,
+    /// wenn er schon die Formregeln verletzt, nicht
+    /// [`Error::InvalidArgument`]. Genau wie [`Auth::lookup`] fuer die
+    /// Anmeldung: ein `InvalidArgument` wuerde dem Aufrufer sagen, dass es
+    /// diesen Namen so gar nicht geben **kann**, und damit die Regeln
+    /// ausplaudern, nach denen Namen gebildet sind. Fuer den Fragenden ist
+    /// beides dasselbe: diesen Nutzer gibt es nicht.
+    ///
+    /// Der Text ist derselbe wie der, mit dem der Chat-Dienst einen
+    /// blockierten Nutzer verschweigt. Das ist nicht Zufall: wer blockiert
+    /// wurde, soll es nicht an einer anderen Antwort merken.
+    pub async fn user_by_username(&self, raw: &str) -> Result<User, Error> {
+        let nicht_gefunden = || Error::not_found("Nutzer");
+        let name = model::normalize_username(raw.trim()).map_err(|_| nicht_gefunden())?;
+        self.users
+            .by_username(&name)
+            .await?
+            .ok_or_else(nicht_gefunden)
+    }
+
     /// Setzt den Anzeigenamen und gibt den Nutzer danach zurueck.
     ///
     /// Der Nutzer wird vorher gelesen, weil ein leerer Anzeigename auf den
