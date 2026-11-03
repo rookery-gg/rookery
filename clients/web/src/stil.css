@@ -457,6 +457,139 @@ button:focus-visible {
   max-height: 10rem;
 }
 
+/* --- Emoji-Auswahl --------------------------------------------------- */
+
+/* `flex-end`, damit der Knopf an der Unterkante des Feldes bleibt, auch
+   wenn der Nutzer das Feld hoehergezogen hat. */
+.verfasszeile {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.4rem;
+}
+
+.verfasszeile textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Der Bezug fuer die schwebende Flaeche. Nicht `.verfassen` selbst: von
+   dort aus waere sie an der linken Kante verankert, und sie soll unter
+   dem Knopf stehen, der sie aufklappt. */
+.emojihuelle {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.emojihuelle > .emojiauf {
+  font-size: 1.2rem;
+  line-height: 1;
+  padding: 0.4rem 0.5rem;
+}
+
+/* Klappt nach **oben** auf, nicht nach unten: der Verfasser steht am
+   unteren Rand des Fensters, und eine Flaeche nach unten laege zur
+   Haelfte ausserhalb. `absolute` statt eines Platzes im Fluss, damit das
+   Aufklappen den Verfasser nicht verschiebt -- sonst rutschte die
+   Nachricht, die man gerade liest, aus dem Bild. */
+.emojiwahl {
+  position: absolute;
+  bottom: calc(100% + 0.4rem);
+  right: 0;
+  z-index: 4;
+  /* Breite aus der Spaltenzahl gerechnet: neun Knoepfe plus Polsterung.
+     `min()` haelt sie auf einem schmalen Fenster im Bild. */
+  width: min(21rem, calc(100vw - 2rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.5rem;
+  border: 1px solid var(--linie);
+  border-radius: 12px;
+  background: var(--grund);
+}
+
+.emojiwahl input {
+  font-size: 0.85rem;
+  padding: 0.35rem 0.5rem;
+}
+
+.emojireiter {
+  display: flex;
+  gap: 0.1rem;
+}
+
+.emojireiter button {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 1rem;
+  line-height: 1.2;
+  padding: 0.2rem 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.emojireiter button:hover {
+  background: var(--grund-3);
+}
+
+/* Die Hoehe ist gedeckelt und die Liste scrollt: elfhundert Emoji in
+   einer Flaeche, die mitwaechst, reichen sonst oben aus dem Bild hinaus.
+   `dvh` statt `vh`, weil auf dem Telefon die Adresszeile mitzaehlt. */
+.emojiliste {
+  max-height: min(15rem, 40dvh);
+  overflow-y: auto;
+  /* Damit das Scrollen am Ende der Liste nicht die Nachrichtenliste
+     dahinter weiterschiebt. */
+  overscroll-behavior: contain;
+}
+
+/* Die Ueberschrift bleibt stehen, solange ihre Gruppe sichtbar ist --
+   sonst weiss man nach drei Rollen nicht mehr, wo man ist. Eigener
+   Grund, weil die Knoepfe darunter durchscheinen wuerden. */
+.emojiliste h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 0.35rem 0.15rem 0.2rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-leise);
+  background: var(--grund);
+}
+
+/* `grid-template-columns` steht nicht hier, sondern kommt aus
+   `SPALTEN` in `emojiwahl.tsx`: die Pfeiltasten rechnen mit derselben
+   Zahl, und zwei Stellen liefen auseinander. */
+.emojiraster {
+  display: grid;
+  gap: 0.1rem;
+}
+
+/* Kein eigener Zeichensatz fuer die Emoji: der waere ein Download von
+   mehreren Megabyte, und jedes System bringt seinen mit. Dass dasselbe
+   Emoji auf zwei Geraeten verschieden aussieht, ist damit gewollt. */
+.emojiraster button {
+  padding: 0.1rem 0;
+  font-size: 1.25rem;
+  line-height: 1.45;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 6px;
+}
+
+.emojiraster button:hover {
+  background: var(--grund-3);
+}
+
+.emojileer {
+  margin: 0;
+  padding: 0.6rem 0.2rem;
+  font-size: 0.85rem;
+}
+
 /* --- Zustandszeile -------------------------------------------------- */
 
 .zustand {

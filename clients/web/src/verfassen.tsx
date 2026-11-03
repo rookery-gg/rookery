@@ -1,10 +1,16 @@
 // Das Eingabefeld.
 //
-// Noch ohne Markdown, Emoji und Mentions: der Renderer dafuer braucht
-// eine strikte Allowlist, und eine halbe Allowlist ist eine Luecke.
+// Noch ohne Markdown und Mentions: der Renderer dafuer braucht eine
+// strikte Allowlist, und eine halbe Allowlist ist eine Luecke.
 // Was es hier gibt, ist das Verhalten, das man erwartet -- Enter
 // schickt, Shift+Enter bricht die Zeile um -- und eine ehrliche
 // Fehlermeldung, wenn der Server ablehnt.
+//
+// Emoji gibt es, und sie kosten den Server nichts: `normalize_content`
+// zaehlt Zeichen statt Bytes, und die Pruefung auf unsichtbare Zeichen
+// laeuft ueber Namen und ausdruecklich nicht ueber Nachrichtentext --
+// sonst zerfiele jede Emoji-Familie an ihrem Nullbreitenverbinder. Was
+// gefehlt hat, war nur das Auswahlfeld; es steht in `emojiwahl.tsx`.
 
 import {
   direktbeschriftung,
@@ -15,8 +21,9 @@ import {
   offenerKanal,
 } from "@rookery/client-core";
 import { Permission } from "@rookery/proto";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import { Emojiknopf } from "./emojiwahl";
 import { sitzung, useSpeicher } from "./sitzung";
 
 const SENDEN = BigInt(Permission.SEND_MESSAGES);
@@ -44,6 +51,24 @@ export function Verfassen() {
   });
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
+  const feld = useRef<HTMLTextAreaElement>(null);
+  // Wohin die Einfuegemarke nach dem naechsten Zeichnen gehoert. React
+  // setzt den Wert des Feldes erst dann; wer die Marke vorher setzt,
+  // setzt sie im alten Text, und der Browser schiebt sie beim neuen ans
+  // Ende. `null` heisst: nichts anzufassen.
+  const marke = useRef<number | null>(null);
+  // Ob die Einfuegemarke ueberhaupt etwas bedeutet. Ein Textfeld, in dem
+  // noch niemand stand, meldet 0 -- und ein Emoji landete damit vor dem
+  // Text statt dahinter. Also: solange das Feld keinen Fokus hatte,
+  // haengt das Zeichen hinten an.
+  const beruehrt = useRef(false);
+
+  useEffect(() => {
+    const ziel = marke.current;
+    if (ziel === null) return;
+    marke.current = null;
+    feld.current?.setSelectionRange(ziel, ziel);
+  }, [text]);
 
   // Die Anrede nennt, wohin es geht. Ein Kanal ohne Server hat keinen
   // Namen, der danebenstehen koennte -- darum derselbe Weg zur
@@ -85,6 +110,29 @@ export function Verfassen() {
     }
   }
 
+  /**
+   * Setzt ein Emoji an die Einfuegemarke.
+   *
+   * An die Marke und nicht hinten dran: wer mitten im Satz ein Emoji
+   * einsetzt, will es dort. Steht etwas in der Auswahl, wird es ersetzt
+   * -- dasselbe, was Tippen tun wuerde.
+   *
+   * Der Fokus bleibt, wo er ist. Ihn hierher zu holen hiesse, die
+   * Auswahlflaeche nach dem ersten Klick unbedienbar zu machen; die
+   * Marke laesst sich an einem Feld ohne Fokus genauso setzen, und beim
+   * naechsten Klick steht sie schon hinter dem vorigen Emoji.
+   */
+  function emojiEinfuegen(zeichen: string) {
+    const stelle = beruehrt.current ? feld.current : null;
+    const von = stelle?.selectionStart ?? text.length;
+    const bis = stelle?.selectionEnd ?? text.length;
+    setText(text.slice(0, von) + zeichen + text.slice(bis));
+    marke.current = von + zeichen.length;
+    // Ab jetzt steht die Marke dort, wo dieser Einschub endet, und das
+    // naechste Emoji darf sich darauf verlassen.
+    beruehrt.current = true;
+  }
+
   function taste(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -104,20 +152,31 @@ export function Verfassen() {
           "Nachrichten senden". Lesen darfst du weiter.
         </p>
       ) : null}
-      <textarea
-        rows={1}
-        value={text}
-        disabled={gesperrt}
-        placeholder={
-          kanal === null || name === null
-            ? "Kein Kanal offen"
-            : darfSenden
-              ? `Nachricht an ${name}`
-              : "Nachrichten senden fehlt"
-        }
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={taste}
-      />
+      {/* Feld und Emoji-Knopf in einer Zeile. Die Auswahlflaeche schwebt
+          **ueber** dem Verfasser und klappt nach oben auf: der Verfasser
+          sitzt am unteren Rand, und eine Flaeche im Fluss wuerde beim
+          Aufklappen die ganze Nachrichtenliste verschieben. */}
+      <div className="verfasszeile">
+        <textarea
+          rows={1}
+          ref={feld}
+          value={text}
+          disabled={gesperrt}
+          placeholder={
+            kanal === null || name === null
+              ? "Kein Kanal offen"
+              : darfSenden
+                ? `Nachricht an ${name}`
+                : "Nachrichten senden fehlt"
+          }
+          onFocus={() => {
+            beruehrt.current = true;
+          }}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={taste}
+        />
+        <Emojiknopf onWahl={emojiEinfuegen} gesperrt={gesperrt} />
+      </div>
     </div>
   );
 }
