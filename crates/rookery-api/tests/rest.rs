@@ -157,6 +157,33 @@ async fn zweiter_nutzer(app: &Router) -> String {
     body["token"].as_str().unwrap().to_owned()
 }
 
+/// Registriert und meldet einen Nutzer mit diesem Namen an.
+///
+/// Neben [`zweiter_nutzer`], das seinen Namen fest eingebaut hat: die
+/// Verwaltung braucht bis zu vier Beteiligte — einen Inhaber, einen
+/// Moderator, ein Ziel und einen Fremden —, und vier Helfer mit festen Namen
+/// waeren viermal derselbe Rumpf. Der vorhandene bleibt, weil die Tests, die
+/// ihn benutzen, ihren zweiten Nutzer beim Namen nennen.
+async fn nutzer(app: &Router, name: &str) -> String {
+    post(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "username": name,
+            "email": format!("{name}@example.com"),
+            "password": "korrekt pferd batterie",
+        }),
+    )
+    .await;
+    let (_, body) = post(
+        app,
+        "/api/v1/auth/login",
+        json!({"identifier": name, "password": "korrekt pferd batterie"}),
+    )
+    .await;
+    body["token"].as_str().unwrap().to_owned()
+}
+
 /// Gilde und Textkanal, angelegt von `token`.
 async fn gilde_mit_kanal(app: &Router, token: &str) -> (String, String) {
     let (status, gilde) =
@@ -173,6 +200,42 @@ async fn gilde_mit_kanal(app: &Router, token: &str) -> (String, String) {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{kanal}");
     (gilde_id, kanal["id"].as_str().unwrap().to_owned())
+}
+
+/// Holt `beitreter` in die Gilde — ueber eine Einladung, denn das ist der
+/// einzige Weg hinein.
+///
+/// Bis zu den Einladungen stand an den Aufrufstellen
+/// `POST /api/v1/guilds/{id}/members/@me`. Die Tests, die ihn benutzten,
+/// pruefen weiter dasselbe wie vorher: nicht den Beitritt, sondern was
+/// **danach** gilt. Der Weg hinein steckt darum in diesem Helfer und nicht
+/// sechsmal im Testkoerper — und wenn er sich noch einmal aendert, aendert
+/// er sich an einer Stelle.
+///
+/// Gibt die `MemberBody`-Antwort heraus und prueft dabei die beiden
+/// Statuscodes, auf die es ankommt: `201` beim Anlegen des Links (ein Code
+/// entsteht), `200` beim Einloesen (angelegt wird eine Mitgliedschaft, und
+/// ob sie gerade entstand, unterscheidet diese Antwort nicht).
+async fn beitreten(app: &Router, gilde_id: &str, inhaber: &str, beitreter: &str) -> Value {
+    let (status, einladung) = post_mit_token(
+        app,
+        &format!("/api/v1/guilds/{gilde_id}/invites"),
+        inhaber,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{einladung}");
+    let code = einladung["code"].as_str().unwrap();
+
+    let (status, mitglied) = post_mit_token(
+        app,
+        &format!("/api/v1/invites/{code}"),
+        beitreter,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    mitglied
 }
 
 /// Steht dieser Kanal in der Kanalliste?
@@ -511,7 +574,12 @@ async fn gilden_und_kanalpfade_brauchen_ein_token() {
         ("POST", "/api/v1/guilds".to_owned()),
         ("GET", "/api/v1/users/@me/guilds".to_owned()),
         ("GET", format!("/api/v1/guilds/{gilde_id}")),
-        ("POST", format!("/api/v1/guilds/{gilde_id}/members/@me")),
+        // Der Beitritt stand hier als `POST .../members/@me`, bis die
+        // Einladungen ihn ersetzten. Jetzt stehen die beiden Pfade da, die
+        // es wirklich gibt: der Link, mit dem man einlaedt, und der Weg
+        // hinaus.
+        ("POST", format!("/api/v1/guilds/{gilde_id}/invites")),
+        ("DELETE", format!("/api/v1/guilds/{gilde_id}/members/@me")),
         ("GET", format!("/api/v1/guilds/{gilde_id}/channels")),
         ("POST", format!("/api/v1/guilds/{gilde_id}/channels")),
         ("GET", format!("/api/v1/channels/{kanal_id}/messages")),
@@ -612,15 +680,11 @@ async fn zwei_nutzer_unterhalten_sich_ueber_rest() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["type"], "urn:rookery:error:not-found");
 
-    // Beitreten gibt 200 und nicht 201: es ist idempotent.
-    let (status, member) = post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{member}");
+    // Hinein kommt man nur ueber eine Einladung; die Antwort ist 200 und
+    // nicht 201, weil angelegt eine Mitgliedschaft wird und diese Antwort
+    // nicht unterscheidet, ob sie gerade entstand. Beides prueft
+    // [`beitreten`].
+    let member = beitreten(&app, &gilde_id, &a, &b).await;
     assert_eq!(member["guild_id"], gilde_id);
     assert!(member["joined_at_ms"].is_u64());
 
@@ -991,13 +1055,7 @@ async fn die_eigenen_rechte_kommen_als_zahlenstring_und_als_namen() {
     let (status, _) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
+    beitreten(&app, &gilde_id, &a, &b).await;
     let (status, seine) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
     assert_eq!(status, StatusCode::OK, "{seine}");
     assert_eq!(seine["permissions"], "16224", "@everyone und sonst nichts");
@@ -1017,13 +1075,7 @@ async fn die_eigenen_rechte_in_einem_kanal_beruecksichtigen_die_ueberschreibung(
     let b = zweiter_nutzer(&app).await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
     let b_id = eigene_id(&app, &b).await;
-    post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
+    beitreten(&app, &gilde_id, &a, &b).await;
 
     let pfad = format!("/api/v1/channels/{kanal_id}/permissions/@me");
     let (status, vorher) = get_mit_token(&app, &pfad, &format!("Bearer {b}")).await;
@@ -1102,14 +1154,7 @@ async fn mitglieder_und_ihre_rollen_ueber_rest() {
     let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
     let b_id = eigene_id(&app, &b).await;
 
-    let (status, beitritt) = post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{beitritt}");
+    let beitritt = beitreten(&app, &gilde_id, &a, &b).await;
     // @everyone steht nie in der Liste: jedes Mitglied hat sie.
     assert_eq!(
         beitritt["role_ids"].as_array().unwrap().len(),
@@ -1166,13 +1211,7 @@ async fn kanalueberschreibungen_ueber_rest() {
     let a = mit_token(&app).await;
     let b = zweiter_nutzer(&app).await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
-    post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
+    beitreten(&app, &gilde_id, &a, &b).await;
     let pfad = format!("/api/v1/channels/{kanal_id}/permissions");
 
     let (status, leer) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
@@ -1256,13 +1295,7 @@ async fn ein_verborgener_kanal_fehlt_in_der_liste_und_gibt_404() {
     let a = mit_token(&app).await;
     let b = zweiter_nutzer(&app).await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
-    post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
+    beitreten(&app, &gilde_id, &a, &b).await;
 
     mit_methode(
         &app,
@@ -1313,13 +1346,7 @@ async fn ohne_manage_roles_gibt_es_403_und_keine_vorschau() {
     let a = mit_token(&app).await;
     let b = zweiter_nutzer(&app).await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
-    post_mit_token(
-        &app,
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        &b,
-        json!({}),
-    )
-    .await;
+    beitreten(&app, &gilde_id, &a, &b).await;
 
     // Lesen darf jedes Mitglied: Rollennamen stehen an jedem Mitglied und in
     // jeder Ueberschreibung.
@@ -1694,6 +1721,13 @@ async fn ein_passendes_if_none_match_ergibt_304_ohne_rumpf() {
 /// Die Route prueft gegen die Systemuhr und nicht gegen die eingesteckte
 /// `Clock` des Anmeldedienstes; der Grund steht am Handler. Ein Test, der
 /// signierte Adressen baut, muss darum dieselbe Uhr benutzen.
+///
+/// Seit den Timeouts hat er einen zweiten Benutzerkreis, und zwar aus
+/// demselben Grund: `rookery_chat::store::now_ms` liest dieselbe Systemuhr,
+/// und `check_timeout` lehnt jeden Zeitpunkt in der Vergangenheit ab — eine
+/// feste Zahl im Test waere nach dem ersten Lauf Vergangenheit. Er steht
+/// trotzdem hier und nicht oben bei den uebrigen Helfern, damit der Diff
+/// dieses Schrittes keine Zeile verschiebt, die mit ihm nichts zu tun hat.
 fn jetzt_ms() -> u64 {
     u64::try_from(
         std::time::SystemTime::now()
@@ -2986,4 +3020,688 @@ async fn die_pin_und_einstellungspfade_brauchen_ein_token() {
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{methode} {pfad}");
     }
+}
+
+// ── Serververwaltung ────────────────────────────────────────────────────
+//
+// Je ein Durchlauf pro Route, und bei den Massnahmen zusaetzlich die
+// Absage: ein Test, der nur den erlaubten Weg geht, belegt nicht, dass es
+// einen verbotenen gibt. Die Statuscodes stehen hier und nicht nur im
+// Dienst, weil sie die oeffentliche Zusage sind — ein 403, aus dem ein 404
+// wird, ist eine Aenderung an der API.
+
+/// Legt eine Rolle mit diesen Rechten an und gibt sie `ziel_id`.
+///
+/// Die Position ist ein Parameter und kein Standard: wer wen anfassen darf,
+/// entscheidet der Rang, und ein Test, der die Position nicht nennt, pruefte
+/// die Hierarchie aus Versehen mit.
+async fn rolle_fuer(
+    app: &Router,
+    gilde_id: &str,
+    inhaber: &str,
+    ziel_id: &str,
+    rechte: &str,
+    position: i32,
+) {
+    let (status, rolle) = post_mit_token(
+        app,
+        &format!("/api/v1/guilds/{gilde_id}/roles"),
+        inhaber,
+        json!({"name": "Wache", "permissions": rechte, "position": position}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rolle}");
+    let rolle_id = rolle["id"].as_str().unwrap().to_owned();
+    let (status, zuweisung) = mit_methode(
+        app,
+        "PUT",
+        &format!("/api/v1/guilds/{gilde_id}/members/{ziel_id}/roles/{rolle_id}"),
+        inhaber,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{zuweisung}");
+}
+
+#[tokio::test]
+async fn eigentum_uebergeben_darf_nur_der_inhaber() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let fremd = nutzer(&app, "elster").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let a_id = eigene_id(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    let fremd_id = eigene_id(&app, &fremd).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/owner");
+
+    // Sich selbst zu nennen ist ein Zahlendreher und kein Leerlauf: 400 mit
+    // dem Feld, damit der Dialog sagen kann, welche Angabe falsch war.
+    let (status, problem) =
+        mit_methode(&app, "PUT", &pfad, &a, Some(json!({"user_id": a_id}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "user_id");
+
+    // Ein Nichtmitglied als Ziel gibt 404: ein Server, dessen Inhaber nicht
+    // drin ist, waere einer, den niemand mehr verwalten kann.
+    let (status, problem) =
+        mit_methode(&app, "PUT", &pfad, &a, Some(json!({"user_id": fremd_id}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+
+    // Ein gewoehnliches Mitglied bekommt 403 und nicht 404: es ist Mitglied
+    // und weiss, dass es den Server gibt.
+    let (status, problem) =
+        mit_methode(&app, "PUT", &pfad, &b, Some(json!({"user_id": b_id}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(problem["type"], "urn:rookery:error:forbidden");
+
+    // Der Inhaber darf, und die Antwort traegt den ganzen Server — der
+    // Aufrufer braucht die neue owner_id.
+    let (status, gilde) = mit_methode(&app, "PUT", &pfad, &a, Some(json!({"user_id": b_id}))).await;
+    assert_eq!(status, StatusCode::OK, "{gilde}");
+    assert_eq!(gilde["owner_id"], b_id);
+    assert_eq!(gilde["id"], gilde_id);
+
+    // Der alte Inhaber bleibt Mitglied: die Uebergabe ist eine Handlung und
+    // nicht zwei.
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Und er darf jetzt nicht mehr: ein zweiter, gleicher Aufruf gibt 403.
+    // Das ist der ehrliche Rand dieses PUT — es verspricht denselben
+    // Zustand und nicht denselben Statuscode.
+    let (status, _) = mit_methode(&app, "PUT", &pfad, &a, Some(json!({"user_id": b_id}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn serverregeln_setzen_und_wieder_abschaffen() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/rules");
+
+    // Ohne Regeln steht das Feld **trotzdem** da, als Leerstring. Kein
+    // skip_serializing_if: ein fehlendes Feld waere eine zweite
+    // Schreibweise fuer denselben Leerstring.
+    let (_, frisch) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(frisch.get("rules"), Some(&Value::from("")), "{frisch}");
+
+    let (status, gilde) = mit_methode(
+        &app,
+        "PUT",
+        &pfad,
+        &a,
+        Some(json!({"rules": "Sei freundlich."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{gilde}");
+    assert_eq!(gilde["rules"], "Sei freundlich.");
+
+    // Und sie kommen aus derselben Form wieder heraus, aus der jeder Client
+    // den Server liest.
+    let (_, gelesen) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(gelesen["rules"], "Sei freundlich.");
+
+    // Setzen braucht MANAGE_GUILD; ein gewoehnliches Mitglied bekommt 403.
+    let (status, problem) =
+        mit_methode(&app, "PUT", &pfad, &b, Some(json!({"rules": "Nein."}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+
+    // Der Leerstring schafft sie ab — dieselbe Aussage wie „keine Regeln",
+    // nur ausgesprochen.
+    let (status, gilde) = mit_methode(&app, "PUT", &pfad, &a, Some(json!({"rules": ""}))).await;
+    assert_eq!(status, StatusCode::OK, "{gilde}");
+    assert_eq!(gilde["rules"], "");
+}
+
+#[tokio::test]
+async fn kick_ueber_den_mitgliedspfad() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let c = nutzer(&app, "elster").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    let c_id = eigene_id(&app, &c).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    beitreten(&app, &gilde_id, &a, &c).await;
+
+    // c hat kein Recht und kommt an b nicht heran: 403 und nicht 404, denn
+    // b steht in derselben Mitgliederliste, die c lesen darf.
+    let (status, problem) = mit_methode(
+        &app,
+        "DELETE",
+        &format!("/api/v1/guilds/{gilde_id}/members/{b_id}"),
+        &c,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(problem["type"], "urn:rookery:error:forbidden");
+
+    // b bekommt KICK_MEMBERS (Bit 3) und damit eine Rolle ueber c.
+    rolle_fuer(&app, &gilde_id, &a, &b_id, "8", 3).await;
+    let (status, leer) = mit_methode(
+        &app,
+        "DELETE",
+        &format!("/api/v1/guilds/{gilde_id}/members/{c_id}"),
+        &b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{leer}");
+
+    // Danach gibt es den Server fuer c nicht mehr — und er steht nicht mehr
+    // in der Mitgliederliste.
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {c}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert!(
+        !liste
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["user_id"] == c_id.as_str()),
+        "{liste}"
+    );
+
+    // Ein Gekickter kommt mit einer gueltigen Einladung sofort wieder
+    // herein. Das ist der ganze Unterschied zur Sperre, und er ist gewollt.
+    beitreten(&app, &gilde_id, &a, &c).await;
+}
+
+#[tokio::test]
+async fn timeout_setzen_und_aufheben_zeigt_das_feld_oder_laesst_es_weg() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/members/{b_id}/timeout");
+    let bis = jetzt_ms() + 60_000;
+
+    // Ohne Timeout fehlt das Feld. Ein `null` oder eine 0 waeren zwei
+    // weitere Schreibweisen fuer „keiner"; die 0 saehe in JSON ausserdem
+    // wie ein Zeitstempel aus — 1970.
+    let (_, vorher) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/members"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    let seins = vorher
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user_id"] == b_id.as_str())
+        .unwrap();
+    assert!(seins.get("timeout_until_ms").is_none(), "{seins}");
+
+    // Ein Zeitpunkt in der Vergangenheit ist „aufheben" und hat seinen
+    // eigenen Weg: 400 mit dem Feld.
+    let (status, problem) = mit_methode(
+        &app,
+        "PUT",
+        &pfad,
+        &a,
+        Some(json!({"until_ms": jetzt_ms() - 1_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "until_ms");
+
+    let (status, mitglied) =
+        mit_methode(&app, "PUT", &pfad, &a, Some(json!({"until_ms": bis}))).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["user_id"], b_id);
+    assert_eq!(mitglied["guild_id"], gilde_id);
+    assert_eq!(mitglied["timeout_until_ms"], bis);
+    // Die Rollen stehen mit in der Antwort, und der Beitrittszeitpunkt auch:
+    // ein Timeout ist ein Zeitstempel an der Mitgliedschaft und kein
+    // Loeschen und Wiederanlegen.
+    assert_eq!(mitglied["role_ids"], json!([]));
+    assert!(mitglied["joined_at_ms"].is_u64());
+
+    // Ein gewoehnliches Mitglied darf niemanden stummstellen und auch
+    // niemanden freigeben.
+    let (status, _) = mit_methode(&app, "DELETE", &pfad, &b, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Aufheben antwortet mit derselben Form, und das Fehlen des Feldes ist
+    // die Aussage.
+    let (status, mitglied) = mit_methode(&app, "DELETE", &pfad, &a, None).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert!(mitglied.get("timeout_until_ms").is_none(), "{mitglied}");
+
+    // Zweimal aufheben ist kein Fehler.
+    let (status, _) = mit_methode(&app, "DELETE", &pfad, &a, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn ein_timeout_haelt_den_schreibpfad_an() {
+    // **Der wichtigste Test dieses Schrittes.** Ein Timeout, den nur die
+    // Oberflaeche beachtet, ist keiner: durchgesetzt wird er in
+    // `rookery_chat::permissions::effective` und damit auf jedem
+    // Schreibpfad. Geprueft wird er darum hier ueber die Nachrichtenroute
+    // und nicht ueber die Timeout-Route.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    let nachrichten = format!("/api/v1/channels/{kanal_id}/messages");
+    let timeout = format!("/api/v1/guilds/{gilde_id}/members/{b_id}/timeout");
+
+    let (status, _) = post_mit_token(&app, &nachrichten, &b, json!({"content": "hallo"})).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &timeout,
+        &a,
+        Some(json!({"until_ms": jetzt_ms() + 60_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 403 und nicht 404: ein Timeout entzieht das Schreiben und laesst
+    // VIEW_CHANNEL stehen — wer nichts mehr sehen darf, kann auch nicht
+    // lesen, worum es ging.
+    let (status, problem) =
+        post_mit_token(&app, &nachrichten, &b, json!({"content": "und jetzt?"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(problem["type"], "urn:rookery:error:forbidden");
+
+    // Lesen geht weiter.
+    let (status, _) = get_mit_token(&app, &nachrichten, &format!("Bearer {b}")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = mit_methode(&app, "DELETE", &timeout, &a, None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = post_mit_token(&app, &nachrichten, &b, json!({"content": "wieder da"})).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn sperrliste_setzen_lesen_und_entsperren() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let c = nutzer(&app, "elster").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let a_id = eigene_id(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    beitreten(&app, &gilde_id, &a, &c).await;
+    let liste = format!("/api/v1/guilds/{gilde_id}/bans");
+
+    // Lesen braucht BAN_MEMBERS: in dieser Liste steht neben jedem Namen
+    // ein Grund, den jemand im Vertrauen auf diese Grenze geschrieben hat.
+    let (status, _) = get_mit_token(&app, &liste, &format!("Bearer {c}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, ban) = mit_methode(
+        &app,
+        "PUT",
+        &format!("{liste}/{b_id}"),
+        &a,
+        Some(json!({"reason": "Dauerhaftes Gekraechze"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ban}");
+    assert_eq!(ban["guild_id"], gilde_id);
+    assert_eq!(ban["user_id"], b_id);
+    assert_eq!(ban["banned_by"], a_id);
+    assert_eq!(ban["reason"], "Dauerhaftes Gekraechze");
+    assert!(ban["created_at_ms"].is_u64(), "{ban}");
+
+    let (status, sperren) = get_mit_token(&app, &liste, &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::OK, "{sperren}");
+    assert_eq!(sperren.as_array().unwrap().len(), 1);
+    assert_eq!(sperren[0]["user_id"], b_id);
+
+    // Die Mitgliedschaft ist mit der Sperre weg.
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Und er kommt auch mit einer gueltigen Einladung nicht herein: **404
+    // und nicht 403**. Fuer einen Gesperrten existiert dieser Server nicht,
+    // und ein 403 verriete ihm, dass er noch da ist.
+    let (_, einladung) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/invites"),
+        &a,
+        json!({}),
+    )
+    .await;
+    let code = einladung["code"].as_str().unwrap().to_owned();
+    let (status, problem) =
+        post_mit_token(&app, &format!("/api/v1/invites/{code}"), &b, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+    assert_eq!(problem["type"], "urn:rookery:error:not-found");
+    // Und die Vorschau sagt ihm dasselbe.
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/invites/{code}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Entsperren ist idempotent und macht ihn **nicht** wieder zum
+    // Mitglied — er darf nur wieder herein.
+    let (status, leer) = mit_methode(&app, "DELETE", &format!("{liste}/{b_id}"), &a, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{leer}");
+    let (status, _) = mit_methode(&app, "DELETE", &format!("{liste}/{b_id}"), &a, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, sperren) = get_mit_token(&app, &liste, &format!("Bearer {a}")).await;
+    assert!(sperren.as_array().unwrap().is_empty(), "{sperren}");
+
+    let (status, mitglied) =
+        post_mit_token(&app, &format!("/api/v1/invites/{code}"), &b, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["user_id"], b_id);
+}
+
+#[tokio::test]
+async fn einladung_anlegen_auflisten_vorschauen_einloesen_widerrufen() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let fremd = nutzer(&app, "elster").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let a_id = eigene_id(&app, &a).await;
+    let fremd_id = eigene_id(&app, &fremd).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/invites");
+
+    // 201, denn hier entsteht wirklich etwas Neues: ein Code, den der
+    // Aufrufer nicht nennen kann und nicht erraten koennen soll.
+    let (status, einladung) = post_mit_token(&app, &pfad, &a, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{einladung}");
+    let code = einladung["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 8, "{einladung}");
+    assert_eq!(einladung["guild_id"], gilde_id);
+    assert_eq!(einladung["inviter_id"], a_id);
+    assert_eq!(einladung["max_uses"], 0, "0 heisst unbegrenzt");
+    assert_eq!(einladung["uses"], 0);
+    // `null` und **kein fehlendes Feld**: das null ist die Aussage „laeuft
+    // nie ab", und ein weggelassenes Feld waere die zweite Schreibweise
+    // dafuer.
+    assert_eq!(
+        einladung.get("expires_at_ms"),
+        Some(&Value::Null),
+        "{einladung}"
+    );
+    assert!(einladung["created_at_ms"].is_u64());
+
+    // Mit Dauer: der Server rechnet den Zeitpunkt aus der Dauer.
+    let (status, befristet) = post_mit_token(&app, &pfad, &a, json!({"max_age_s": 3600})).await;
+    assert_eq!(status, StatusCode::CREATED, "{befristet}");
+    assert!(
+        befristet["expires_at_ms"].as_u64().unwrap() > jetzt_ms(),
+        "{befristet}"
+    );
+
+    // Die Grenzen prueft der Dienst und nennt das Feld.
+    let (status, problem) = post_mit_token(&app, &pfad, &a, json!({"max_uses": 100_000})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "max_uses");
+
+    // Auflisten darf nur ein Verwalter — einem Fremden fehlt schon die
+    // Mitgliedschaft, und er bekommt 404 und nicht 403.
+    let (status, _) = get_mit_token(&app, &pfad, &format!("Bearer {fremd}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, liste) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    assert_eq!(liste.as_array().unwrap().len(), 2);
+
+    // Die Vorschau sieht jeder Angemeldete — und sie traegt **nicht** die
+    // volle GuildBody: owner_id und banner gehoeren dem, der drin ist.
+    let (status, vorschau) = get_mit_token(
+        &app,
+        &format!("/api/v1/invites/{code}"),
+        &format!("Bearer {fremd}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{vorschau}");
+    assert_eq!(vorschau["code"], code);
+    assert_eq!(vorschau["guild"]["id"], gilde_id);
+    assert_eq!(vorschau["guild"]["name"], "Die Kraehen");
+    assert_eq!(vorschau["guild"]["rules"], "");
+    assert_eq!(vorschau["uses"], 0);
+    assert_eq!(vorschau["max_uses"], 0);
+    assert_eq!(vorschau.get("expires_at_ms"), Some(&Value::Null));
+    // Nicht nur am Auszug, sondern **nirgends** in der Antwort: ein
+    // verschachtelter Auszug ist die Gelegenheit, dieselbe Angabe eine
+    // Ebene hoeher zu wiederholen.
+    let roh = vorschau.to_string();
+    assert!(!roh.contains("owner_id"), "{roh}");
+    assert!(!roh.contains("banner"), "{roh}");
+
+    // Einloesen: 200 und die Mitgliedschaft.
+    let (status, mitglied) =
+        post_mit_token(&app, &format!("/api/v1/invites/{code}"), &fremd, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["user_id"], fremd_id);
+    assert_eq!(mitglied["guild_id"], gilde_id);
+    assert_eq!(mitglied["role_ids"], json!([]));
+
+    // Die Verwendung ist gezaehlt, der Link aber nicht verschwunden: so
+    // sieht ein Verwalter, dass sein Link benutzt wurde.
+    let (_, liste) = get_mit_token(&app, &pfad, &format!("Bearer {a}")).await;
+    let gezaehlt = liste
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == code.as_str())
+        .unwrap();
+    assert_eq!(gezaehlt["uses"], 1, "{liste}");
+
+    // Widerrufen gibt 204; danach fuehrt der Code nirgendwohin — 404 auf
+    // allen drei Wegen, auch auf dem Widerruf selbst.
+    let (status, leer) =
+        mit_methode(&app, "DELETE", &format!("/api/v1/invites/{code}"), &a, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{leer}");
+    let (status, _) =
+        mit_methode(&app, "DELETE", &format!("/api/v1/invites/{code}"), &a, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/invites/{code}"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post_mit_token(&app, &format!("/api/v1/invites/{code}"), &a, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Ein Code, den es nie gab, und einer, der nicht einmal die Form hat:
+    // 404 fuer den ersten, 400 mit dem Feld fuer den zweiten. Die Pruefung
+    // dafuer steht im Dienst **vor** der Abfrage, damit ein langes
+    // Pfadsegment nicht zum Primaerschluesselvergleich wird — und darum ist
+    // sie hier nicht gedoppelt.
+    let (status, _) = get_mit_token(&app, "/api/v1/invites/abcdefgh", &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, problem) =
+        get_mit_token(&app, "/api/v1/invites/GROSS1l0", &format!("Bearer {a}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "code");
+}
+
+#[tokio::test]
+async fn eine_einladung_mit_einer_verwendung_laesst_den_zweiten_nicht_herein() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let erster = nutzer(&app, "elster").await;
+    let zweiter = nutzer(&app, "specht").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let erster_id = eigene_id(&app, &erster).await;
+
+    let (status, einladung) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/invites"),
+        &a,
+        json!({"max_uses": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{einladung}");
+    let code = einladung["code"].as_str().unwrap().to_owned();
+    let weg = format!("/api/v1/invites/{code}");
+
+    let (status, _) = post_mit_token(&app, &weg, &erster, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Der zweite Fremde kommt nicht herein, und zwar mit 404: aufgebraucht,
+    // abgelaufen und „gab es nie" geben dieselbe Antwort — eine
+    // Unterscheidung waere ein Orakel darueber, welche Codes es einmal gab.
+    let (status, problem) = post_mit_token(&app, &weg, &zweiter, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+
+    // Wer schon drin ist, kommt ohne Fehler durch und verbraucht **keine**
+    // zweite Verwendung: ein zweiter Klick auf denselben Link darf den
+    // Zaehler nicht aufbrauchen.
+    let (status, mitglied) = post_mit_token(&app, &weg, &erster, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["user_id"], erster_id);
+    let (_, liste) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/invites"),
+        &format!("Bearer {a}"),
+    )
+    .await;
+    assert_eq!(liste[0]["uses"], 1, "{liste}");
+}
+
+#[tokio::test]
+async fn ohne_regelannahme_kein_beitritt() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let fremd = nutzer(&app, "elster").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+
+    let (status, _) = mit_methode(
+        &app,
+        "PUT",
+        &format!("/api/v1/guilds/{gilde_id}/rules"),
+        &a,
+        Some(json!({"rules": "Sei freundlich."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, einladung) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}/invites"),
+        &a,
+        json!({}),
+    )
+    .await;
+    let code = einladung["code"].as_str().unwrap().to_owned();
+    let weg = format!("/api/v1/invites/{code}");
+
+    // Die Regeln stehen in der Vorschau und nicht erst hinter dem Beitritt:
+    // eine Zustimmung zu einem Text, den man nicht lesen kann, ist keine.
+    let (_, vorschau) = get_mit_token(&app, &weg, &format!("Bearer {fremd}")).await;
+    assert_eq!(vorschau["guild"]["rules"], "Sei freundlich.");
+
+    // Ein fehlender Haken ist kein angenommener Haken: 400 mit dem Feld,
+    // damit ein Client die Regeln zeigen und erneut fragen kann.
+    let (status, problem) = post_mit_token(&app, &weg, &fremd, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "rules_accepted");
+
+    let (status, problem) =
+        post_mit_token(&app, &weg, &fremd, json!({"rules_accepted": false})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+
+    let (status, mitglied) =
+        post_mit_token(&app, &weg, &fremd, json!({"rules_accepted": true})).await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+    assert_eq!(mitglied["guild_id"], gilde_id);
+}
+
+#[tokio::test]
+async fn der_beitritt_ueber_die_server_id_ist_weg_und_me_schlaegt_weiter_die_id() {
+    // Zwei Zusagen in einem Test, weil sie an derselben Stelle haengen: dem
+    // Nebeneinander von `members/@me` und `members/{user_id}`.
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = nutzer(&app, "dohle").await;
+    let (gilde_id, _) = gilde_mit_kanal(&app, &a).await;
+    let b_id = eigene_id(&app, &b).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+    let me = format!("/api/v1/guilds/{gilde_id}/members/@me");
+
+    // **Der Beitritt ueber die Server-ID ist weg.** Den Pfad gibt es noch,
+    // aber nur mit DELETE — axum 0.8 antwortet darum mit 405 und nicht mit
+    // 404: es ist der Pfad, der bleibt, und die Methode, die fehlt. Dass
+    // der Platzhalter daneben auch kein POST hat, aendert daran nichts; die
+    // Sortierung faellt vor der Methode.
+    let (status, _) = post_mit_token(&app, &me, &b, json!({})).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    // `DELETE` auf `{user_id}` ist der Kick und erreicht darum b, der kein
+    // KICK_MEMBERS hat, mit 403 — auch wenn er sich selbst nennt. Das
+    // belegt, dass der Platzhalter wirklich am Kick-Handler haengt.
+    let (status, problem) = mit_methode(
+        &app,
+        "DELETE",
+        &format!("/api/v1/guilds/{gilde_id}/members/{b_id}"),
+        &b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+
+    // `DELETE` auf `@me` ist das Verlassen und kommt ohne Recht aus: 204.
+    // Das feste Stueck schlaegt in axum 0.8 den Platzhalter — ginge die
+    // Anfrage an den Kick-Handler, waere sie an derselben Rechtepruefung
+    // gescheitert wie die Zeile darueber.
+    let (status, leer) = mit_methode(&app, "DELETE", &me, &b, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{leer}");
+    let (status, _) = get_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{gilde_id}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

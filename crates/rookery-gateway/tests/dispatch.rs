@@ -390,6 +390,39 @@ async fn gilde_mit_kanal(w: &Welt, token: &str) -> (String, String) {
     (gilde_id, kanal["id"].as_str().unwrap().to_owned())
 }
 
+/// `beitreter` tritt der Gilde bei, eingeladen von `inhaber`.
+///
+/// Der Beitritt ueber die Server-ID gab es bis zu den Einladungen; seither
+/// fuehrt nur noch ein Code hinein, und diese Tests gehen damit denselben
+/// Weg wie jeder Client. An dem, was sie pruefen, aendert das nichts: eine
+/// Einladung anzulegen verteilt kein Ereignis, der Beitritt also weiter
+/// genau `GuildCreate` an den Beitretenden und `MemberAdd` an die Gilde.
+///
+/// Zwei Aufrufe fuer einen Beitritt, und das ist kein Umweg, den man sich
+/// sparen koennte: eine Einladung je Beitritt haelt die Tests
+/// unabhaengig — ein geteilter Code mit begrenzten Verwendungen waere
+/// gemeinsamer Zustand zwischen ihnen.
+async fn beitreten(w: &Welt, gilde_id: &str, inhaber: &str, beitreter: &str) {
+    let (status, einladung) = w
+        .post(
+            &format!("/api/v1/guilds/{gilde_id}/invites"),
+            Some(inhaber),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{einladung}");
+    let code = einladung["code"].as_str().unwrap();
+
+    let (status, mitglied) = w
+        .post(
+            &format!("/api/v1/invites/{code}"),
+            Some(beitreter),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{mitglied}");
+}
+
 #[tokio::test]
 async fn zwei_clients_unterhalten_sich() {
     let w = welt().await;
@@ -399,14 +432,7 @@ async fn zwei_clients_unterhalten_sich() {
     // a legt Gilde und Kanal an, b tritt bei — alles ueber REST, bevor
     // irgendein Socket steht.
     let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
-    let (status, _) = w
-        .post(
-            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-            Some(&b),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     // Beide verbinden sich. READY nennt die Gilde — das ist der Punkt, an
     // dem guild_ids nicht mehr leer ist.
@@ -681,14 +707,7 @@ async fn wer_waehrend_der_verbindung_beitritt_sieht_die_gilde_sofort() {
     let (mut sb, ready) = w.verbinden(&b).await;
     assert!(ready.guild_ids.is_empty());
 
-    let (status, _) = w
-        .post(
-            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-            Some(&b),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (seq, e) = dispatch(&mut sb).await;
     assert_eq!(seq, 2);
@@ -721,12 +740,7 @@ async fn wer_waehrend_der_verbindung_geht_verliert_die_gilde_sofort() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
-    w.post(
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        Some(&b),
-        json!({}),
-    )
-    .await;
+    beitreten(&w, &gilde_id, &a, &b).await;
     let b_id = w.eigene_id(&b).await;
 
     let (mut sa, _) = w.verbinden(&a).await;
@@ -782,12 +796,7 @@ async fn ein_neuer_kanal_erreicht_die_mitglieder() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, _) = gilde_mit_kanal(&w, &a).await;
-    w.post(
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        Some(&b),
-        json!({}),
-    )
-    .await;
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (mut sb, _) = w.verbinden(&b).await;
     let (status, kanal) = w
@@ -885,14 +894,7 @@ async fn welt_mit_verborgenem_kanal() -> (Welt, String, String, String, String, 
     let b = w.nutzer("dohle").await;
     let (gilde_id, offen) = gilde_mit_kanal(&w, &a).await;
     let verborgen = kanal(&w, &a, &gilde_id, "verborgen").await;
-    let (status, _) = w
-        .post(
-            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-            Some(&b),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    beitreten(&w, &gilde_id, &a, &b).await;
     ueberschreiben(
         &w,
         &a,
@@ -954,12 +956,7 @@ async fn ein_neuer_kanal_bleibt_verborgen_wenn_niemand_ihn_sehen_darf() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, _) = gilde_mit_kanal(&w, &a).await;
-    w.post(
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        Some(&b),
-        json!({}),
-    )
-    .await;
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (mut sb, _) = w.verbinden(&b).await;
     let (mut sa, _) = w.verbinden(&a).await;
@@ -1014,12 +1011,7 @@ async fn ein_neuer_kanal_erreicht_auch_eine_warme_sitzung() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, offen) = gilde_mit_kanal(&w, &a).await;
-    w.post(
-        &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-        Some(&b),
-        json!({}),
-    )
-    .await;
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (mut sb, _) = w.verbinden(&b).await;
 
@@ -1273,14 +1265,7 @@ async fn eine_unterbrochene_verbindung_setzt_fort_und_zaehlt_weiter() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
-    let (status, _) = w
-        .post(
-            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-            Some(&b),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (mut sa, _) = w.verbinden(&a).await;
     let (mut sb, ready_b) = w.verbinden(&b).await;
@@ -1438,14 +1423,7 @@ async fn was_in_der_unterbrechung_entsteht_wird_nachgespielt() {
     let a = w.nutzer("kraehe").await;
     let b = w.nutzer("dohle").await;
     let (gilde_id, kanal_id) = gilde_mit_kanal(&w, &a).await;
-    let (status, _) = w
-        .post(
-            &format!("/api/v1/guilds/{gilde_id}/members/@me"),
-            Some(&b),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
+    beitreten(&w, &gilde_id, &a, &b).await;
 
     let (mut sa, _) = w.verbinden(&a).await;
     let (sb, ready_b) = w.verbinden(&b).await;

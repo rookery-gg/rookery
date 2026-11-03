@@ -198,7 +198,10 @@ GET    /users/@me                     Eigene Auskunft
 GET    /users/@me/guilds              Eigene Gilden
 POST   /guilds                        Gilde anlegen; der Aufrufer wird Besitzer
 GET    /guilds/{id}                   Eine Gilde, wenn man Mitglied ist
-POST   /guilds/{id}/members/@me       Beitreten, idempotent
+DELETE /guilds/{id}/members/@me       Server verlassen
+POST   /guilds/{id}/invites           Einladungslink anlegen
+GET    /invites/{code}                Vorschau: wohin der Link führt
+POST   /invites/{code}                Beitreten — der einzige Weg hinein
 GET    /guilds/{id}/channels          Kanäle, nach position und dann nach ID
 POST   /guilds/{id}/channels          Kanal anlegen
 GET    /channels/{id}/messages        Seite, neueste zuerst; before, after, limit

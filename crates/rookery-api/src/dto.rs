@@ -107,6 +107,18 @@ pub struct GuildBody {
     /// [`GuildBody::icon`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub banner: Option<String>,
+    /// Die Serverregeln. **Immer dabei; Leerstring heisst „keine".**
+    ///
+    /// Kein `skip_serializing_if`, und das ist die bewusste Abweichung von
+    /// `icon` und `banner` zwei Felder darueber: dort heisst ein fehlendes
+    /// Feld „kein Bild", also etwas, das kein moeglicher Wert sagen koennte
+    /// — ein leerer Dateischluessel ist keine gueltige Form. Ein leerer Text
+    /// ist eine gueltige Form und heisst genau „keine Regeln". Das Feld
+    /// weglassen hiesse also, zwei Schreibweisen fuer eine Aussage zu
+    /// liefern, und jede Lesestelle im Client muesste sie mit einem
+    /// `?? ""` zusammenfalten. Dieselbe Wahl wie bei
+    /// [`MessageBody::pinned`] und aus demselben Grund.
+    pub rules: String,
 }
 
 impl From<&rookery_chat::Guild> for GuildBody {
@@ -119,6 +131,7 @@ impl From<&rookery_chat::Guild> for GuildBody {
             created_at_ms: g.created_at_ms(),
             icon: g.icon.as_ref().map(|k| k.as_str().to_owned()),
             banner: g.banner.as_ref().map(|k| k.as_str().to_owned()),
+            rules: g.rules.clone(),
         }
     }
 }
@@ -187,6 +200,25 @@ pub struct MemberBody {
     /// waere genau die Mehrdeutigkeit, die ein Client nicht aufloesen kann —
     /// er wuesste nicht, ob sie fehlt oder nicht gilt.
     pub role_ids: Vec<Snowflake>,
+    /// Bis wann dieses Mitglied stummgestellt ist, in Millisekunden seit der
+    /// Unix-Epoche. **Fehlt**, wenn kein Timeout gesetzt ist.
+    ///
+    /// Ein fehlendes Feld und nicht die 0 des Drahts: dort ist die Null
+    /// eindeutig, weil ein Timeout in der Vergangenheit nie gesetzt wird, in
+    /// JSON saehe sie aber wie ein Zeitstempel aus — 1970. Dass das Feld
+    /// fehlen darf, ist hier ausserdem nicht dieselbe Lage wie bei
+    /// [`GuildBody::rules`]: „kein Timeout" ist kein moeglicher Zeitpunkt,
+    /// und es gibt damit nur **eine** Schreibweise dafuer.
+    ///
+    /// Der Wert ist der gesetzte Zeitpunkt und nicht „laeuft gerade": ein
+    /// abgelaufener Timeout steht hier noch, bis ihn jemand ueberschreibt.
+    /// Den Vergleich mit der Uhr macht der Server auf dem Schreibpfad
+    /// (`rookery_chat::permissions::effective`), und ein Client, der eine
+    /// Restdauer anzeigt, braucht genau diesen Zeitpunkt. Eine zweite,
+    /// gerechnete Angabe `timed_out: bool` waere im Augenblick des Lesens
+    /// richtig und eine Minute spaeter falsch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_until_ms: Option<u64>,
 }
 
 impl MemberBody {
@@ -198,6 +230,7 @@ impl MemberBody {
             user_id: m.user_id,
             joined_at_ms: m.joined_at_ms,
             role_ids,
+            timeout_until_ms: m.timeout_until_ms,
         }
     }
 }
@@ -571,6 +604,271 @@ pub struct UpdateGuildBody {
     /// Neue Beschreibung der Gilde.
     #[serde(default)]
     pub description: String,
+}
+
+/// Anfragekoerper von `PUT /api/v1/guilds/{id}/owner`.
+///
+/// Ein eigener Koerper und kein Feld in [`UpdateGuildBody`]: dort liegen die
+/// Angaben, die jeder mit `MANAGE_GUILD` aendern darf, und die Uebergabe
+/// darf **nur** der Inhaber. Ein `owner_id` neben `name` waere ein Koerper,
+/// in dem zwei verschiedene Pruefungen nebeneinander stehen — und ein
+/// Client, der den Server umbenennt und das Feld mitschickt, verschenkte ihn
+/// dabei.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferOwnershipBody {
+    /// Der neue Inhaber. Muss Mitglied sein.
+    pub user_id: Snowflake,
+}
+
+/// Anfragekoerper von `PUT /api/v1/guilds/{id}/rules`.
+///
+/// Kein `#[serde(default)]`, anders als bei den Feldern von
+/// [`UpdateGuildBody`]: ein leerer Koerper `{}` hiesse hier „schaffe die
+/// Regeln ab", und das soll niemand aus Versehen tun. Wer sie abschaffen
+/// will, schickt den Leerstring — das ist dieselbe Aussage, nur
+/// ausgesprochen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GuildRulesBody {
+    /// Der neue Regeltext. Der Leerstring schafft die Regeln ab.
+    pub rules: String,
+}
+
+/// Anfragekoerper von `PUT /api/v1/guilds/{id}/members/{user_id}/timeout`.
+///
+/// Ein **Zeitpunkt** und keine Dauer, und das ist die Entscheidung: eine
+/// Dauer muesste der Server auf seine eigene Uhr beziehen, und zwischen dem
+/// Klick und der Anfrage liegt eine unbekannte Zeit. Der Client rechnet die
+/// Auswahl („eine Stunde") in einen Zeitpunkt um und sieht damit selbst,
+/// worauf er sich festlegt. Dass der Zeitpunkt nicht in der Vergangenheit
+/// und nicht beliebig weit in der Zukunft liegen darf, prueft der Dienst.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct TimeoutBody {
+    /// Bis wann, in Millisekunden seit der Unix-Epoche.
+    pub until_ms: u64,
+}
+
+/// Eine Sperre, wie sie die API zeigt.
+///
+/// Was hier **fehlt**, ist der Nutzer selbst — Name und Anzeigename. Aus
+/// demselben Grund wie bei [`RelationshipBody`]: eine zweite Quelle fuer
+/// dieselbe Tatsache. Die Oberflaeche laedt die Nutzer, die sie anzeigt,
+/// ueber `GET /api/v1/users/{user_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BanBody {
+    /// In welchem Server.
+    pub guild_id: Snowflake,
+    /// Wer gesperrt ist.
+    pub user_id: Snowflake,
+    /// Wer gesperrt hat.
+    ///
+    /// Die Ban-Liste ist der einzige Ort, an dem eine Verwaltungsmassnahme
+    /// dieses Systems ihren Urheber nennt — ein Audit-Log gibt es nicht. Die
+    /// Begruendung steht an `rookery_chat::Ban::banned_by`.
+    pub banned_by: Snowflake,
+    /// Der Grund. Leerstring heisst: keiner angegeben.
+    pub reason: String,
+    /// Wann gesperrt wurde, in Millisekunden seit der Unix-Epoche.
+    ///
+    /// Ein eigenes Feld und nicht aus einer ID gelesen: eine Sperre hat
+    /// keine eigene Snowflake, sie **ist** das Paar aus Server und Nutzer.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Ban> for BanBody {
+    fn from(b: &rookery_chat::Ban) -> Self {
+        Self {
+            guild_id: b.guild_id,
+            user_id: b.user_id,
+            banned_by: b.banned_by,
+            reason: b.reason.clone(),
+            created_at_ms: b.created_at_ms,
+        }
+    }
+}
+
+/// Anfragekoerper von `PUT /api/v1/guilds/{id}/bans/{user_id}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateBanBody {
+    /// Der Grund; fehlt er, ist keiner angegeben.
+    ///
+    /// `#[serde(default)]`, weil ein Grund wirklich fehlen darf: wer
+    /// aussperrt, muss sich nicht erklaeren, und ein Pflichtfeld erzwaenge
+    /// nur Leerzeichen. Ein eigener Typ fuer die Eingabe und nicht
+    /// [`BanBody`]: dort stehen `guild_id`, `user_id` und `banned_by`, und
+    /// alle drei weiss der Server besser als der Aufrufer — zwei aus dem
+    /// Pfad, einen aus dem Token. Ein Koerper, der sie traegt, waere die
+    /// Einladung, eine Sperre im Namen eines anderen zu setzen.
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Ein Einladungslink, wie ihn die API zeigt.
+///
+/// **Zwei Konventionen fuer „keine Grenze" in einem Typ**, und die verlangen
+/// die Typen: bei `max_uses` heisst eine 0 unbegrenzt, denn eine Einladung
+/// mit null erlaubten Verwendungen gibt es nicht, also ist die 0 dort frei.
+/// Bei `expires_at_ms` heisst `null` „laeuft nie ab", denn ein Zeitpunkt
+/// „nie" ist kein Zahlenwert — ein Datum weit in der Zukunft waere eine
+/// Luege im Wert. Die ausfuehrliche Begruendung steht an
+/// `rookery_chat::Invite`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteBody {
+    /// Der Code, wie er in der Adresse steht. **Keine Snowflake** — die
+    /// Begruendung steht an `rookery_chat::model::invite_code`.
+    pub code: String,
+    /// In welchen Server er fuehrt.
+    pub guild_id: Snowflake,
+    /// Wer ihn erzeugt hat.
+    pub inviter_id: Snowflake,
+    /// Wie viele Verwendungen erlaubt sind. **0 heisst unbegrenzt.**
+    pub max_uses: u32,
+    /// Wie viele Verwendungen verbraucht sind.
+    pub uses: u32,
+    /// Wann er ablaeuft. **`null` heisst: laeuft nie ab.**
+    ///
+    /// Kein `skip_serializing_if`: das `null` ist hier die Aussage und darf
+    /// nicht zu einem fehlenden Feld werden, sonst gaebe es zwei
+    /// Schreibweisen fuer „laeuft nie ab".
+    pub expires_at_ms: Option<u64>,
+    /// Wann er erzeugt wurde, in Millisekunden seit der Unix-Epoche.
+    pub created_at_ms: u64,
+}
+
+impl From<&rookery_chat::Invite> for InviteBody {
+    fn from(i: &rookery_chat::Invite) -> Self {
+        Self {
+            code: i.code.clone(),
+            guild_id: i.guild_id,
+            inviter_id: i.inviter_id,
+            max_uses: i.max_uses,
+            uses: i.uses,
+            expires_at_ms: i.expires_at_ms,
+            created_at_ms: i.created_at_ms,
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/guilds/{id}/invites`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CreateInviteBody {
+    /// Wie viele Verwendungen erlaubt sein sollen. **0 heisst unbegrenzt**,
+    /// und das ist auch der Standard.
+    #[serde(default)]
+    pub max_uses: u32,
+    /// Wie lange der Link gelten soll, in Sekunden. **0 heisst: laeuft nie
+    /// ab**, und das ist auch der Standard.
+    ///
+    /// Eine **Dauer** und kein Zeitpunkt, anders als bei [`TimeoutBody`]:
+    /// dort nennt ein Moderator das Ende einer Massnahme, hier waehlt
+    /// jemand aus einer Liste von Dauern („ein Tag"). Dass der Server den
+    /// Zeitpunkt daraus rechnet, ist hier richtig — eine Sekunde Abweichung
+    /// macht bei einem Einladungslink keinen Unterschied, bei einem Timeout
+    /// faellt sie auf.
+    ///
+    /// Beide Felder mit `#[serde(default)]`, denn ein leerer Koerper `{}`
+    /// ist die haeufigste Anfrage: ein unbegrenzter Link. Dass die Null in
+    /// beiden Feldern „keine Grenze" heisst, obwohl die eine ein Zaehler
+    /// und die andere eine Dauer ist, ist derselbe Zufall wie bei
+    /// [`InviteBody::max_uses`] — eine Einladung mit null Verwendungen und
+    /// eine mit null Sekunden Gueltigkeit gibt es beide nicht.
+    #[serde(default)]
+    pub max_age_s: u64,
+}
+
+/// Der Server, wie ihn ein Eingeladener **vor** dem Beitritt sieht.
+///
+/// Ein eigener, knapper Typ und ausdruecklich **nicht** [`GuildBody`]. Dort
+/// stehen `owner_id` und `banner`, und beides gehoert dem, der drin ist: wer
+/// den Server verwaltet, ist eine Auskunft ueber seine Mitglieder, und das
+/// Banner ist Teil seiner Innenausstattung. Hier stehen genau die fuenf
+/// Angaben, auf die jemand ein Recht hat, der noch nicht Mitglied ist.
+///
+/// Einen `GuildBody` mit dem Hinweis, der Aufrufer moege zwei Felder
+/// weglassen, gibt es nicht und darf es nicht geben — wer die ganze Form
+/// herausgibt, hat sie herausgegeben. Derselbe Zuschnitt steht im Dienst an
+/// `rookery_chat::InvitePreview`; dass er hier ein zweites Mal steht, ist
+/// kein Doppel: dort ist es der Typ des Dienstes, hier die Drahtform.
+///
+/// Was auch hier **fehlt**: die Mitgliederzahl und die Kanalliste. Auf
+/// beides hat ein Fremder kein Recht, und eine Zahl, die nur ungefaehr
+/// stimmt, waere eine Zusage ohne Deckung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteGuildBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// Angezeigter Name.
+    pub name: String,
+    /// Beschreibung; Leerstring heisst keine.
+    pub description: String,
+    /// Der Schluessel des Serverlogos, nur wenn eines gesetzt ist. Wie
+    /// [`GuildBody::icon`] — und ohne Signatur erreichbar, damit eine
+    /// Beitrittsseite es anzeigen kann.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Die Serverregeln. Immer dabei, wie bei [`GuildBody::rules`].
+    ///
+    /// Sie stehen **hier** und nicht erst hinter dem Beitritt: sind sie
+    /// gesetzt, verlangt `POST /api/v1/invites/{code}` ihre Annahme, und
+    /// eine Zustimmung zu einem Text, den man nicht lesen kann, ist keine.
+    pub rules: String,
+}
+
+/// Antwort von `GET /api/v1/invites/{code}`.
+///
+/// Verschachtelt und nicht flach wie `rookery_chat::InvitePreview`, und das
+/// ist der Unterschied zwischen einem Dienstyp mit einem Aufrufer und einer
+/// Drahtform mit vielen: ein Client fuehrt Server in seinem Zustand, und
+/// `preview.guild` laesst sich dort ablegen, waehrend fuenf lose Felder erst
+/// zusammengesetzt werden muessten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitePreviewBody {
+    /// Der Code, mit dem gefragt wurde. Steht in der Antwort, damit ein
+    /// Client, der mehrere Vorschauen haelt, sie auseinanderhaelt.
+    pub code: String,
+    /// Der Server, knapp zugeschnitten.
+    pub guild: InviteGuildBody,
+    /// Wie viele Verwendungen verbraucht sind.
+    pub uses: u32,
+    /// Wie viele erlaubt sind. **0 heisst unbegrenzt.**
+    pub max_uses: u32,
+    /// Wann die Einladung ablaeuft. **`null` heisst: laeuft nie ab.**
+    pub expires_at_ms: Option<u64>,
+}
+
+impl From<&rookery_chat::InvitePreview> for InvitePreviewBody {
+    fn from(p: &rookery_chat::InvitePreview) -> Self {
+        Self {
+            code: p.invite.code.clone(),
+            guild: InviteGuildBody {
+                id: p.guild_id,
+                name: p.name.clone(),
+                description: p.description.clone(),
+                icon: p.icon.as_ref().map(|k| k.as_str().to_owned()),
+                rules: p.rules.clone(),
+            },
+            uses: p.invite.uses,
+            max_uses: p.invite.max_uses,
+            expires_at_ms: p.invite.expires_at_ms,
+        }
+    }
+}
+
+/// Anfragekoerper von `POST /api/v1/invites/{code}`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct RedeemInviteBody {
+    /// Ob der Beitretende die Serverregeln angenommen hat.
+    ///
+    /// `#[serde(default)]`, also `false`, wenn das Feld fehlt — **ein
+    /// fehlender Haken ist kein angenommener Haken.** Das ist der Grund, aus
+    /// dem hier kein `Option<bool>` steht: ein `None` muesste jede
+    /// Lesestelle erst auf `false` abbilden, und wer das einmal vergisst,
+    /// hat die Annahme stillschweigend erteilt.
+    ///
+    /// Hat der Server keine Regeln, hat das Feld keine Wirkung. Hat er
+    /// welche und fehlt es, antwortet der Dienst mit `400` und dem Feldnamen
+    /// — damit ein Client sie zeigen und erneut fragen kann.
+    #[serde(default)]
+    pub rules_accepted: bool,
 }
 
 /// Anfragekoerper von `PATCH /api/v1/channels/{id}`.
