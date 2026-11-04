@@ -3392,6 +3392,42 @@ async fn anhaenge_gehen_mit_der_nachricht_und_bleiben_in_ihrer_reihenfolge() {
         .attachments
         .is_empty());
 
+    // Die Frage, die vor dem Ausstellen einer signierten Adresse steht:
+    // haengt diese Datei in diesem Kanal? Hier und nicht nur im
+    // Speicher-Attrappentest, weil der Verbund ueber `messages` geht und
+    // ein falsch geschriebener JOIN ohne Datenbank gruen bliebe.
+    let zweiter_kanal = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: zweiter_kanal,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "bilder".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 1,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(messages
+        .attachment_in_channel(kanal_id, &schluessel[0])
+        .await
+        .unwrap());
+    // Derselbe Schluessel, ein anderer Kanal: nein. Das ist die Pruefung,
+    // ohne die die Route zu jedem Dateischluessel eine Adresse ausstellte.
+    assert!(!messages
+        .attachment_in_channel(zweiter_kanal, &schluessel[0])
+        .await
+        .unwrap());
+    // Eine Datei, die niemand angehaengt hat: ebenfalls nein, und zwar
+    // ohne dass es die Zeile in `files` braucht.
+    let fremd = FileKey::from_content(b"kein Anhang");
+    assert!(!messages
+        .attachment_in_channel(kanal_id, &fremd)
+        .await
+        .unwrap());
+
     // ── CASCADE ──
     //
     // Geht die Nachricht, gehen ihre Anhaenge. Die Zeile in `files`
