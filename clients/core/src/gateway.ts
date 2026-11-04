@@ -15,7 +15,7 @@
 // einem `READY` ihren Bestand neu laden muss. Nach einem gelungenen
 // `RESUME` nicht -- es ist nichts verloren gegangen. Nach einem frischen
 // `IDENTIFY` doch, denn zwischen dem Abbruch und jetzt liegt eine
-// Luecke, die kein Zaehler mehr schliesst. Das trägt `frisch` im
+// Luecke, die kein Zaehler mehr schliesst. Das traegt `frisch` im
 // Zustand `bereit`.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
@@ -69,7 +69,7 @@ const WARTEN_MAX_MS = 30_000;
 /**
  * Gruende, bei denen ein weiterer Versuch nichts aendert.
  *
- * Alles andere ist vorübergehend und wird wiederholt. Dass diese Liste
+ * Alles andere ist voruebergehend und wird wiederholt. Dass diese Liste
  * kurz ist, ist Absicht: wer bei Unklarheit aufgibt, zeigt dem Nutzer
  * eine kaputte App, wo ein Netzwechsel war.
  */

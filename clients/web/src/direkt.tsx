@@ -67,7 +67,7 @@ export function Direktspalte() {
       )}
       <ul>
         {dmFolge.length === 0 ? (
-          <li className="kategorie">noch keine Gespraeche</li>
+          <li className="kategorie">noch keine Gespräche</li>
         ) : null}
         {dmFolge.map((id) => {
           const kanal = dmKanaele[id];
@@ -79,7 +79,7 @@ export function Direktspalte() {
                 onClick={() =>
                   tat.fuehren(
                     () => sitzung.kanalOeffnen(null, id),
-                    "nicht geoeffnet",
+                    "nicht geöffnet",
                   )
                 }
               >
@@ -169,7 +169,7 @@ function Gruppenfeld({ onFertig }: { onFertig: () => void }) {
       />
       {gewaehlt.length === 1 ? (
         <p className="leise">
-          Mit einem anderen entsteht das gewoehnliche Gespraech und keine
+          Mit einem anderen entsteht das gewöhnliche Gespräch und keine
           Gruppe.
         </p>
       ) : null}
@@ -187,7 +187,7 @@ function Gruppenfeld({ onFertig }: { onFertig: () => void }) {
 }
 
 /** Die Reiter der Freundesliste, in der Reihenfolge der Oberflaeche. */
-const REITER = ["Online", "Alle", "Ausstehend", "Blockiert", "Hinzufuegen"] as const;
+const REITER = ["Online", "Alle", "Ausstehend", "Blockiert", "Hinzufügen"] as const;
 
 type Reiter = (typeof REITER)[number];
 
@@ -209,7 +209,7 @@ export function Freunde() {
           </button>
         ))}
       </nav>
-      {reiter === "Hinzufuegen" ? <Hinzufuegen /> : <Liste reiter={reiter} />}
+      {reiter === "Hinzufügen" ? <Hinzufuegen /> : <Liste reiter={reiter} />}
     </div>
   );
 }
@@ -221,15 +221,15 @@ export function Freunde() {
  * der Server schickt keine Anwesenheit. Alle Freunde dort als online
  * auszugeben waere eine Behauptung, die der Client nicht pruefen kann.
  */
-function Liste({ reiter }: { reiter: Exclude<Reiter, "Hinzufuegen"> }) {
+function Liste({ reiter }: { reiter: Exclude<Reiter, "Hinzufügen"> }) {
   const beziehungen = useSpeicher((z) => z.beziehungen);
 
   if (reiter === "Online") {
     return (
       <p className="leise mitte">
-        Wer gerade online ist, weiss noch niemand: der Server schickt keine
+        Wer gerade online ist, weiß noch niemand: der Server schickt keine
         Anwesenheit. Dieser Reiter bleibt leer, bis es sie gibt -- alle
-        Freunde hier als online zu zeigen waere geraten.
+        Freunde hier als online zu zeigen wäre geraten.
       </p>
     );
   }
@@ -264,10 +264,10 @@ function rang(state: RelationshipState): number {
   return state === "pending_incoming" ? 0 : 1;
 }
 
-function leerText(reiter: Exclude<Reiter, "Hinzufuegen" | "Online">): string {
+function leerText(reiter: Exclude<Reiter, "Hinzufügen" | "Online">): string {
   switch (reiter) {
     case "Alle":
-      return "Noch keine Freunde. Unter „Hinzufuegen“ geht es los.";
+      return "Noch keine Freunde. Unter „Hinzufügen“ geht es los.";
     case "Ausstehend":
       return "Keine offenen Anfragen.";
     case "Blockiert":
@@ -307,7 +307,7 @@ function Zeile({ beziehung }: { beziehung: Relationship }) {
               className="flach"
               disabled={tat.laeuft}
               onClick={() =>
-                tat.fuehren(() => sitzung.direktOeffnen(id), "nicht geoeffnet")
+                tat.fuehren(() => sitzung.direktOeffnen(id), "nicht geöffnet")
               }
             >
               Nachricht
@@ -362,11 +362,11 @@ function Zeile({ beziehung }: { beziehung: Relationship }) {
               onClick={() =>
                 tat.fuehren(
                   () => sitzung.beziehungLoeschen(id),
-                  "nicht zurueckgezogen",
+                  "nicht zurückgezogen",
                 )
               }
             >
-              zurueckziehen
+              zurückziehen
             </button>
           </>
         ) : null}
@@ -500,7 +500,7 @@ export function Teilnehmerleiste({ channelId }: { channelId: Snowflake }) {
       </ul>
       {dazu.length === 0 ? (
         <p className="leise">
-          Keine Freunde uebrig, die noch nicht dabei sind.
+          Keine Freunde übrig, die noch nicht dabei sind.
         </p>
       ) : (
         <ul className="wahl">
@@ -532,7 +532,7 @@ export function Teilnehmerleiste({ channelId }: { channelId: Snowflake }) {
           )
         }
       >
-        Gespraech verlassen
+        Gespräch verlassen
       </button>
       {tat.fehler !== null ? <p className="fehler">{tat.fehler}</p> : null}
     </div>

@@ -150,7 +150,7 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
     return (
       <div className="verwaltungsfeld">
         <p className="leise">
-          Eigentum uebergeben: die Mitgliederliste ist noch nicht geladen.
+          Eigentum übergeben: die Mitgliederliste ist noch nicht geladen.
         </p>
       </div>
     );
@@ -159,7 +159,7 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
   return (
     <div className="verwaltungsfeld">
       <label>
-        Eigentum uebergeben
+        Eigentum übergeben
         <select
           value={ziel}
           disabled={tat.laeuft || andere.length === 0}
@@ -169,7 +169,7 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
           }}
         >
           <option value="">
-            {andere.length === 0 ? "niemand sonst da" : "Mitglied waehlen …"}
+            {andere.length === 0 ? "niemand sonst da" : "Mitglied wählen …"}
           </option>
           {andere.map((m) => (
             <option key={m.user_id} value={m.user_id}>
@@ -182,9 +182,9 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
         <>
           <p className="leise">
             {name} wird Inhaber dieses Servers. Du bleibst Mitglied, verlierst
-            aber alles, was am Eigentum haengt — <strong>und das ist nicht
-            zurueckzunehmen</strong>: nur der neue Inhaber kann es dir
-            zurueckgeben.
+            aber alles, was am Eigentum hängt — <strong>und das ist nicht
+            zurückzunehmen</strong>: nur der neue Inhaber kann es dir
+            zurückgeben.
           </p>
           <div className="knopfreihe">
             <button
@@ -203,7 +203,7 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
                   // in ein 403, und nachgerechnet wird hier nichts; eine
                   // zweite Auswertung im Client waere genau die, auf die
                   // sich niemand verlassen darf.
-                }, "nicht uebergeben")
+                }, "nicht übergeben")
               }
             >
               ja, {name} zum Inhaber machen
@@ -219,7 +219,7 @@ export function Eigentumsuebergabe({ gilde }: { gilde: Guild }) {
           disabled={ziel === ""}
           onClick={() => setFrage(true)}
         >
-          uebergeben …
+          übergeben …
         </button>
       )}
       {tat.fehler !== null ? <p className="fehler">{tat.fehler}</p> : null}
@@ -295,7 +295,7 @@ export function Gebannte({ gilde }: { gilde: Guild }) {
               <button
                 className="flach"
                 disabled={tat.laeuft}
-                title="Hebt die Sperre auf. Mitglied wird dadurch niemand wieder — dafuer braucht es eine Einladung."
+                title="Hebt die Sperre auf. Mitglied wird dadurch niemand wieder — dafür braucht es eine Einladung."
                 onClick={() =>
                   tat.fuehren(async () => {
                     await sitzung.rest.unbanUser(gilde.id, b.user_id);
@@ -320,7 +320,7 @@ export function Gebannte({ gilde }: { gilde: Guild }) {
 
 /** Gueltigkeiten, aus denen ein Einladungslink gewaehlt wird. */
 const GUELTIG: readonly { label: string; s: number }[] = [
-  { label: "laeuft nie ab", s: 0 },
+  { label: "läuft nie ab", s: 0 },
   { label: "30 Minuten", s: 30 * 60 },
   { label: "1 Stunde", s: 60 * 60 },
   { label: "1 Tag", s: 24 * 60 * 60 },
@@ -370,7 +370,7 @@ export function Einladungen({ gilde }: { gilde: Guild }) {
       <h3>Einladungen</h3>
       <div className="einladungsform">
         <label>
-          Gueltigkeit
+          Gültigkeit
           <select
             value={String(gueltig)}
             disabled={tat.laeuft}
@@ -436,10 +436,10 @@ export function Einladungen({ gilde }: { gilde: Guild }) {
               </span>
               <span className="leise">
                 {e.expires_at_ms === null
-                  ? "laeuft nie ab"
+                  ? "läuft nie ab"
                   : e.expires_at_ms <= Date.now()
                     ? `abgelaufen am ${zeitpunkt(e.expires_at_ms)}`
-                    : `laeuft ab ${zeitpunkt(e.expires_at_ms)}`}
+                    : `läuft ab ${zeitpunkt(e.expires_at_ms)}`}
               </span>
               <span className="leise">von {nameVon(leute, e.inviter_id)}</span>
               <button
@@ -517,7 +517,7 @@ function Weitergeben({ code }: { code: string }) {
         </button>
       </div>
       <p className="leise">
-        Der Empfaenger gibt ihn in der Serverleiste unter „Beitreten" ein.
+        Der Empfänger gibt ihn in der Serverleiste unter „Beitreten" ein.
         Eine Einladungsseite im Netz gibt es nicht, also auch keinen Link.
       </p>
       {tat.fehler !== null ? <p className="fehler">{tat.fehler}</p> : null}
@@ -600,8 +600,8 @@ export function Beitreten({ onSchliessen }: { onSchliessen: () => void }) {
               ? `${vorschau.uses}× verwendet, unbegrenzt`
               : `${vorschau.uses}/${vorschau.max_uses} verwendet`}
             {vorschau.expires_at_ms === null
-              ? ", laeuft nie ab"
-              : `, laeuft ab ${zeitpunkt(vorschau.expires_at_ms)}`}
+              ? ", läuft nie ab"
+              : `, läuft ab ${zeitpunkt(vorschau.expires_at_ms)}`}
           </p>
           {regeln === "" ? (
             <p className="leise">Dieser Server hat keine Regeln hinterlegt.</p>
@@ -657,7 +657,7 @@ export function Beitreten({ onSchliessen }: { onSchliessen: () => void }) {
       ) : null}
       {tat.fehler !== null ? <p className="fehler">{tat.fehler}</p> : null}
       <button className="flach" onClick={onSchliessen}>
-        schliessen
+        schließen
       </button>
     </div>
   );

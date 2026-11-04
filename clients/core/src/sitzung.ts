@@ -1,11 +1,11 @@
 // Was Rest, Gateway und Speicher zusammenhaelt.
 //
-// Jeder Client braucht dieselben fuenf Abläufe -- anmelden, Bestand
+// Jeder Client braucht dieselben fuenf Ablaeufe -- anmelden, Bestand
 // laden, Kanal oeffnen, senden, abmelden -- und in jedem waere es
 // derselbe Code. Hier steht er einmal. Die Oberflaeche ruft Methoden und
 // liest den Speicher; sie kennt weder Opcodes noch Endpunkte.
 //
-// Die Ablage ist eingehängt und nicht festgelegt: im Web ist es
+// Die Ablage ist eingehaengt und nicht festgelegt: im Web ist es
 // `localStorage`, in Electron und React Native etwas anderes. Deshalb
 // steht hier kein `window`.
 

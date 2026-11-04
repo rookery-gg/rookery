@@ -1255,7 +1255,7 @@ function einladungsweg(code: string): string {
 function pruefeGroesse(datei: Blob, grenze: number, was: string): void {
   if (datei.size <= grenze) return;
   throw new ClientError(
-    `${was} darf hoechstens ${alsMiB(grenze)} gross sein, diese Datei hat ${alsMiB(datei.size)}.`,
+    `${was} darf höchstens ${alsMiB(grenze)} groß sein, diese Datei hat ${alsMiB(datei.size)}.`,
   );
 }
 

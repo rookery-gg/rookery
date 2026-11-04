@@ -56,7 +56,7 @@ export const RECHTE: readonly Recht[] = [
   {
     bit: BigInt(Permission.MANAGE_CHANNELS),
     name: "manage_channels",
-    label: "Kanaele verwalten",
+    label: "Kanäle verwalten",
     gruppe: "server",
   },
   {
@@ -86,13 +86,13 @@ export const RECHTE: readonly Recht[] = [
   {
     bit: BigInt(Permission.MANAGE_MESSAGES),
     name: "manage_messages",
-    label: "Nachrichten anderer loeschen",
+    label: "Nachrichten anderer löschen",
     gruppe: "nachrichten",
   },
   {
     bit: BigInt(Permission.ATTACH_FILES),
     name: "attach_files",
-    label: "Anhaenge senden",
+    label: "Anhänge senden",
     gruppe: "nachrichten",
   },
   {
@@ -104,7 +104,7 @@ export const RECHTE: readonly Recht[] = [
   {
     bit: BigInt(Permission.ADD_REACTIONS),
     name: "add_reactions",
-    label: "Reaktionen hinzufuegen",
+    label: "Reaktionen hinzufügen",
     gruppe: "nachrichten",
   },
   // Die sechs Sprachrechte sind definiert und werden von niemandem
@@ -146,7 +146,7 @@ export const RECHTE: readonly Recht[] = [
   {
     bit: BigInt(Permission.PRIORITY_SPEAKER),
     name: "priority_speaker",
-    label: "Prioritaetssprecher",
+    label: "Prioritätssprecher",
     gruppe: "sprache",
   },
   {
@@ -174,8 +174,8 @@ export const GRUPPEN: readonly Rechtegruppe[] = [
 export const GRUPPEN_TEXT: Record<Rechtegruppe, string> = {
   server: "Server",
   mitglieder: "Mitglieder",
-  nachrichten: "Kanaele und Nachrichten",
-  sprache: "Sprache (Rechte vorhanden, Uebertragung nicht gebaut)",
+  nachrichten: "Kanäle und Nachrichten",
+  sprache: "Sprache (Rechte vorhanden, Übertragung nicht gebaut)",
 };
 
 /** Die leere Menge, so wie sie in JSON steht. */

@@ -128,7 +128,7 @@ export function Mitgliederleiste({ gilde }: { gilde: Snowflake }) {
       <p className="leise hinweis">
         Sortiert nach Rollen und nicht nach Anwesenheit: einen Online-Status
         gibt es nicht, der Server schickt keine Anwesenheit. Wer noch keinen
-        Namen hat, steht mit gekuerzter ID da.
+        Namen hat, steht mit gekürzter ID da.
       </p>
       {laden.fehler !== null ? <p className="fehler">{laden.fehler}</p> : null}
       {!geladen ? (
@@ -246,7 +246,7 @@ function Zeile({
           // Die volle ID im `title`, wie ueberall im Bestand -- und dazu,
           // was der Klick tut, weil ein Name allein nicht nach Knopf
           // aussieht.
-          title={`${mitglied.user_id} — Massnahmen`}
+          title={`${mitglied.user_id} — Maßnahmen`}
           onClick={() => {
             onAuf(!auf);
             setFrage(null);
@@ -363,8 +363,8 @@ function Zeile({
           {frage === "kick" ? (
             <>
               <p className="leise">
-                {name} aus dem Server werfen? Mit einer gueltigen Einladung
-                steht der Weg zurueck sofort wieder offen — wer das nicht
+                {name} aus dem Server werfen? Mit einer gültigen Einladung
+                steht der Weg zurück sofort wieder offen — wer das nicht
                 will, bannt.
               </p>
               <div className="knopfreihe">
@@ -404,7 +404,7 @@ function Zeile({
               </label>
               <p className="leise">
                 {name} bannen? Die Mitgliedschaft ist dann weg, und auch eine
-                Einladung fuehrt nicht mehr herein. Der Grund steht danach in
+                Einladung führt nicht mehr herein. Der Grund steht danach in
                 der Sperrliste in den Servereinstellungen.
               </p>
               <div className="knopfreihe">

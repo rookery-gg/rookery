@@ -89,7 +89,7 @@ export function Kanalkopf() {
         onClick={() =>
           tat.fuehren(
             () => sitzung.stummSetzen(kanal.id, !istStumm),
-            "nicht geaendert",
+            "nicht geändert",
           )
         }
       >
@@ -138,11 +138,11 @@ function Pinnwand({ channelId }: { channelId: string }) {
                 onClick={() =>
                   tat.fuehren(
                     () => sitzung.pinSetzen(channelId, m.id, false),
-                    "nicht geloest",
+                    "nicht gelöst",
                   )
                 }
               >
-                loesen
+                lösen
               </button>
             </li>
           ))}

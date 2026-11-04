@@ -12,7 +12,12 @@ Fehlermeldungen des Servers, Oberflächentexte.
 
 In Markdown stehen echte Umlaute. In Quelltext-Kommentaren wird
 transliteriert — `ue`, `oe`, `ae`, `ss` — damit ein Diff nicht an der
-Kodierung hängt. Bezeichner im Code sind gemischt und das ist Absicht: die
+Kodierung hängt. **Oberflächentexte und Fehlermeldungen tragen echte
+Umlaute**, auch wenn sie als Zeichenkette im Quelltext stehen: `löschen`,
+`übergeben`, `Größe`. Die Umschrift gehört in den Kommentar, nicht auf den
+Knopf — dort ist sie ein Schreibfehler, den der Nutzer liest. Bezeichner
+bleiben transliteriert (`laeuft`, `oeffnen`, `kuerzel`); sie werden getippt
+und nicht gelesen. Bezeichner im Code sind gemischt und das ist Absicht: die
 öffentliche Schnittstelle eines Moduls trägt die Begriffe des Protokolls
 (`EventBus`, `publish`, `follow`, `Rest`, `Gateway`), das Innere deutsche
 Namen (`folgen`, `pumpe`, `umlauf`, `speicher`). Wer eine neue öffentliche
