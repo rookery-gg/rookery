@@ -34,12 +34,16 @@ export {
   istBetretbar,
   istOhneServer,
   kurzeId,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENTS_BYTES,
   MAX_BANNER_BYTES,
   MAX_ICON_BYTES,
   neueNonce,
   Rest,
 } from "./rest";
 export type {
+  Attachment,
   Ban,
   Channel,
   ChannelPermissions,

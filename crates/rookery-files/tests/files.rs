@@ -275,13 +275,58 @@ async fn der_speicher_nimmt_was_der_dienst_gebaut_hat() {
 // ── Zweck und Auslieferung ───────────────────────────────────────────────
 
 #[test]
-fn jeder_heutige_zweck_ist_oeffentlich() {
-    // Logo und Banner stehen in einem `<img>`, auf der Einladungsseite
-    // auch fuer jemanden, der den Server nicht sieht. Dieser Test ist die
-    // Zusage, dass die signierte Auslieferung ihnen das nicht nimmt.
-    for zweck in FilePurpose::ALL.iter().copied() {
-        assert!(zweck.public_delivery(), "{zweck:?}");
+fn jeder_zweck_sagt_ausdruecklich_ob_er_oeffentlich_ist() {
+    // Hier stand `jeder_heutige_zweck_ist_oeffentlich`, eine Schleife ueber
+    // `FilePurpose::ALL` mit einem einzigen `assert!`. Das ging, solange
+    // alle Zwecke oeffentlich waren; mit dem Anhang gibt es den ersten
+    // privaten, und eine Schleife mit einer Erwartung kann das nicht mehr
+    // sagen.
+    //
+    // Also eine ausgeschriebene Tabelle. Sie ist mehr als die Umkehrung von
+    // `public_delivery`: sie ist die Zusage, dass Logo und Banner die
+    // signierte Auslieferung **nicht** mitbekommen haben — ein Logo, das nur
+    // mit kurzlebiger Signatur laedt, bricht jede Einladungsseite, und das
+    // faellt ohne diesen Test erst jemandem auf, der eine Einladung
+    // oeffnet.
+    for (zweck, erwartet) in [
+        (FilePurpose::Icon, true),
+        (FilePurpose::Banner, true),
+        (FilePurpose::Attachment, false),
+    ] {
+        assert_eq!(zweck.public_delivery(), erwartet, "{zweck:?}");
     }
+}
+
+#[test]
+fn die_liste_aller_zwecke_ist_vollstaendig() {
+    // `FilePurpose::ALL` ist die eine bewusste Luecke von `model.rs`: ein
+    // neuer Zweck faellt in `public_delivery` als Uebersetzungsfehler auf,
+    // in dieser Liste aber nicht — wer ihn vergisst, nimmt ihn nur still
+    // aus jeder Pruefung heraus, die ueber sie laeuft. Dieser Test ist das
+    // Gegengewicht: er nennt jeden Zweck ausgeschrieben, also faellt ein
+    // fehlender Eintrag hier auf.
+    let mut alle = FilePurpose::ALL.to_vec();
+    let mut erwartet = vec![
+        FilePurpose::Icon,
+        FilePurpose::Banner,
+        FilePurpose::Attachment,
+    ];
+    // Ueber die Zahl und den Inhalt, nicht ueber die Reihenfolge: in welcher
+    // Folge die Zwecke stehen, ist keine Zusage.
+    alle.sort_by_key(|z| format!("{z:?}"));
+    erwartet.sort_by_key(|z| format!("{z:?}"));
+    assert_eq!(alle, erwartet);
+}
+
+#[test]
+fn ein_anhang_darf_mehr_als_ein_banner() {
+    // 25 MiB, und die Zahl steht hier ausgeschrieben, damit ein Tippfehler
+    // in `max_bytes` auffaellt. Sie ist **nicht** grosszuegig gewaehlt: die
+    // Bytes liegen in PostgreSQL und werden nicht gestreamt, also steht
+    // jede Datei beim Annehmen wie beim Ausliefern vollstaendig im
+    // Arbeitsspeicher.
+    assert_eq!(FilePurpose::Attachment.max_bytes(), 25 * 1024 * 1024);
+    assert!(FilePurpose::Attachment.max_bytes() > FilePurpose::Banner.max_bytes());
 }
 
 #[tokio::test]
@@ -302,9 +347,12 @@ async fn oeffentlich_gewinnt_beim_zweiten_ablegen() {
     // Bytes privat ablegt — und jede Einladungsseite waere kaputt, ohne
     // dass von aussen zu sehen ist, warum.
     //
-    // Einen privaten Zweck gibt es noch nicht (der erste ist der Anhang),
-    // darum geht dieser Test durch den Speicher und nicht durch den
-    // Dienst.
+    // Durch den **Speicher** und nicht durch den Dienst, obwohl es mit dem
+    // Anhang inzwischen einen privaten Zweck gibt: die Regel gehoert
+    // `FileStore::put`, und sie soll auch dann gelten, wenn ein Aufrufer
+    // ohne `Files` schreibt. Dass derselbe Weg ueber den Dienst dasselbe
+    // ergibt, prueft `ein_anhang_nimmt_einem_logo_nicht_die_auslieferung`
+    // darunter.
     let speicher = MemoryFileStore::new();
     let privat = StoredFile {
         key: FileKey::from_content(&png()),
@@ -335,6 +383,46 @@ async fn oeffentlich_gewinnt_beim_zweiten_ablegen() {
         speicher.by_key(&oeffentlich.key).await.unwrap(),
         Some(oeffentlich)
     );
+}
+
+#[tokio::test]
+async fn ein_anhang_nimmt_einem_logo_nicht_die_auslieferung() {
+    // Derselbe Vorgang wie darueber, aber durch den **Dienst** und mit
+    // echten Zwecken — das geht erst, seit es einen privaten gibt. Der Fall
+    // ist der, der im Betrieb eintritt: jemand haengt dieselben Bytes an
+    // eine Nachricht, die irgendwo schon ein Serverlogo sind.
+    let files = files();
+    files.store(FilePurpose::Icon, png()).await.unwrap();
+    let anhang = files.store(FilePurpose::Attachment, png()).await.unwrap();
+
+    // Die Zeile bleibt oeffentlich. Die Einladungsseite laedt das Logo
+    // weiter ohne Signatur.
+    let zeile = files.fetch(&anhang.key).await.unwrap().unwrap();
+    assert!(zeile.public_delivery);
+
+    // Und das ist der benannte Preis dieser Richtung, nicht ein Versehen:
+    // genau dieser Anhang ist damit ohne Signatur lesbar. Er ist es, weil
+    // dieselben Bytes schon oeffentlich in dieser Rookery liegen — wer das
+    // ausnutzen will, muss sie vorher haben und erfaehrt also nichts, was
+    // er nicht schon weiss. Die andere Richtung waere die schlimmere: sie
+    // koennte jedem Logo die oeffentliche Auslieferung nehmen.
+    //
+    // Was der Dienst **zurueckgibt**, sagt trotzdem "privat": `store`
+    // antwortet mit dem, was der Aufrufer uebergeben hat, und nicht mit der
+    // Zeile. Die Begruendung steht an `Files::store`.
+    assert!(!anhang.public_delivery);
+}
+
+#[tokio::test]
+async fn ein_anhang_wird_nur_mit_signatur_ausgeliefert() {
+    // Die Zusage, auf der die ganze Auslieferung eines Anhangs steht: ein
+    // Anhang haengt in einem Kanal, den eine Ueberschreibung verbergen
+    // kann, und die Auslieferungsroute hat nur den Schluessel. Also muss
+    // der Zweck in die Zeile.
+    let files = files();
+    let anhang = files.store(FilePurpose::Attachment, jpeg()).await.unwrap();
+    let zeile = files.fetch(&anhang.key).await.unwrap().unwrap();
+    assert!(!zeile.public_delivery);
 }
 
 // ── Signierte Adressen ───────────────────────────────────────────────────

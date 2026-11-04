@@ -94,6 +94,7 @@ fn dispatch_zaehlt_die_sequenz_und_traegt_die_nachricht() {
         nonce: "abc".to_owned(),
         mentions: Vec::new(),
         pinned: false,
+        attachments: Vec::new(),
     };
     let f = protocol::dispatch(
         7,

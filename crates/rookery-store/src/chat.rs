@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use rookery_chat::model::{
-    Ban, Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Invite, Message, Overwrite,
-    OverwriteKind, Page, Role,
+    Attachment, Ban, Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Invite, Message,
+    Overwrite, OverwriteKind, Page, Role,
 };
 use rookery_chat::permissions::Permissions;
 use rookery_chat::relationship::{Relationship, RelationshipState};
@@ -889,7 +889,80 @@ impl PgMessageStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-        row.as_ref().map(message_from_row).transpose()
+        let gefunden = row.as_ref().map(message_from_row).transpose()?;
+        match gefunden {
+            Some(m) => Ok(self.mit_anhaengen(vec![m]).await?.pop()),
+            None => Ok(None),
+        }
+    }
+
+    /// Haengt an jede Nachricht ihre Anhaenge.
+    ///
+    /// **Eine** Abfrage fuer die ganze Seite und nicht eine je Nachricht:
+    /// bei fuenfzig Nachrichten waeren das einundfuenfzig Runden zur
+    /// Datenbank fuer eine Liste, die der Client in einem Stueck anzeigt.
+    /// Ein Verbund (`LEFT JOIN`) ueber `messages` waere die dritte
+    /// Moeglichkeit und die schlechtere: er vervielfacht jede Nachricht um
+    /// die Zahl ihrer Anhaenge, also auch `content` — und `content` ist das
+    /// groesste Feld der Zeile.
+    ///
+    /// Die Reihenfolge kommt aus `ORDER BY message_id, position` und damit
+    /// aus dem Index `message_attachments_message_idx`. Sie ist die Zusage
+    /// von `Message::attachments`; ohne das `ORDER BY` waere sie keine.
+    ///
+    /// Nachrichten **ohne** Anhang kosten dabei nichts: die leere Liste ist
+    /// schon da, und die Abfrage findet fuer sie keine Zeile. Bei einer
+    /// Seite, in der niemand etwas angehaengt hat, bleibt es trotzdem bei
+    /// einer zusaetzlichen Abfrage — sie fruehzeitig zu ueberspringen
+    /// braeuchte eine Angabe an `messages`, ob diese Nachricht Anhaenge hat,
+    /// und das waere eine zweite Quelle fuer dieselbe Tatsache.
+    async fn mit_anhaengen(&self, mut messages: Vec<Message>) -> Result<Vec<Message>, Error> {
+        if messages.is_empty() {
+            return Ok(messages);
+        }
+        let ids: Vec<i64> = messages.iter().map(|m| to_db(m.id)).collect();
+        let rows = sqlx::query(
+            "SELECT message_id, id, file_key, filename, content_type, size
+             FROM message_attachments
+             WHERE message_id = ANY($1)
+             ORDER BY message_id, position",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        for row in &rows {
+            let lesefehler =
+                |e: sqlx::Error| Error::internal(format!("message_attachments-Zeile: {e}"));
+            let message_id: i64 = row.try_get("message_id").map_err(lesefehler)?;
+            let schluessel: String = row.try_get("file_key").map_err(lesefehler)?;
+            // Auch auf dem Weg **aus** der Datenbank durch die Pruefung.
+            // Das ist die Zusage von `FileKey`: es gibt keinen Weg zu einem
+            // Schluessel, der nicht durch sie fuehrt — sonst traegt eine
+            // alte Zeile eine Form, die kein heutiger Pfad mehr erzeugen
+            // koennte, und die Pruefung in `FileKey::parse` waere Zierde.
+            let file_key = FileKey::parse(&schluessel)?;
+            let size: i64 = row.try_get("size").map_err(lesefehler)?;
+            let anhang = Attachment {
+                id: from_db(row.try_get("id").map_err(lesefehler)?),
+                file_key,
+                filename: row.try_get("filename").map_err(lesefehler)?,
+                content_type: row.try_get("content_type").map_err(lesefehler)?,
+                // `as u64` und keine Pruefung auf negativ: die Spalte wird
+                // nur von `insert` unten geschrieben, und dort kommt sie aus
+                // einer Laenge. Ein negativer Wert waere ein Eingriff in die
+                // Datenbank, und dagegen hilft hier nichts.
+                size: size as u64,
+            };
+            // Lineare Suche und keine HashMap: eine Seite sind hoechstens
+            // `PAGE_LIMIT_MAX` Nachrichten mit je hoechstens zehn Anhaengen.
+            // Eine Abbildung dafuer aufzubauen kostet mehr als die Suche.
+            if let Some(ziel) = messages.iter_mut().find(|m| to_db(m.id) == message_id) {
+                ziel.attachments.push(anhang);
+            }
+        }
+        Ok(messages)
     }
 }
 
@@ -922,6 +995,13 @@ fn message_from_row(row: &PgRow) -> Result<Message, Error> {
         // sortiert.
         mentions: mentions.into_iter().map(from_db).collect(),
         pinned: row.try_get("pinned").map_err(lesefehler)?,
+        // **Leer**, und das ist kein Vergessen: die Anhaenge stehen in einer
+        // eigenen Tabelle, und diese Funktion liest eine Zeile aus
+        // `messages`. Sie kommen aus `PgMessageStore::mit_anhaengen`, durch
+        // das jeder Lesepfad dieses Speichers geht. Ein `LEFT JOIN` hier
+        // waere der naheliegende Weg und der falsche — er vervielfacht
+        // `content` um die Zahl der Anhaenge.
+        attachments: Vec::new(),
     })
 }
 
@@ -964,6 +1044,21 @@ impl MessageStore for PgMessageStore {
         // Wiederlesen andere Erwaehnungen traegt als das Ereignis, das sie
         // verteilt hat.
         let mentions: Vec<i64> = message.mentions.iter().copied().map(to_db).collect();
+
+        // In einer Transaktion, seit es Anhaenge gibt, und aus demselben
+        // Grund wie bei `PgChannelStore::insert` mit seinen Teilnehmern: eine
+        // Nachricht, deren Anhaenge auf dem Weg verloren gegangen sind,
+        // behauptet in der Oberflaeche einen Text, den niemand geschrieben
+        // hat — oder, bei leerem Text, gar nichts. Zwei Aufrufe
+        // nacheinander koennen genau dazwischen abbrechen, und ein
+        // Nachtragen gaebe es nicht: die Bytes liegen schon in `files`, aber
+        // welche Nachricht sie zeigen sollte, weiss dann niemand mehr.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
         let res = sqlx::query(
             "INSERT INTO messages
                  (id, channel_id, guild_id, author_id, content, nonce, mentions, pinned)
@@ -977,12 +1072,57 @@ impl MessageStore for PgMessageStore {
         .bind(nonce.as_deref())
         .bind(&mentions)
         .bind(message.pinned)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await;
 
         match res {
-            Ok(_) => Ok(message),
+            Ok(_) => {
+                for (position, anhang) in message.attachments.iter().enumerate() {
+                    // `position` kommt aus der Reihenfolge der Liste und
+                    // nicht aus einem Feld am Anhang: die Reihenfolge ist
+                    // die der Liste, und ein eigenes Feld waere eine zweite
+                    // Quelle dafuer — mit der Gelegenheit, dass beide
+                    // verschiedene Antworten geben.
+                    let pos = i16::try_from(position).map_err(|_| {
+                        Error::internal("mehr Anhaenge als eine Position tragen kann")
+                    })?;
+                    sqlx::query(
+                        "INSERT INTO message_attachments
+                             (id, message_id, file_key, filename, content_type, size, position)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    )
+                    .bind(to_db(anhang.id))
+                    .bind(to_db(message.id))
+                    .bind(anhang.file_key.as_str())
+                    .bind(&anhang.filename)
+                    .bind(&anhang.content_type)
+                    // `i64` und nicht `u64`: PostgreSQL kennt kein
+                    // vorzeichenloses bigint. Die Grenze je Datei steht bei
+                    // 25 MiB, also kann die Umrechnung hier nicht
+                    // ueberlaufen -- und wenn sie es je koennte, waere ein
+                    // 500 die richtige Antwort und nicht eine still
+                    // abgeschnittene Zahl.
+                    .bind(i64::try_from(anhang.size).map_err(|_| {
+                        Error::internal("Anhang ist groesser als bigint tragen kann")
+                    })?)
+                    .bind(pos)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| db_error(e, "Anhang existiert schon"))?;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+                Ok(message)
+            }
             Err(e) => {
+                // Die Transaktion faellt hier mit `tx` weg, also wird
+                // zurueckgerollt. Der Blick nach der vorhandenen Nachricht
+                // laeuft darum ueber `self.pool` und nicht ueber `tx`: in
+                // einer Transaktion, in der ein Fehler steht, antwortet
+                // PostgreSQL auf jede weitere Anweisung nur noch mit
+                // "current transaction is aborted".
+                drop(tx);
                 // Genau eine Verletzung ist hier erwartbar und harmlos: der
                 // Teilindex auf die Kennung. Alles andere — eine doppelte
                 // Snowflake etwa — ist ein Konflikt, der gemeldet werden
@@ -1014,7 +1154,11 @@ impl MessageStore for PgMessageStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| Error::internal(format!("postgres: {e}")))?;
-        row.as_ref().map(message_from_row).transpose()
+        let gefunden = row.as_ref().map(message_from_row).transpose()?;
+        match gefunden {
+            Some(m) => Ok(self.mit_anhaengen(vec![m]).await?.pop()),
+            None => Ok(None),
+        }
     }
 
     async fn page(&self, channel_id: Snowflake, page: Page) -> Result<Vec<Message>, Error> {
@@ -1056,7 +1200,11 @@ impl MessageStore for PgMessageStore {
             .map_err(|e| Error::internal(format!("postgres: {e}")))?
         };
 
-        rows.iter().map(message_from_row).collect()
+        let seite: Vec<Message> = rows
+            .iter()
+            .map(message_from_row)
+            .collect::<Result<_, _>>()?;
+        self.mit_anhaengen(seite).await
     }
 
     async fn delete_for_channel(&self, channel_id: Snowflake) -> Result<u64, Error> {
@@ -1100,10 +1248,18 @@ impl MessageStore for PgMessageStore {
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
-        row.as_ref()
+        let geaendert = row
+            .as_ref()
             .map(message_from_row)
             .transpose()?
-            .ok_or_else(|| Error::not_found("Nachricht"))
+            .ok_or_else(|| Error::not_found("Nachricht"))?;
+        // Auch hier die Anhaenge: `RETURNING` gibt die Spalten von
+        // `messages` zurueck und keine aus einer anderen Tabelle. Wer eine
+        // gepinnte Nachricht anzeigt, zeigt sie mit ihren Anhaengen.
+        self.mit_anhaengen(vec![geaendert])
+            .await?
+            .pop()
+            .ok_or_else(|| Error::internal("Nachricht nach dem Pinnen verloren"))
     }
 
     async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
@@ -1123,7 +1279,41 @@ impl MessageStore for PgMessageStore {
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
 
-        rows.iter().map(message_from_row).collect()
+        let pins: Vec<Message> = rows
+            .iter()
+            .map(message_from_row)
+            .collect::<Result<_, _>>()?;
+        self.mit_anhaengen(pins).await
+    }
+
+    async fn attachment_in_channel(
+        &self,
+        channel_id: Snowflake,
+        file_key: &FileKey,
+    ) -> Result<bool, Error> {
+        // `EXISTS` und kein `count(*)`: gefragt ist, ob es **eine** solche
+        // Zeile gibt, und PostgreSQL darf damit nach dem ersten Treffer
+        // aufhoeren. Bei einem Bild, das in einem lebhaften Kanal hundertmal
+        // haengt, ist das der Unterschied zwischen einem Treffer und
+        // hundert.
+        //
+        // Der Verbund geht ueber `messages`, weil der Kanal dort steht und
+        // nicht am Anhang. Ihn am Anhang zu wiederholen waere eine zweite
+        // Quelle fuer dieselbe Tatsache.
+        let row = sqlx::query(
+            "SELECT EXISTS (
+                 SELECT 1 FROM message_attachments a
+                 JOIN messages m ON m.id = a.message_id
+                 WHERE m.channel_id = $1 AND a.file_key = $2
+             ) AS da",
+        )
+        .bind(to_db(channel_id))
+        .bind(file_key.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.try_get("da")
+            .map_err(|e| Error::internal(format!("message_attachments-Zeile: {e}")))
     }
 }
 

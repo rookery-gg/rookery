@@ -412,6 +412,13 @@ pub trait MessageStore: Send + Sync + 'static {
     /// Aufruf. Ohne diese Zusage steht die Nachricht dann zweimal im Kanal,
     /// und das ist der klassische Fehler jedes Chats.
     ///
+    /// Die **Anhaenge** gehen mit, und zwar in einem Vorgang: eine
+    /// Nachricht, deren Anhaenge auf dem Weg verloren gegangen sind, zeigt
+    /// einen Text, den niemand geschrieben hat — oder, bei leerem Text, gar
+    /// nichts. In PostgreSQL ist das eine Transaktion. Die Reihenfolge der
+    /// Liste ist die gespeicherte Reihenfolge; jeder Lesepfad gibt sie so
+    /// zurueck, wie sie hereinkam.
+    ///
     /// # Fehler
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
@@ -473,6 +480,31 @@ pub trait MessageStore: Send + Sync + 'static {
     ///
     /// [`Error::Internal`] bei Speicherfehlern.
     async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error>;
+
+    /// Ob diese Datei als Anhang **in diesem Kanal** haengt.
+    ///
+    /// Die Frage, die vor dem Ausstellen einer signierten Adresse steht —
+    /// und sie ist mit Absicht nach dem **Kanal** und nicht nach einer
+    /// Anhang-ID gestellt. Der Grund ist der inhaltsadressierte Speicher:
+    /// derselbe Schluessel kann an vielen Nachrichten in vielen Kanaelen
+    /// haengen, und wer eine Adresse bekommen will, hat ein Recht in genau
+    /// einem Kanal. Gefragt ist also „darf dieser Nutzer diese Bytes
+    /// **hier** lesen", und nicht „gibt es diesen Anhang".
+    ///
+    /// Ein `bool` und nicht der Anhang selbst: der Aufrufer hat ihn schon
+    /// (er kam mit der Nachricht), und was er braucht, ist die Erlaubnis.
+    /// Eine Methode, die die Zeile zurueckgibt, waere die Einladung, den
+    /// Dateinamen aus ihr und nicht aus der Nachricht zu nehmen — und damit
+    /// eine zweite Quelle dafuer.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn attachment_in_channel(
+        &self,
+        channel_id: Snowflake,
+        file_key: &FileKey,
+    ) -> Result<bool, Error>;
 }
 
 /// Freundschaften und Blocks.
@@ -1117,6 +1149,14 @@ impl<T: MessageStore> MessageStore for std::sync::Arc<T> {
 
     async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>, Error> {
         (**self).pins(channel_id).await
+    }
+
+    async fn attachment_in_channel(
+        &self,
+        channel_id: Snowflake,
+        file_key: &FileKey,
+    ) -> Result<bool, Error> {
+        (**self).attachment_in_channel(channel_id, file_key).await
     }
 }
 
@@ -1857,6 +1897,17 @@ impl MessageStore for MemoryMessageStore {
         // Neueste zuerst, wie jede Seite dieses Speichers.
         gefunden.sort_by_key(|m| std::cmp::Reverse(m.id));
         Ok(gefunden)
+    }
+
+    async fn attachment_in_channel(
+        &self,
+        channel_id: Snowflake,
+        file_key: &FileKey,
+    ) -> Result<bool, Error> {
+        let messages = self.messages.read().map_err(poisoned)?;
+        Ok(messages.values().any(|m| {
+            m.channel_id == channel_id && m.attachments.iter().any(|a| &a.file_key == file_key)
+        }))
     }
 }
 

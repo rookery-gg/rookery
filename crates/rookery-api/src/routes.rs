@@ -5,15 +5,18 @@
 //! im Pfad waere eine Angabe, die der Server ohnehin pruefen muesste.
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest as _, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
-use rookery_chat::model::{ChannelAttrs, ChannelKind, OverwriteKind, Page, RolePatch};
+use rookery_chat::model::{
+    ChannelAttrs, ChannelKind, NewAttachment, OverwriteKind, Page, RolePatch, ATTACHMENTS_MAX,
+    ATTACHMENTS_REQUEST_MAX_BYTES,
+};
 use rookery_chat::Permissions;
 use rookery_core::{ApiError, Error};
 use rookery_files::{FileKey, FilePurpose};
@@ -22,14 +25,14 @@ use serde_json::{json, Value};
 
 use crate::dto::OverwriteBody;
 use crate::dto::{
-    BanBody, ChannelBody, ChannelPermissionsBody, ChannelSettingsBody, CreateBanBody,
-    CreateChannelBody, CreateDmChannelBody, CreateGuildBody, CreateInviteBody, CreateMessageBody,
-    CreateRelationshipBody, CreateRoleBody, DisplayNameBody, GuildBody, GuildRulesBody,
-    GuildTemplateBody, InviteBody, InvitePreviewBody, LoginBody, LoginResponse, MemberBody,
-    MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody, PermissionsBody,
-    PutOverwriteBody, RedeemInviteBody, RegisterBody, RelationshipBody, RoleBody, RolePositionBody,
-    RoleViewBody, SessionBody, TimeoutBody, TransferOwnershipBody, UpdateChannelBody,
-    UpdateChannelSettingsBody, UpdateGuildBody, UserBody,
+    AttachmentUrlBody, BanBody, ChannelBody, ChannelPermissionsBody, ChannelSettingsBody,
+    CreateBanBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody, CreateInviteBody,
+    CreateMessageBody, CreateRelationshipBody, CreateRoleBody, DisplayNameBody, GuildBody,
+    GuildRulesBody, GuildTemplateBody, InviteBody, InvitePreviewBody, LoginBody, LoginResponse,
+    MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody,
+    PermissionsBody, PutOverwriteBody, RedeemInviteBody, RegisterBody, RelationshipBody, RoleBody,
+    RolePositionBody, RoleViewBody, SessionBody, TimeoutBody, TransferOwnershipBody,
+    UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -252,9 +255,72 @@ where
             get(my_channel_settings::<U, S, C>),
         )
         // Nachrichten
+        //
+        // Diese Route nimmt **zwei** Formen an, unterschieden am
+        // `Content-Type`: `application/json` wie bisher, und seit den
+        // Anhaengen `multipart/form-data`. Der JSON-Pfad bleibt
+        // unangetastet — er ist der Normalfall, und eine Nachricht ohne
+        // Anhang soll keinen multipart-Parser durchlaufen.
+        //
+        // Verworfen: **erst hochladen, dann die Schluessel im JSON-Koerper
+        // nennen** (`POST /attachments` gibt einen Schluessel,
+        // `POST /messages` nennt ihn). Das waere die sauberere Trennung und
+        // ist trotzdem der schlechtere Weg, aus zwei Gruenden. Erstens
+        // kostet es zwei Umlaeufe statt einem, und der zweite kann
+        // fehlschlagen. Zweitens — und das ist der Ausschlag — liegen fuer
+        // jede abgebrochene Nachricht Bytes ohne Verweis in `files`, und
+        // aufgeraeumt wird nichts (siehe 0005_files.sql). Ein
+        // „schwebender" Zustand mit Lebensdauer waere die Reparatur dafuer
+        // und zugleich ein zweiter Lebenszyklus neben dem
+        // inhaltsadressierten: eine Datei, die nach dem Hochladen wieder
+        // verschwindet, obwohl ihr Schluessel ihr Inhalt ist.
+        //
+        // Die Groessengrenze steht wie bei Logo und Banner **je Route** und
+        // nicht an der /api/v1-Ebene. Dass sie damit auch fuer den
+        // JSON-Zweig dieser Route gilt, ist kein Loch: der Koerper ist
+        // derselbe, und wer 50 MiB JSON schickt, haette sie genauso als
+        // multipart schicken duerfen. Eine engere Grenze fuer den
+        // JSON-Zweig kaufte hier also nichts — anders als an der Ebene, wo
+        // sie /auth/register und jeden anderen JSON-Pfad mitgehoben haette.
+        //
+        // **Was diese Route ungeschuetzt laesst**, und keines davon ist ein
+        // „kommt spaeter", sondern eine offene Flanke von heute:
+        //
+        //   * **Kein Kontingent und kein Ratelimit.** `DefaultBodyLimit`
+        //     begrenzt eine Anfrage, nicht ihre Zahl: ein angemeldeter
+        //     Nutzer mit `ATTACH_FILES` in einem einzigen Kanal kann je
+        //     Nachricht 50 MiB in `files` legen, beliebig oft. Das ist die
+        //     groesste offene Flanke dieses Pfads, und mit den Anhaengen
+        //     wird sie zum ersten Mal teuer.
+        //   * **Kein Aufraeumen.** `ON DELETE CASCADE` an
+        //     `message_attachments` raeumt die Verweise, wenn eine
+        //     Nachricht geht; die Zeile in `files` bleibt liegen, und
+        //     `rookery_files::FileStore::delete` wartet weiter unbenutzt.
+        //     Richtig waere ein Zaehler ueber die Verweise — die Tabelle
+        //     dafuer steht jetzt, der Zaehler nicht.
+        //   * **PostgreSQL als Bytespeicher ist hier am Ende.** Es wird
+        //     nicht gestreamt: die Bytes stehen beim Annehmen wie beim
+        //     Ausliefern vollstaendig im Arbeitsspeicher dieses Prozesses.
+        //     Darum sind die 25 MiB je Datei nicht grosszuegig gewaehlt,
+        //     sondern so klein, wie Postgres es verlangt. S3/Garage hinter
+        //     derselben Naht (`FileStore`) ist der Weg nach oben und ein
+        //     eigenes Vorhaben.
         .route(
             "/channels/{channel_id}/messages",
-            get(messages::<U, S, C>).post(create_message::<U, S, C>),
+            get(messages::<U, S, C>)
+                .post(create_message::<U, S, C>)
+                .route_layer(DefaultBodyLimit::max(ATTACHMENTS_REQUEST_MAX_BYTES)),
+        )
+        // Die signierte Adresse **eines** Anhangs. Am Kanal und nicht an
+        // der Nachricht, weil die Pruefung am Kanal haengt: wer den Kanal
+        // sehen darf, darf jeden Anhang darin sehen, und die Nachricht
+        // dazwischen waere ein zweiter Weg zur selben Antwort. Am Kanal und
+        // nicht an `/files/{key}`, weil ein Schluessel allein nicht sagt,
+        // wer ihn sehen darf -- derselbe Inhalt kann in zwei Kanaelen
+        // haengen, und eine Route ohne Kanal muesste alle durchsehen.
+        .route(
+            "/channels/{channel_id}/attachments/{file_key}",
+            get(attachment_url::<U, S, C>),
         )
         // Rollen und Rechte. Die Umsortierung ist ein `PATCH` auf die
         // Sammlung und nicht eine Reihe von Einzelaenderungen: einzeln waere
@@ -1314,23 +1380,190 @@ where
 
 // ── Nachrichten ─────────────────────────────────────────────────────────
 
+/// Was eine Schreibanfrage traegt — egal, in welcher Form sie kam.
+///
+/// Die eine Stelle, an der JSON und multipart zusammenlaufen. Darunter gibt
+/// es keinen Unterschied mehr: `Chat::send_message` sieht nicht, wie die
+/// Anfrage aussah, und darf es nicht sehen — sonst entstuende dort je Form
+/// ein eigener Pfad mit eigenen Pruefungen.
+struct Schreibanfrage {
+    content: String,
+    nonce: String,
+    attachments: Vec<NewAttachment>,
+}
+
+/// Schreibt eine Nachricht, mit oder ohne Anhaenge.
+///
+/// Zwei Formen, unterschieden am `Content-Type`; die Begruendung steht an
+/// der Route. Warum der Fehlertyp hier `Response` ist und nicht wie sonst
+/// `ApiError`: die Ablehnungen der beiden Extraktoren — unbrauchbares JSON,
+/// ein multipart-Koerper ohne Begrenzung, ein Koerper ueber dem
+/// `DefaultBodyLimit` — gehoeren axum, und sie bleiben es. Sie in
+/// `problem+json` zu uebersetzen braucht einen eigenen Extraktor, der jede
+/// Ablehnung abfaengt und auf Deutsch benennt; das ist die Entscheidung, die
+/// an den Logo-Routen als bewusste Luecke steht, und sie wird hier nicht
+/// nebenbei getroffen. Alles, was **dieser** Pfad und der Dienst darunter
+/// ablehnen, ist weiter `problem+json`.
+// `result_large_err`: eine `Response` ist 128 Byte, und clippy haette lieber
+// eine `Box` darum. Nicht hier — der Fehlerweg eines Handlers *ist* eine
+// Antwort, und eine zweite Belegung auf dem Weg nach draussen kauft nichts:
+// axum legt die `Response` ohnehin gleich wieder aus.
+#[allow(clippy::result_large_err)]
 async fn create_message<U, S, C>(
     State(state): State<AppState<U, S, C>>,
     headers: HeaderMap,
     Path(channel_id): Path<Snowflake>,
-    Json(body): Json<CreateMessageBody>,
-) -> Result<(StatusCode, Json<MessageBody>), ApiError>
+    // `Request` muss der letzte Parameter sein: er verbraucht den Koerper,
+    // und alles davor liest nur die Kopfzeilen.
+    request: Request,
+) -> Result<(StatusCode, Json<MessageBody>), Response>
 where
     U: UserStore,
     S: SessionStore,
     C: Clock,
 {
-    let (user, _) = authenticate(&state, &headers).await?;
+    let fehler = |e: Error| ApiError::from(e).into_response();
+
+    // **Vor** dem Lesen des Koerpers. Ein Unangemeldeter soll keine 50 MiB
+    // hochladen duerfen, nur damit danach `401` dasteht — die Rechte prueft
+    // erst der Dienst, aber die Anmeldung kostet hier nichts.
+    let (user, _) = authenticate(&state, &headers).await.map_err(fehler)?;
+
+    let anfrage = if ist_multipart(&headers) {
+        aus_multipart(request).await?
+    } else {
+        let Json(body) = Json::<CreateMessageBody>::from_request(request, &())
+            .await
+            .map_err(IntoResponse::into_response)?;
+        Schreibanfrage {
+            content: body.content,
+            nonce: body.nonce,
+            attachments: Vec::new(),
+        }
+    };
+
     let message = state
         .chat
-        .send_message(channel_id, user.id, &body.content, &body.nonce)
-        .await?;
+        .send_message(
+            channel_id,
+            user.id,
+            &anfrage.content,
+            &anfrage.nonce,
+            anfrage.attachments,
+        )
+        .await
+        .map_err(fehler)?;
     Ok((StatusCode::CREATED, Json(MessageBody::from(&message))))
+}
+
+/// Ob der Koerper ein `multipart/form-data` ist.
+///
+/// Gefragt wird am `Content-Type` und nicht daran, ob der Koerper mit `--`
+/// anfaengt: die Begrenzung (`boundary`) steht im Kopf, ohne sie ist ein
+/// multipart-Koerper nicht zerlegbar. Das ist die **einzige** Stelle im
+/// Projekt, an der ein vom Client behaupteter `Content-Type` etwas
+/// entscheidet, und das ist kein Widerspruch zu „geprueft wird an den
+/// magischen Bytes": hier entscheidet er ueber die **Form der Anfrage**,
+/// nicht ueber die Art einer Datei. Wer `multipart` behauptet und JSON
+/// schickt, bekommt einen Fehler und keinen Vorteil.
+fn ist_multipart(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|wert| wert.to_str().ok())
+        // `starts_with` und nicht `==`: nach dem Medientyp folgt die
+        // Begrenzung (`multipart/form-data; boundary=...`). Klein
+        // geschrieben, weil ein Medientyp ohne Ruecksicht auf Gross- und
+        // Kleinschreibung verglichen wird.
+        .is_some_and(|wert| {
+            wert.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        })
+}
+
+/// Liest Text, Kennung und Dateien aus einem `multipart/form-data`.
+///
+/// Ein Teil ist ein **Anhang**, wenn er einen Dateinamen traegt, und sonst
+/// ein Feld. Nicht am Feldnamen erkannt, und das ist Absicht: `file`,
+/// `files`, `files[]` und `files[0]` sind vier Schreibweisen derselben
+/// Sache, je nachdem, welche Bibliothek den Koerper gebaut hat. Ein Client,
+/// der eine fuenfte waehlt, soll nicht an einer Namensliste scheitern.
+///
+/// Die Reihenfolge der Teile ist die Reihenfolge der Anhaenge. Eine
+/// Nummerierung im Feldnamen auszuwerten waere die Alternative und eine
+/// zweite Quelle fuer dieselbe Angabe — mit der Frage, was bei einer Luecke
+/// in der Nummerierung gilt.
+///
+/// Die Zahl der Anhaenge wird hier **mitgezaehlt** und beim elften
+/// abgebrochen, bevor seine Bytes gelesen werden. Die verbindliche Pruefung
+/// steht trotzdem im Dienst (`Chat::send_message`): ein Aufrufer ohne Router
+/// darf daran nicht vorbeikommen. Hier geht es nur darum, 50 MiB nicht
+/// einzulesen, um sie danach wegzuwerfen.
+// `result_large_err`: siehe [`create_message`].
+#[allow(clippy::result_large_err)]
+async fn aus_multipart(request: Request) -> Result<Schreibanfrage, Response> {
+    let fehler = |e: Error| ApiError::from(e).into_response();
+
+    let mut teile = Multipart::from_request(request, &())
+        .await
+        .map_err(IntoResponse::into_response)?;
+
+    let mut content = String::new();
+    let mut nonce = String::new();
+    let mut attachments: Vec<NewAttachment> = Vec::new();
+
+    while let Some(teil) = teile
+        .next_field()
+        .await
+        .map_err(IntoResponse::into_response)?
+    {
+        let feld = teil.name().unwrap_or_default().to_owned();
+        let dateiname = teil.file_name().map(ToOwned::to_owned);
+
+        match dateiname {
+            Some(dateiname) => {
+                if attachments.len() >= ATTACHMENTS_MAX {
+                    return Err(fehler(Error::invalid(
+                        "attachments",
+                        format!("hoechstens {ATTACHMENTS_MAX} Anhaenge"),
+                    )));
+                }
+                let bytes = teil
+                    .bytes()
+                    .await
+                    .map_err(IntoResponse::into_response)?
+                    .to_vec();
+                // Der `Content-Type` des Teils wird **nicht** gelesen. Die
+                // Art kommt aus `rookery_files::sniff`, also aus den ersten
+                // Bytes; ein Kopf, den der Hochladende setzt, hat damit
+                // nichts zu sagen.
+                attachments.push(NewAttachment {
+                    filename: dateiname,
+                    bytes,
+                });
+            }
+            // Ein Feld ohne Dateinamen. Unbekannte Namen werden **still
+            // uebergangen** und nicht abgelehnt: ein Browser-`FormData`
+            // traegt gern ein Feld mehr mit, und eine Nachricht an einem
+            // zusaetzlichen Formularfeld scheitern zu lassen hilft
+            // niemandem. Was zaehlt, sind diese zwei.
+            None => match feld.as_str() {
+                "content" => {
+                    content = teil.text().await.map_err(IntoResponse::into_response)?;
+                }
+                "nonce" => {
+                    nonce = teil.text().await.map_err(IntoResponse::into_response)?;
+                }
+                _ => {}
+            },
+        }
+    }
+
+    Ok(Schreibanfrage {
+        content,
+        nonce,
+        attachments,
+    })
 }
 
 async fn messages<U, S, C>(
@@ -1773,6 +2006,81 @@ where
 }
 
 // ── Dateien ──────────────────────────────────────────────────────────────
+
+/// Stellt eine kurzlebig signierte Adresse fuer einen Anhang aus.
+///
+/// Das ist die Route, die `rookery_files::UrlSigner::sign` seit Schritt 4.3
+/// erwartet hat. Ohne sie waere ein Anhang hochladbar und nicht lesbar:
+/// `FilePurpose::Attachment` liefert nicht oeffentlich aus, also antwortet
+/// `GET /files/{key}` ohne `exp` und `sig` mit `404` — und signieren kann
+/// nur, wer das Geheimnis hat, also dieser Prozess und nicht der Client.
+///
+/// # Hier wird geprueft, nicht beim Ausliefern
+///
+/// Die ganze Rechtepruefung eines Anhangs steht in
+/// `rookery_chat::Chat::attachment_access` und wird **hier** aufgerufen.
+/// Das ist kein Zufall der Aufteilung, sondern die Bauart signierter
+/// Adressen: die Adresse ist weitergebbar, wer sie hat, liest die Datei bis
+/// zum Ablauf. Die Auslieferungsroute prueft darum nur die Signatur und
+/// fragt nie nach Mitgliedschaft; sie koennte es auch nicht, denn sie
+/// kennt den Kanal nicht.
+///
+/// # Warum der Client nicht einfach die Adresse aus der Nachricht bekommt
+///
+/// Weil sie dann im Ereignis stuende und im Resume-Puffer altern wuerde.
+/// `rookery.v1.Attachment.url` bleibt genau deshalb leer; die Begruendung
+/// steht dort und in `rookery-bus/src/delivery.rs`. Der Client haelt den
+/// Schluessel, holt sich die Adresse, wenn er das Bild zeigen will, und
+/// holt sie neu, wenn `expires_at_ms` vorbei ist.
+///
+/// # Was hier fehlt
+///
+/// **Kein Sammelweg.** Eine Nachrichtenliste mit zwanzig Bildern macht
+/// zwanzig Anfragen. Richtig waere ein `POST` mit einer Liste von
+/// Schluesseln oder ein Feld an der Nachrichtenliste, das die Adressen
+/// mitbringt; beides ist eine Entscheidung ueber die Form der
+/// Nachrichtenantwort und gehoert nicht in denselben Schritt wie die
+/// Anhaenge selbst. Benannte Luecke, und bei fuenf Minuten Gueltigkeit
+/// traegt der Zwischenspeicher des Clients sie fuer die Dauer eines
+/// Blicks.
+///
+/// **Kein Ratelimit**, wie nirgends in Rookery. Hier faellt es besonders
+/// auf: die Route ist billig, aber sie ist auch ein Weg, aus einem
+/// Schluessel beliebig viele gueltige Adressen zu machen.
+async fn attachment_url<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    Path((channel_id, raw_key)): Path<(Snowflake, String)>,
+    headers: HeaderMap,
+) -> Result<Json<AttachmentUrlBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    // Ein unbrauchbarer Schluessel gibt `404` und nicht `400`, genau wie an
+    // der Auslieferungsroute: beides heisst "diesen Anhang gibt es hier
+    // nicht", und ein `400` saete die Auskunft, dass die Zeichenkette die
+    // richtige Form hatte.
+    let key = FileKey::parse(&raw_key).map_err(|_| Error::not_found("Datei"))?;
+    state
+        .chat
+        .attachment_access(channel_id, &key, user.id)
+        .await?;
+
+    // Dieselbe Uhr wie beim Pruefen der Signatur und aus demselben Grund:
+    // die eingesteckte `C` gehoert dem Anmeldedienst. Stimmten die beiden
+    // nicht, waere jede frisch ausgestellte Adresse sofort abgelaufen oder
+    // unbegrenzt gueltig.
+    let expires_at_ms = rookery_auth::SystemClock
+        .now_ms()
+        .saturating_add(rookery_files::sign::TTL_MS);
+    let sig = state.file_signer.sign(&key, expires_at_ms);
+    Ok(Json(AttachmentUrlBody {
+        url: format!("/files/{key}?exp={expires_at_ms}&sig={sig}"),
+        expires_at_ms,
+    }))
+}
 
 /// Die beiden Angaben, die eine Adresse zu einer signierten machen.
 ///

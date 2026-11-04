@@ -543,20 +543,43 @@ pub struct Attachment {
     pub content_type: ::prost::alloc::string::String,
     #[prost(uint64, tag="4")]
     pub size: u64,
+    /// **Bleiben 0.** Jedes dieser Felder braeuchte einen Dekoder im
+    /// Annahmepfad, und der Server hat keinen: er prueft die magischen Bytes
+    /// und sonst nichts. Ein Dekoder ist historisch genau die Stelle, an der
+    /// die Luecken sassen, und die Begruendung dafuer steht in
+    /// rookery-docs/docs/11-datei-uploads.md §11.4. Darum fuellt
+    /// `rookery-bus/src/delivery.rs` sie ausgeschrieben mit 0 statt sie dem
+    /// Default zu ueberlassen -- ein Feld, das heute leer bliebe, ist sonst
+    /// eine Zusage, die niemand einloest.
     #[prost(uint32, tag="5")]
     pub width: u32,
     #[prost(uint32, tag="6")]
     pub height: u32,
     #[prost(uint32, tag="7")]
     pub duration_ms: u32,
-    /// Platzhalter fuer progressives Laden.
+    /// Platzhalter fuer progressives Laden. Bleibt leer, siehe width.
     #[prost(string, tag="8")]
     pub blurhash: ::prost::alloc::string::String,
     /// Normalisierte Huellkurve einer Sprachnachricht, 0 bis 255 je Stuetzstelle.
+    /// Bleibt leer, siehe width.
     #[prost(bytes="vec", tag="9")]
     pub waveform: ::prost::alloc::vec::Vec<u8>,
+    /// **Bleibt leer**, und das ist eine Entscheidung und kein Vergessen: seit
+    /// Schritt 4.3 ist die Adresse einer privaten Datei kurzlebig signiert
+    /// (`exp`, `sig`), und ein Anhang ist privat. Eine in ein Ereignis
+    /// gebackene Adresse waere beim Lesen aus dem Resume-Puffer schon
+    /// abgelaufen -- der Puffer haelt Ereignisse laenger, als eine Signatur
+    /// gilt. Der Client baut die Adresse aus `file_key`, wie er es beim
+    /// Serverlogo tut.
     #[prost(string, tag="10")]
     pub url: ::prost::alloc::string::String,
+    /// Der Dateischluessel: der SHA-256 des Inhalts, hexadezimal und klein.
+    ///
+    /// Das ist, was der Client braucht, um an die Bytes zu kommen -- und
+    /// zugleich alles, was wir ihm geben koennen, ohne eine Adresse zu
+    /// versprechen, die abgelaufen ist, bevor er sie liest. Siehe `url`.
+    #[prost(string, tag="11")]
+    pub file_key: ::prost::alloc::string::String,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -667,6 +690,10 @@ pub struct Message {
     /// fuellen wuerde, waere eine Zusage ohne Deckung.
     #[prost(fixed64, repeated, tag="13")]
     pub mention_roles: ::prost::alloc::vec::Vec<u64>,
+    /// Die Anhaenge, **in der Reihenfolge, in der sie hochgeladen wurden**.
+    /// Die Reihenfolge ist Teil der Zusage: sie steht in
+    /// `message_attachments.position` und nicht in der Hoffnung, dass eine
+    /// Abfrage ohne ORDER BY schon richtig liefert.
     #[prost(message, repeated, tag="14")]
     pub attachments: ::prost::alloc::vec::Vec<Attachment>,
     #[prost(message, repeated, tag="15")]

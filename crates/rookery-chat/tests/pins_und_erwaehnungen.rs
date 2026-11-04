@@ -228,7 +228,10 @@ async fn eine_nachricht_mit_zwei_erwaehnungen_traegt_beide_auch_nach_dem_wiederl
     let (_, kanal) = server_kanal(&chat, &events, a, &[b, c]).await;
 
     let text = format!("hallo <@{b}> und <@{c}>");
-    let m = chat.send_message(kanal, a, &text, "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, &text, "", Vec::new())
+        .await
+        .unwrap();
     assert_eq!(m.mentions, vec![b, c]);
 
     let seite = chat.messages(kanal, a, Page::newest(10)).await.unwrap();
@@ -243,7 +246,10 @@ async fn eine_nachricht_ohne_erwaehnung_traegt_eine_leere_liste() {
     let a = nutzer(1);
     let (_, kanal) = server_kanal(&chat, &events, a, &[]).await;
 
-    let m = chat.send_message(kanal, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     assert!(m.mentions.is_empty());
 
     let seite = chat.messages(kanal, a, Page::newest(10)).await.unwrap();
@@ -265,7 +271,10 @@ async fn eine_erwaehnung_wird_nicht_gegen_die_teilnehmer_geprueft() {
     let (_, kanal) = server_kanal(&chat, &events, a, &[]).await;
 
     let text = format!("<@{fremder}> <@{gibt_es_nicht}>");
-    let m = chat.send_message(kanal, a, &text, "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, &text, "", Vec::new())
+        .await
+        .unwrap();
     assert_eq!(m.mentions, vec![fremder, gibt_es_nicht]);
 
     // Und der Fremde kommt dadurch **nicht** an den Kanal: eine Erwaehnung
@@ -290,7 +299,7 @@ async fn erwaehnungen_gelten_in_einem_kanal_ohne_server_genauso() {
     let kanal = dm_kanal(&chat, &events, a, b).await;
 
     let m = chat
-        .send_message(kanal, a, &format!("hallo <@{b}>"), "")
+        .send_message(kanal, a, &format!("hallo <@{b}>"), "", Vec::new())
         .await
         .unwrap();
     assert_eq!(m.mentions, vec![b]);
@@ -305,8 +314,14 @@ async fn pinnen_setzt_das_bit_loesen_nimmt_es_weg_und_die_liste_zeigt_es() {
     let a = nutzer(1);
     let (_, kanal) = server_kanal(&chat, &events, a, &[]).await;
 
-    let erste = chat.send_message(kanal, a, "erste", "").await.unwrap();
-    let zweite = chat.send_message(kanal, a, "zweite", "").await.unwrap();
+    let erste = chat
+        .send_message(kanal, a, "erste", "", Vec::new())
+        .await
+        .unwrap();
+    let zweite = chat
+        .send_message(kanal, a, "zweite", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
     assert!(!erste.pinned, "eine neue Nachricht ist nie angepinnt");
     assert!(chat.pins(kanal, a).await.unwrap().is_empty());
@@ -360,7 +375,7 @@ async fn die_pinnwand_hat_einen_deckel_und_sagt_es() {
     let mut gepinnt = Vec::new();
     for i in 0..PINS_MAX {
         let m = chat
-            .send_message(kanal, a, &format!("Nummer {i}"), "")
+            .send_message(kanal, a, &format!("Nummer {i}"), "", Vec::new())
             .await
             .unwrap();
         chat.pin_message(kanal, m.id, a, true).await.unwrap();
@@ -370,7 +385,7 @@ async fn die_pinnwand_hat_einen_deckel_und_sagt_es() {
 
     // Der naechste geht nicht mehr, und der Fehler nennt das Feld.
     let eine_zu_viel = chat
-        .send_message(kanal, a, "eine zu viel", "")
+        .send_message(kanal, a, "eine zu viel", "", Vec::new())
         .await
         .unwrap();
     let fehler = chat
@@ -401,7 +416,10 @@ async fn pinnen_ist_idempotent_und_schickt_dann_kein_zweites_ereignis() {
     let (chat, events) = chat();
     let a = nutzer(1);
     let (_, kanal) = server_kanal(&chat, &events, a, &[]).await;
-    let m = chat.send_message(kanal, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     chat.pin_message(kanal, m.id, a, true).await.unwrap();
@@ -457,12 +475,18 @@ async fn eine_nachricht_aus_einem_fremden_kanal_laesst_sich_nicht_anpinnen() {
     let (_, anderer) = server_kanal(&chat, &events, b, &[]).await;
     let dm = dm_kanal(&chat, &events, a, b).await;
 
-    let in_fremd = chat.send_message(fremd, a, "woanders", "").await.unwrap();
-    let in_anderer = chat
-        .send_message(anderer, b, "fremder Server", "")
+    let in_fremd = chat
+        .send_message(fremd, a, "woanders", "", Vec::new())
         .await
         .unwrap();
-    let in_dm = chat.send_message(dm, a, "unter uns", "").await.unwrap();
+    let in_anderer = chat
+        .send_message(anderer, b, "fremder Server", "", Vec::new())
+        .await
+        .unwrap();
+    let in_dm = chat
+        .send_message(dm, a, "unter uns", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     // Alle drei ueber `mein` anzupinnen scheitert — und zwar mit **404**,
@@ -512,7 +536,10 @@ async fn ein_nichtmitglied_kann_nicht_pinnen_und_die_pins_nicht_lesen() {
     let a = nutzer(1);
     let fremder = nutzer(9);
     let (_, kanal) = server_kanal(&chat, &events, a, &[]).await;
-    let m = chat.send_message(kanal, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     chat.pin_message(kanal, m.id, a, true).await.unwrap();
     while events.next().is_some() {}
 
@@ -546,7 +573,10 @@ async fn ein_nichtteilnehmer_kann_in_einem_kanal_ohne_server_nicht_pinnen() {
     let b = nutzer(2);
     let fremder = nutzer(9);
     let kanal = dm_kanal(&chat, &events, a, b).await;
-    let m = chat.send_message(kanal, a, "unter uns", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "unter uns", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     assert_eq!(
@@ -582,7 +612,10 @@ async fn ein_pin_in_einem_server_kanal_geht_an_die_gilde() {
     let a = nutzer(1);
     let b = nutzer(2);
     let (gilde, kanal) = server_kanal(&chat, &events, a, &[b]).await;
-    let m = chat.send_message(kanal, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     chat.pin_message(kanal, m.id, a, true).await.unwrap();
@@ -618,7 +651,10 @@ async fn ein_pin_in_einem_kanal_ohne_server_geht_an_jeden_teilnehmer() {
         .create_group_dm(a, &[b, c], "Die Kraehen vom Dach")
         .await
         .unwrap();
-    let m = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     chat.pin_message(kanal.id, m.id, b, true).await.unwrap();
@@ -792,7 +828,7 @@ async fn ein_verborgener_kanal_laesst_sich_nicht_anpinnen_und_seine_pinnwand_nic
     // Eine Nachricht, solange der Kanal noch sichtbar ist. Sonst pruefte der
     // Test danach nur, dass es sie nicht gibt.
     let nachricht = chat
-        .send_message(kanal, besitzer, "bleibt hier", "")
+        .send_message(kanal, besitzer, "bleibt hier", "", Vec::new())
         .await
         .unwrap();
     chat.pin_message(kanal, nachricht.id, besitzer, true)
@@ -844,7 +880,7 @@ async fn in_einem_kanal_ohne_server_darf_jeder_teilnehmer_pinnen_und_stummschalt
     let kanal = dm_kanal(&chat, &events, a, b).await;
 
     let nachricht = chat
-        .send_message(kanal, a, "merk dir das", "")
+        .send_message(kanal, a, "merk dir das", "", Vec::new())
         .await
         .unwrap();
     while events.next().is_some() {}

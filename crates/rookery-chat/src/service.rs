@@ -19,8 +19,8 @@ use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{
-    self, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember, Invite,
-    Message, Overwrite, OverwriteKind, Page, Role, RolePatch,
+    self, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember,
+    Invite, Message, NewAttachment, Overwrite, OverwriteKind, Page, Role, RolePatch,
 };
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::relationship::{Relationship, RelationshipState};
@@ -1961,30 +1961,107 @@ impl Chat {
     /// verloren und schickt der Client dieselbe Nachricht erneut, kommt die
     /// vorhandene zurueck und nicht eine zweite.
     ///
+    /// `attachments` sind die Dateien, die mit dieser Nachricht hochgeladen
+    /// werden — **in derselben Anfrage** und nicht vorher. Der andere Weg
+    /// war verworfen: erst hochladen, dann die Schluessel in einem
+    /// JSON-Koerper nennen. Die Begruendung steht an der Route
+    /// (`POST /api/v1/channels/{id}/messages` in `rookery-api`), kurz: das
+    /// waeren zwei Umlaeufe statt einem, und fuer jede abgebrochene
+    /// Nachricht laegen Bytes ohne Verweis in `files`, die niemand
+    /// aufraeumt.
+    ///
+    /// Drei Pruefungen, die es ohne Anhaenge nicht gab, und die Reihenfolge
+    /// ist Absicht:
+    ///
+    /// 1. **Das Recht `ATTACH_FILES`**, aber nur, wenn die Anfrage
+    ///    ueberhaupt Anhaenge traegt. Ein `deny` auf `attach_files` darf
+    ///    niemandem das Schreiben nehmen.
+    /// 2. **Zahl und Gesamtgroesse** gegen [`model::ATTACHMENTS_MAX`] und
+    ///    [`model::ATTACHMENTS_REQUEST_MAX_BYTES`] — vor dem Ablegen, damit
+    ///    eine abgelehnte Anfrage keine Bytes hinterlaesst.
+    /// 3. **Text oder Anhang.** Eine Nachricht ohne beides ist nichts.
+    ///
     /// # Fehler
     ///
     /// [`Error::NotFound`], wenn es den Kanal nicht gibt, der Aufrufer nicht
     /// Mitglied der Gilde ist oder ihm `VIEW_CHANNEL` fehlt;
-    /// [`Error::Forbidden`] ohne `SEND_MESSAGES`; [`Error::InvalidArgument`]
-    /// bei unbrauchbarem Text.
+    /// [`Error::Forbidden`] ohne `SEND_MESSAGES` oder — mit Anhaengen —
+    /// ohne `ATTACH_FILES`; [`Error::InvalidArgument`] bei unbrauchbarem
+    /// Text, unbrauchbarem Dateinamen, zu vielen Anhaengen oder einer
+    /// Nachricht ohne Text **und** ohne Anhang;
+    /// [`Error::PayloadTooLarge`], wenn ein Anhang oder die Summe aller zu
+    /// gross ist.
     pub async fn send_message(
         &self,
         channel_id: Snowflake,
         author_id: Snowflake,
         content: &str,
         nonce: &str,
+        attachments: Vec<NewAttachment>,
     ) -> Result<Message, Error> {
         let kanal = self.kanalzugang(channel_id, author_id).await?;
-        // Beide Rechte in einem Aufruf: ohne `VIEW_CHANNEL` liefert die
+        // Alle Rechte in **einem** Aufruf: ohne `VIEW_CHANNEL` liefert die
         // Auswertung die leere Menge, und [`verlangt`] macht daraus das
         // `404`. Getrennt geprueft waere es dieselbe Entscheidung an zwei
         // Stellen.
-        verlangt(
-            kanal.rechte(),
-            Permissions::VIEW_CHANNEL.union(Permissions::SEND_MESSAGES),
-        )?;
+        //
+        // `ATTACH_FILES` kommt nur dazu, wenn die Anfrage Anhaenge traegt,
+        // und das ist der Kern der Sache: stuende es immer in der Menge,
+        // nähme ein `deny` auf `attach_files` jemandem das Schreiben
+        // ueberhaupt — und die Fehlermeldung nannte dann ein Recht, das mit
+        // seiner Nachricht nichts zu tun hat. Ein eigener zweiter
+        // `verlangt`-Aufruf waere dieselbe Entscheidung an zwei Stellen und
+        // dazu in der falschen Reihenfolge: wer `VIEW_CHANNEL` nicht hat,
+        // soll `404` sehen und nicht `403` auf `attach_files`.
+        //
+        // Das ist die Handlung, die `ATTACH_FILES` bewacht. Vorher war das
+        // Bit definiert und wurde von niemandem geprueft; in einem Kanal
+        // **ohne Server** steht es in [`Permissions::OHNE_SERVER`], ein
+        // Teilnehmer darf dort also anhaengen.
+        let mut gebraucht = Permissions::VIEW_CHANNEL.union(Permissions::SEND_MESSAGES);
+        if !attachments.is_empty() {
+            gebraucht |= Permissions::ATTACH_FILES;
+        }
+        verlangt(kanal.rechte(), gebraucht)?;
+
         let content = model::normalize_content(content)?;
         model::check_nonce(nonce)?;
+
+        // Zahl und Summe **vor** dem Ablegen. Umgekehrt laegen die ersten
+        // zehn Dateien schon in `files`, wenn die elfte die Anfrage
+        // ablehnt — und weil nichts aufgeraeumt wird, blieben sie dort.
+        if attachments.len() > model::ATTACHMENTS_MAX {
+            return Err(Error::invalid(
+                "attachments",
+                format!("hoechstens {} Anhaenge", model::ATTACHMENTS_MAX),
+            ));
+        }
+        // `u64` und nicht `usize`: auf einem 32-Bit-Ziel liefe die Summe
+        // zehnmal 25 MiB nicht ueber, aber die Rechnung soll nicht davon
+        // abhaengen, wie breit ein Zeiger ist.
+        let summe: u64 = attachments
+            .iter()
+            .map(|a| a.bytes.len() as u64)
+            .sum::<u64>();
+        let anfragegrenze = model::ATTACHMENTS_REQUEST_MAX_BYTES as u64;
+        if summe > anfragegrenze {
+            return Err(Error::PayloadTooLarge {
+                size: summe,
+                limit: anfragegrenze,
+            });
+        }
+
+        // Text **oder** mindestens ein Anhang. Diese Pruefung stand bis zu
+        // diesem Schritt in `normalize_content`, mit dem Hinweis, dass sie
+        // hierher wandert, sobald es Anhaenge gibt — dort ist nur der Text
+        // bekannt, und ein Bild ohne Begleittext ist eine gueltige
+        // Nachricht.
+        if content.is_empty() && attachments.is_empty() {
+            return Err(Error::invalid(
+                "content",
+                "darf nur leer sein, wenn ein Anhang dabei ist",
+            ));
+        }
         // Geschrieben wird in Textkanaele und in Kanaele ohne Server; nicht
         // in eine Kategorie, die nur gruppiert, und nicht in einen
         // Sprachkanal, der keinen Nachrichtenverlauf hat. Ausgeschrieben und
@@ -2012,6 +2089,48 @@ impl Chat {
         // haette spaeter ueberhaupt eine Quelle.
         let mentions = model::mentions_in(&content);
 
+        // **Zuletzt** die Dateien, und zwar nachdem jedes Recht geprueft
+        // ist und der Kanal als beschreibbar feststeht. Dieselbe
+        // Reihenfolge wie bei [`Chat::set_guild_icon`] und aus demselben
+        // Grund: umgekehrt koennte jemand die Tabelle `files` mit Bildern
+        // fuellen, obwohl er in diesen Kanal nie schreiben darf — und weil
+        // heute nichts aufgeraeumt wird, blieben sie liegen.
+        //
+        // Die Namenspruefung steht **vor** dem Ablegen der ersten Datei:
+        // sonst laegen die Bytes schon da, wenn der dritte Dateiname
+        // abgelehnt wird. Ein `Result`-Durchlauf in zwei Schritten also,
+        // und nicht ein `for`, das beides mischt.
+        //
+        // Dass eine **wiederholte** Anfrage (gleiche `nonce`) die Bytes
+        // erneut ablegt, ist kein Fehler und kostet keine zweite Zeile:
+        // eine Datei heisst nach ihrem Inhalt, `FileStore::put` ist
+        // idempotent, und `MessageStore::insert` gibt danach die vorhandene
+        // Nachricht zurueck. Den Umlauf vorher zu sparen ginge nur mit
+        // einer Nonce-Abfrage hier — also mit der Idempotenz an zwei
+        // Stellen, und die zweite ist die, die irgendwann anders
+        // entscheidet.
+        let namen = attachments
+            .iter()
+            .map(|a| model::normalize_filename(&a.filename))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut anhaenge = Vec::with_capacity(attachments.len());
+        for (neu, filename) in attachments.into_iter().zip(namen) {
+            let size = neu.bytes.len() as u64;
+            // `FilePurpose::Attachment` entscheidet ueber die Grenze je
+            // Datei **und** darueber, dass die Zeile nur mit Signatur
+            // ausgeliefert wird. Der Medientyp kommt aus der Erkennung in
+            // `Files::store` und nie aus dem, was der Client behauptet hat.
+            let datei = self.files.store(FilePurpose::Attachment, neu.bytes).await?;
+            anhaenge.push(Attachment {
+                id: self.ids.next_id(),
+                file_key: datei.key,
+                filename,
+                content_type: datei.kind.as_mime().to_owned(),
+                size,
+            });
+        }
+
         let message = Message {
             id: self.ids.next_id(),
             channel_id,
@@ -2025,6 +2144,7 @@ impl Chat {
             // `pinned` im Schreibkoerper waere ein Pin ohne das Ereignis,
             // das ihn den anderen sagt.
             pinned: false,
+            attachments: anhaenge,
         };
         let gespeichert = self.messages.insert(message).await?;
 
@@ -2094,6 +2214,59 @@ impl Chat {
         let kanal = self.kanalzugang(channel_id, user_id).await?;
         verlangt(kanal.rechte(), Permissions::VIEW_CHANNEL)?;
         self.messages.page(channel_id, page).await
+    }
+
+    /// Prueft, ob dieser Nutzer diese Datei als Anhang dieses Kanals lesen
+    /// darf.
+    ///
+    /// Die Pruefung, die **vor** dem Ausstellen einer signierten Adresse
+    /// steht. Sie ist der ganze Rechteanteil daran, und das muss hier
+    /// stehen, weil die Adresse danach weitergebbar ist: wer sie hat, liest
+    /// die Datei bis zum Ablauf, auch ohne Mitgliedschaft. Die Signatur ist
+    /// keine Rechtepruefung — diese hier ist es.
+    ///
+    /// Zwei Fragen, und beide muessen ja sagen:
+    ///
+    /// 1. **Darf er den Kanal sehen?** Das ist [`Chat::channel_access`] und
+    ///    damit genau dieselbe Rechnung wie fuer jeden anderen Lesepfad —
+    ///    Mitgliedschaft und Rollen im Server, Teilnahme in einem Kanal
+    ///    ohne Server.
+    /// 2. **Haengt die Datei ueberhaupt in diesem Kanal?** Ohne diese Frage
+    ///    waere die Route ein Dienst, der zu jedem Dateischluessel eine
+    ///    Adresse ausstellt, sobald der Fragende irgendeinen Kanal sehen
+    ///    darf — und weil der Schluessel der Inhalt ist, kann ein Angreifer
+    ///    Schluessel von Bildern bilden, die er anderswo gesehen hat.
+    ///
+    /// Beides ist `404` und nicht `403`, und die zweite Frage ist der
+    /// Grund: ein unterscheidbarer Fehler saete die Auskunft „diese Bytes
+    /// liegen in dieser Rookery" — genau das Orakel, das ein
+    /// inhaltsadressierter Speicher von sich aus anbietet und das die
+    /// Auslieferungsroute aus demselben Grund verschweigt.
+    ///
+    /// Gibt `()` zurueck und keine Adresse: das Signieren ist Sache der
+    /// REST-Schicht, die das Geheimnis haelt. Diese Kiste kennt keine
+    /// Adressen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`], wenn es den Kanal nicht gibt, der Aufrufer ihn
+    /// nicht sehen darf oder die Datei nicht als Anhang darin haengt;
+    /// [`Error::Internal`] bei Speicherfehlern.
+    pub async fn attachment_access(
+        &self,
+        channel_id: Snowflake,
+        file_key: &FileKey,
+        user_id: Snowflake,
+    ) -> Result<(), Error> {
+        self.channel_access(channel_id, user_id).await?;
+        if !self
+            .messages
+            .attachment_in_channel(channel_id, file_key)
+            .await?
+        {
+            return Err(Error::not_found("Datei"));
+        }
+        Ok(())
     }
 
     // ── Rechte lesen ────────────────────────────────────────────────────────

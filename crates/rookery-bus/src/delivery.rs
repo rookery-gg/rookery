@@ -1,7 +1,7 @@
 //! Was auf dem Bus liegt.
 
 use rookery_chat::model::{
-    Channel, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind, Role,
+    Attachment, Channel, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind, Role,
 };
 use rookery_chat::relationship::{Relationship, RelationshipState};
 use rookery_chat::{Audience, Event};
@@ -37,16 +37,18 @@ pub fn delivery(subject: &str, dispatch: v1::Dispatch) -> Option<Delivery> {
 ///
 /// Hier und nur hier treffen Domaenenmodell und Drahtform aufeinander. Die
 /// Felder, die das Schema schon hat und der Dienst noch nicht fuellt —
-/// Anhaenge, Embeds, Reaktionen, `edited_at_ms`, `reply_to`, `thread_id`,
+/// Embeds, Reaktionen, `edited_at_ms`, `reply_to`, `thread_id`,
 /// `webhook_id` und `mention_roles` —, bleiben leer; jedes davon ist ein
 /// eigener Schritt.
 ///
-/// **Erwaehnungen und `flags` gehoeren nicht mehr dazu**: `mentions` (Feld
-/// 12) und das Bit `MESSAGE_FLAG_PINNED` in `flags` (Feld 7) fuellt der
-/// Dienst, und [`message`] traegt sie. Dass dort `..v1::Message::default()`
-/// steht, heisst nicht, dass ein neues Feld sich von selbst fuellt — es
-/// heisst das Gegenteil: es bleibt still leer. Wer hier ein Feld hinzufuegt,
-/// muss es ausschreiben.
+/// **Erwaehnungen, `flags` und Anhaenge gehoeren nicht mehr dazu**:
+/// `mentions` (Feld 12), das Bit `MESSAGE_FLAG_PINNED` in `flags` (Feld 7)
+/// und `attachments` (Feld 14) fuellt der Dienst, und [`message`] traegt
+/// sie. Dass dort `..v1::Message::default()` steht, heisst nicht, dass ein
+/// neues Feld sich von selbst fuellt — es heisst das Gegenteil: es bleibt
+/// still leer. Wer hier ein Feld hinzufuegt, muss es ausschreiben. Genau
+/// darum schreibt [`attachment`] auch die Felder aus, die leer bleiben
+/// **sollen**.
 ///
 /// Die Nummer ist je Sitzung eine andere und entsteht erst, wenn das
 /// Gateway den Rahmen fuer *seinen* Socket baut. Darum traegt der Bus
@@ -164,7 +166,45 @@ fn message(m: &Message) -> v1::Message {
         // gibt es nicht, und `@everyone` ist ein Recht.
         mentions: m.mentions.iter().map(|id| id.raw()).collect(),
         nonce: m.nonce.clone(),
+        // In der Reihenfolge, in der sie hochgeladen wurden. Die traegt der
+        // Speicher (`message_attachments.position`), nicht diese Stelle.
+        attachments: m.attachments.iter().map(attachment).collect(),
         ..v1::Message::default()
+    }
+}
+
+/// Ein Anhang in der Drahtform.
+///
+/// **Jedes** Feld ist ausgeschrieben, auch die leeren, und das ist der
+/// ganze Punkt dieser Funktion: `..v1::Attachment::default()` waere kuerzer
+/// und wuerde genau das verbergen, was hier zu sagen ist — dass fuenf
+/// Felder des Schemas absichtlich leer bleiben und nicht aus Vergessen.
+///
+/// * `width`, `height`, `duration_ms`, `blurhash`, `waveform` bleiben 0 bzw.
+///   leer. Jedes davon braeuchte einen Dekoder im Annahmepfad; der Server
+///   prueft die magischen Bytes und sonst nichts, und `11-datei-uploads.md`
+///   §11.4 verweigert den Dekoder mit Begruendung. Ein Wert, den wir hier
+///   erfinden, waere eine Angabe, auf die eine Oberflaeche ihr Layout baut.
+/// * `url` bleibt leer, und das ist eine Entscheidung und kein Mangel: seit
+///   Schritt 4.3 ist jede Adresse einer privaten Datei kurzlebig signiert
+///   (`exp`, `sig`). Eine in dieses Ereignis gebackene Adresse waere beim
+///   Lesen aus dem Resume-Puffer schon abgelaufen — der Puffer haelt
+///   Ereignisse laenger, als eine Signatur gilt, und ein Client, der nach
+///   einer Trennung nachholt, bekaeme lauter toten Verweise. Der Client
+///   baut die Adresse aus `file_key`, wie er es beim Serverlogo tut.
+fn attachment(a: &Attachment) -> v1::Attachment {
+    v1::Attachment {
+        id: a.id.raw(),
+        filename: a.filename.clone(),
+        content_type: a.content_type.clone(),
+        size: a.size,
+        width: 0,
+        height: 0,
+        duration_ms: 0,
+        blurhash: String::new(),
+        waveform: Vec::new(),
+        url: String::new(),
+        file_key: a.file_key.as_str().to_owned(),
     }
 }
 
@@ -456,6 +496,7 @@ mod tests {
             nonce: String::new(),
             mentions: vec![id(7), id(8)],
             pinned: true,
+            attachments: Vec::new(),
         };
         let v1::Dispatch {
             event: Some(v1::dispatch::Event::MessageCreate(draht)),
@@ -485,6 +526,7 @@ mod tests {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         };
         let v1::Dispatch {
             event: Some(v1::dispatch::Event::MessageCreate(draht)),
@@ -494,10 +536,78 @@ mod tests {
         };
         assert!(draht.mentions.is_empty());
         assert_eq!(draht.flags, 0);
+        assert!(draht.attachments.is_empty());
         // Kein Server heisst 0 auf dem Draht -- die eine Konvention, und
         // hier steht sie neben den neuen Feldern, damit sie nicht
         // verrutscht.
         assert_eq!(draht.guild_id, 0);
+    }
+
+    #[test]
+    fn ein_anhang_traegt_den_schluessel_und_keine_adresse() {
+        // Der Test, der die beiden Entscheidungen von [`attachment`]
+        // festhaelt. Beide sind von aussen nicht zu sehen, und genau darum
+        // stehen sie hier: ohne diesen Test fuellt irgendwann jemand `url`
+        // mit einer signierten Adresse, und die Nachricht laedt aus dem
+        // Resume-Puffer mit lauter abgelaufenen Verweisen.
+        let m = Message {
+            id: id(1),
+            channel_id: id(2),
+            guild_id: Some(id(3)),
+            author_id: id(4),
+            content: String::new(),
+            nonce: String::new(),
+            mentions: Vec::new(),
+            pinned: false,
+            attachments: vec![
+                Attachment {
+                    id: id(10),
+                    file_key: FileKey::from_content(b"erst"),
+                    filename: "eins.png".to_owned(),
+                    content_type: "image/png".to_owned(),
+                    size: 4,
+                },
+                Attachment {
+                    id: id(11),
+                    file_key: FileKey::from_content(b"dann"),
+                    filename: "zwei.png".to_owned(),
+                    content_type: "image/png".to_owned(),
+                    size: 4,
+                },
+            ],
+        };
+        let v1::Dispatch {
+            event: Some(v1::dispatch::Event::MessageCreate(draht)),
+        } = dispatch(&Event::MessageCreate(m))
+        else {
+            panic!("MessageCreate erwartet");
+        };
+
+        assert_eq!(draht.attachments.len(), 2);
+        // Die Reihenfolge ist die der Liste und wird nicht umgestellt.
+        let namen: Vec<&str> = draht
+            .attachments
+            .iter()
+            .map(|a| a.filename.as_str())
+            .collect();
+        assert_eq!(namen, vec!["eins.png", "zwei.png"]);
+
+        let erst = &draht.attachments[0];
+        assert_eq!(erst.id, id(10).raw());
+        assert_eq!(erst.content_type, "image/png");
+        assert_eq!(erst.size, 4);
+        assert_eq!(erst.file_key, FileKey::from_content(b"erst").to_string());
+
+        // **Keine Adresse.** Sie ist kurzlebig signiert; der Client baut sie
+        // aus `file_key`.
+        assert!(erst.url.is_empty());
+        // Und keine Masse, keine Dauer, kein Platzhalter, keine
+        // Huellkurve: jedes davon braeuchte einen Dekoder im Annahmepfad.
+        assert_eq!(erst.width, 0);
+        assert_eq!(erst.height, 0);
+        assert_eq!(erst.duration_ms, 0);
+        assert!(erst.blurhash.is_empty());
+        assert!(erst.waveform.is_empty());
     }
 
     #[test]

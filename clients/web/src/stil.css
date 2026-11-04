@@ -1731,3 +1731,73 @@ button.gefahr {
   color: var(--text);
   cursor: pointer;
 }
+
+/* --- Anhänge --------------------------------------------------------- */
+
+/* Die Liste unter dem Text einer Nachricht. `1 / -1`, damit sie wie der
+   Absatz über die ganze Breite des Nachrichtenrasters läuft und nicht in
+   der Spalte des Verfassers klebt. */
+.nachricht .anhaenge {
+  grid-column: 1 / -1;
+  list-style: none;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* `max-width` und `max-height` statt fester Maße: die Maße des Bildes
+   sind unbekannt (der Server dekodiert nicht), also darf hier nichts
+   vorgezeichnet werden, was der Browser nachher korrigieren muss. Das
+   Bild bringt sein Seitenverhältnis selbst mit, sobald es da ist. */
+.anhang.bild img {
+  display: block;
+  max-width: min(100%, 24rem);
+  max-height: 20rem;
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+}
+
+/* Alles, was kein Bild ist: eine Zeile mit Name und Größe. Bewusst
+   **keine** Kachel in einer Standardgröße -- die wäre eine Aussage über
+   den Inhalt, die niemand gemessen hat. */
+.anhang.datei {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+  background: var(--grund-2);
+  font-size: 0.85rem;
+}
+
+/* Die Auswahl im Verfasser, bevor abgeschickt wird. */
+.anhangwahl {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.anhangwahl li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.4rem;
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+  background: var(--grund-2);
+}
+
+/* Sichtbar, wohin das Abgelegte fällt. Ein `outline` und kein `border`:
+   ein Rahmen änderte die Höhe des Verfassers, und die Nachrichtenliste
+   sprang beim Darüberziehen. */
+.verfassen.darueber {
+  outline: 2px dashed var(--akzent);
+  outline-offset: -4px;
+}

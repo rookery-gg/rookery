@@ -9,7 +9,12 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-axum = { workspace = true }
+# `multipart` ist das Merkmal, das `POST /channels/{id}/messages` braucht:
+# eine Anfrage mit Text **und** mehreren Dateien gibt es als rohen Koerper
+# nicht. Es steht hier und nicht an der Workspace-Abhaengigkeit, weil nur
+# diese Kiste multipart liest — das Gateway und `rookery-core` sollen den
+# Parser (`multer`) nicht mitbekommen.
+axum = { workspace = true, features = ["multipart"] }
 http = { workspace = true }
 rookery-auth = { workspace = true }
 rookery-chat = { workspace = true }

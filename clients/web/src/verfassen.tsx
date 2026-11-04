@@ -6,6 +6,12 @@
 // schickt, Shift+Enter bricht die Zeile um -- und eine ehrliche
 // Fehlermeldung, wenn der Server ablehnt.
 //
+// Anhaenge gibt es: auswaehlen ueber den Knopf, ablegen ueber die
+// Flaeche. Was dabei ausdruecklich fehlt, ist eine Vorschau der
+// ausgewaehlten Bilder -- die braeuchte je Datei eine `blob:`-Adresse und
+// deren Freigabe, und der Gewinn waere ein Bild, das man gerade selbst
+// angeklickt hat. Name und Groesse sagen, was mitgeht.
+//
 // Emoji gibt es, und sie kosten den Server nichts: `normalize_content`
 // zaehlt Zeichen statt Bytes, und die Pruefung auf unsichtbare Zeichen
 // laeuft ueber Namen und ausdruecklich nicht ueber Nachrichtentext --
@@ -16,17 +22,30 @@ import {
   direktbeschriftung,
   hat,
   istApiFehler,
+  istClientFehler,
   istOhneServer,
   KEINE_RECHTE,
+  MAX_ATTACHMENTS,
   offenerKanal,
 } from "@rookery/client-core";
 import { Permission } from "@rookery/proto";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 
+import { groesse } from "./anhaenge";
 import { Emojiknopf } from "./emojiwahl";
 import { sitzung, useSpeicher } from "./sitzung";
 
 const SENDEN = BigInt(Permission.SEND_MESSAGES);
+// `ATTACH_FILES`. Gelesen wird es wie jedes andere Recht: der Server hat
+// gerechnet, der Client faerbt nur den Knopf. Eine zweite Auswertung hier
+// waere die Luecke, die das Rechtesystem gerade geschlossen hat.
+const ANHAENGEN = BigInt(Permission.ATTACH_FILES);
 
 export function Verfassen() {
   const kanal = useSpeicher((z) => z.offen.kanal);
@@ -51,7 +70,17 @@ export function Verfassen() {
   });
   const [text, setText] = useState("");
   const [fehler, setFehler] = useState<string | null>(null);
+  // Die ausgewaehlten Dateien. Ein Array und kein `FileList`: aus einer
+  // `FileList` laesst sich nichts entfernen, und wer eine Datei zu viel
+  // ausgewaehlt hat, soll sie wieder herausnehmen koennen, ohne von vorn
+  // anzufangen.
+  const [dateien, setDateien] = useState<File[]>([]);
+  // Ob gerade etwas ueber der Flaeche haengt. Ein Zaehler und kein
+  // `boolean`: `dragleave` feuert auch beim Wechsel zwischen
+  // Kindelementen, und ein Flag waere dabei still ausgegangen.
+  const [ueber, setUeber] = useState(0);
   const feld = useRef<HTMLTextAreaElement>(null);
+  const dateiwahl = useRef<HTMLInputElement>(null);
   // Wohin die Einfuegemarke nach dem naechsten Zeichnen gehoert. React
   // setzt den Wert des Feldes erst dann; wer die Marke vorher setzt,
   // setzt sie im alten Text, und der Browser schiebt sie beim neuen ans
@@ -93,21 +122,61 @@ export function Verfassen() {
   // und dann sperrt die Oberflaeche etwas, das erlaubt ist, oder zeigt
   // als erlaubt, was der Server ablehnt.
   const darfSenden = hat(rechte, SENDEN);
+  const darfAnhaengen = hat(rechte, ANHAENGEN);
   const gesperrt = kanal === null || !darfSenden;
 
   async function schicken() {
     const inhalt = text.trim();
-    if (inhalt.length === 0 || kanal === null || !darfSenden) return;
+    // Leer **oder** mit Anhang: ein Bild ohne Begleittext ist eine
+    // gueltige Nachricht, und genau diese Regel steht auch im
+    // `send_message` des Servers.
+    if ((inhalt.length === 0 && dateien.length === 0) || kanal === null || !darfSenden) {
+      return;
+    }
     // Das Feld sofort leeren: wer getippt hat, will weitertippen. Geht
-    // es schief, kommt der Text zurueck -- verloren ist er nie.
+    // es schief, kommen Text und Dateien zurueck -- verloren ist nichts.
+    const mitgeben = dateien;
     setText("");
+    setDateien([]);
     setFehler(null);
     try {
-      await sitzung.senden(inhalt);
+      await sitzung.senden(inhalt, mitgeben);
     } catch (e) {
       setText(inhalt);
-      setFehler(istApiFehler(e) ? e.message : "nicht gesendet");
+      setDateien(mitgeben);
+      // Ein `ClientError` kommt aus der Pruefung im Kern -- zu viele
+      // Dateien, zu gross -- und sagt auf Deutsch, was nicht geht. Seine
+      // Meldung ist hier die bessere: sie nennt die Grenze.
+      setFehler(
+        istClientFehler(e) || istApiFehler(e) ? e.message : "nicht gesendet",
+      );
     }
+  }
+
+  /**
+   * Nimmt Dateien dazu, egal woher sie kommen.
+   *
+   * Dazu und nicht statt: wer zweimal auswaehlt, meint beide Male. Die
+   * Grenze wird hier **nicht** geprueft -- das tut der Kern beim Senden,
+   * und zwei Pruefungen mit zwei Meldungen laufen auseinander, sobald
+   * eine Zahl sich aendert. Was hier steht, ist nur die Anzeige, wie weit
+   * es noch reicht.
+   */
+  function dazu(neue: FileList | null) {
+    if (neue === null || neue.length === 0) return;
+    setFehler(null);
+    setDateien((bisher) => [...bisher, ...Array.from(neue)]);
+  }
+
+  function weg(index: number) {
+    setDateien((bisher) => bisher.filter((_, i) => i !== index));
+  }
+
+  function ablegen(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setUeber(0);
+    if (!darfAnhaengen || gesperrt) return;
+    dazu(e.dataTransfer.files);
   }
 
   /**
@@ -141,7 +210,24 @@ export function Verfassen() {
   }
 
   return (
-    <div className="verfassen">
+    <div
+      className={["verfassen", ueber > 0 ? "darueber" : ""]
+        .filter((c) => c.length > 0)
+        .join(" ")}
+      onDragEnter={(e) => {
+        // Nur fuer Dateien. Wer Text aus einer anderen Stelle zieht, soll
+        // keine Ablegeflaeche aufleuchten sehen.
+        if (!e.dataTransfer.types.includes("Files")) return;
+        setUeber((n) => n + 1);
+      }}
+      onDragOver={(e) => {
+        // Ohne dieses `preventDefault` nimmt der Browser das Ablegen
+        // selbst an und oeffnet die Datei in einem Reiter.
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDragLeave={() => setUeber((n) => Math.max(0, n - 1))}
+      onDrop={ablegen}
+    >
       {fehler !== null ? <p className="fehler">{fehler}</p> : null}
       {/* Eine Begruendung statt stillem Nichtstun: ein Feld, das sich
           nicht bedienen laesst und nicht sagt, warum, sieht wie ein
@@ -156,6 +242,29 @@ export function Verfassen() {
           **ueber** dem Verfasser und klappt nach oben auf: der Verfasser
           sitzt am unteren Rand, und eine Flaeche im Fluss wuerde beim
           Aufklappen die ganze Nachrichtenliste verschieben. */}
+      {/* Was mitgeht, bevor es mitgeht. Kein Vorschaubild: dafuer
+          braeuchte jede Datei eine `blob:`-Adresse samt Freigabe, und zu
+          sehen waere ein Bild, das man gerade selbst ausgewaehlt hat. */}
+      {dateien.length > 0 ? (
+        <ul className="anhangwahl">
+          {dateien.map((datei, i) => (
+            <li key={`${datei.name}-${i}`}>
+              <span>{datei.name}</span>
+              <span className="leise">{groesse(datei.size)}</span>
+              <button
+                className="flach"
+                title="Anhang entfernen"
+                onClick={() => weg(i)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+          <li className="leise">
+            {dateien.length} von {MAX_ATTACHMENTS}
+          </li>
+        </ul>
+      ) : null}
       <div className="verfasszeile">
         <textarea
           rows={1}
@@ -175,6 +284,34 @@ export function Verfassen() {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={taste}
         />
+        {/* Das Feld selbst bleibt unsichtbar; bedient wird der Knopf.
+            Ein `<input type="file">` laesst sich nicht so beschriften,
+            dass es neben dem Emoji-Knopf nicht aus der Zeile faellt. */}
+        <input
+          ref={dateiwahl}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            dazu(e.target.files);
+            // Zuruecksetzen, sonst meldet das Feld dieselbe Datei beim
+            // zweiten Mal nicht mehr -- `change` feuert nur bei einem
+            // anderen Wert.
+            e.target.value = "";
+          }}
+        />
+        <button
+          className="flach anhangknopf"
+          disabled={gesperrt || !darfAnhaengen}
+          title={
+            darfAnhaengen
+              ? "Dateien anhängen"
+              : "Dir fehlt in diesem Kanal das Recht „Dateien anhängen“"
+          }
+          onClick={() => dateiwahl.current?.click()}
+        >
+          {"\u{1F4C4}"}
+        </button>
         <Emojiknopf onWahl={emojiEinfuegen} gesperrt={gesperrt} />
       </div>
     </div>

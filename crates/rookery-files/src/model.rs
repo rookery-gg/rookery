@@ -60,6 +60,13 @@ pub enum FilePurpose {
     Icon,
     /// Ein Banner, also ein breites Bild im Kopf einer Seite.
     Banner,
+    /// Ein Anhang an einer Nachricht.
+    ///
+    /// Der erste **private** Zweck: ein Anhang haengt in einem Kanal, den
+    /// eine Rechte-Ueberschreibung verbergen kann, und wird darum nur unter
+    /// einer kurzlebig signierten Adresse ausgeliefert. Siehe
+    /// [`FilePurpose::public_delivery`].
+    Attachment,
 }
 
 impl FilePurpose {
@@ -70,7 +77,7 @@ impl FilePurpose {
     /// neuer **Zweck** faellt hier nicht auf — wer einen hinzufuegt und die
     /// Liste vergisst, nimmt ihn nur aus der Pruefung heraus. Darum steht
     /// sie direkt neben [`FilePurpose::max_bytes`] und nicht irgendwo sonst.
-    pub const ALL: &'static [Self] = &[Self::Icon, Self::Banner];
+    pub const ALL: &'static [Self] = &[Self::Icon, Self::Banner, Self::Attachment];
 
     /// Ob eine Datei dieses Zwecks **ohne Signatur** ausgeliefert werden
     /// darf.
@@ -89,11 +96,10 @@ impl FilePurpose {
     /// dem **ersten** Pfad weiter ohne Signatur zu holen, und die Pruefung
     /// am zweiten waere Zierde.
     ///
-    /// Heute gibt es keinen privaten Zweck; der erste ist der
-    /// Nachrichtenanhang. Dieser `match` hat darum bewusst **keinen**
-    /// `_`-Zweig: ein neuer Zweck soll hier als Uebersetzungsfehler
-    /// auftauchen und nicht still auf „oeffentlich" fallen. Das ist genau
-    /// die Luecke, die [`FilePurpose::ALL`] hat und die dort benannt ist.
+    /// Dieser `match` hat bewusst **keinen** `_`-Zweig: ein neuer Zweck soll
+    /// hier als Uebersetzungsfehler auftauchen und nicht still auf
+    /// „oeffentlich" fallen. Das ist genau die Luecke, die
+    /// [`FilePurpose::ALL`] hat und die dort benannt ist.
     #[must_use]
     pub const fn public_delivery(self) -> bool {
         match self {
@@ -101,6 +107,20 @@ impl FilePurpose {
             // auf der Einladungsseite auch, wer ihn nicht sieht. Beides
             // steht in einem `<img>`, das keinen Kopf schicken kann.
             Self::Icon | Self::Banner => true,
+            // Ein Anhang haengt in einem Kanal, und wer ihn sehen darf,
+            // entscheidet die Rechnung aus Rollen und Ueberschreibungen —
+            // oder, ohne Server, die Teilnahme. Beides kann die
+            // Auslieferungsroute nicht wissen, sie hat nur den Schluessel.
+            // Also die Signatur, und die Rechtepruefung dort, wo die
+            // Adresse ausgegeben wird.
+            //
+            // Der Preis steht in 11-datei-uploads.md §11.6 und gehoert
+            // hierher, weil er jetzt eintritt: „oeffentlich gewinnt" heisst,
+            // dass ein Anhang ohne Signatur lesbar ist, *wenn* Byte fuer
+            // Byte dasselbe Bild in dieser Rookery schon als Logo oder
+            // Banner liegt. Wer das ausnutzen will, muss die Bytes vorher
+            // haben — also schon kennen, was er damit erfaehrt.
+            Self::Attachment => false,
         }
     }
 
@@ -130,6 +150,22 @@ impl FilePurpose {
             // Ein Banner ist breit, und ein Foto in Bannerbreite ist
             // schnell ein paar Megabyte.
             Self::Banner => 8 * 1024 * 1024,
+            // 25 MiB, und das ist **nicht** grosszuegig gewaehlt, sondern
+            // so klein, wie der Speicher es verlangt: die Bytes liegen in
+            // PostgreSQL, und es wird nicht gestreamt — beim Annehmen wie
+            // beim Ausliefern steht die ganze Datei im Arbeitsspeicher des
+            // API-Prozesses. Hier ist PostgreSQL als Bytespeicher am Ende,
+            // und die Zahl sagt das. S3/Garage hinter derselben Naht
+            // (`FileStore`) ist der Weg, auf dem sie steigen darf; das ist
+            // ein eigenes Vorhaben und nicht dieser Schritt.
+            //
+            // Ueber dieser Grenze stehen zwei weitere, die es bei Logo und
+            // Banner nicht gab, weil dort eine Anfrage genau eine Datei
+            // traegt: hoechstens zehn Anhaenge je Nachricht und hoechstens
+            // 50 MiB je Anfrage. Beide stehen in `rookery_chat::model`
+            // neben der Pruefung, die sie zieht — hier waeren sie eine
+            // Aussage ueber eine Anfrage, und diese Kiste kennt keine.
+            Self::Attachment => 25 * 1024 * 1024,
         }
     }
 }
