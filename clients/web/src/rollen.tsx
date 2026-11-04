@@ -6,11 +6,7 @@
 // liefe auseinander, und das waere die, auf die sich niemand verlassen
 // darf -- siehe den Kopf von `@rookery/client-core`.
 //
-// Drei Luecken sind Absicht und keine unfertige Arbeit:
-//
-// Fremde Nutzer stehen mit einer gekuerzten ID da, die volle im `title`.
-// Es gibt keinen Endpunkt, der zu einer Nutzer-ID einen Namen liefert,
-// und ein erfundener Name waere schlimmer als die sichtbare Luecke.
+// Zwei Luecken sind Absicht und keine unfertige Arbeit:
 //
 // Die Kanal-Ueberschreibungen lassen sich hier nicht bearbeiten. Der Kern
 // kann es (`ueberschreibungSetzen`, `ueberschreibungLoeschen`), die
@@ -38,6 +34,7 @@ import {
 import { Permission } from "@rookery/proto";
 import { useEffect, useState } from "react";
 
+import { nameVon } from "./gemeinsam";
 import { sitzung, useSpeicher } from "./sitzung";
 
 // Ein Selektor muss bei gleichem Zustand dieselbe Referenz liefern; ein
@@ -488,17 +485,16 @@ function Mitgliederliste({
   tun: (lauf: () => Promise<unknown>) => Promise<void>;
 }) {
   const mitglieder = useSpeicher((z) => z.mitglieder[gilde] ?? LEERE_MITGLIEDER);
-  const ich = useSpeicher((z) => z.nutzer);
+  const leute = useSpeicher((z) => z.leute);
   const gesperrt = !darfVerwalten || vorschau || laeuft;
 
   return (
     <section className="mitglieder">
       <h3>Mitglieder</h3>
-      <p className="leise">
-        Fremde Mitglieder stehen mit einer gekürzten ID da. Es gibt keinen
-        Endpunkt, der zu einer Nutzer-ID einen Namen liefert, und ein
-        erfundener Name wäre schlimmer als die Lücke.
-      </p>
+      {/* Kein Hinweis mehr darauf, dass hier gekuerzte IDen stehen: es
+          stehen Namen da. Wer keinen hat oder dessen Abfrage scheiterte,
+          behaelt seine gekuerzte ID -- `nameVon` erfindet nichts, und
+          die volle ID steht weiter im `title`. */}
       <ul>
         {mitglieder.map((m) => {
           const frei = rollen.filter(
@@ -507,9 +503,7 @@ function Mitgliederliste({
           return (
             <li key={m.user_id}>
               <span className="wer" title={m.user_id}>
-                {m.user_id === ich?.id
-                  ? (ich?.display_name ?? "ich")
-                  : `#${m.user_id.slice(-4)}`}
+                {nameVon(leute, m.user_id)}
               </span>
               <span className="chips">
                 <span
