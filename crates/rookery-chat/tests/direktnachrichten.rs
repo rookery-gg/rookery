@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use rookery_chat::model::{ChannelKind, Page, GROUP_DM_RECIPIENTS_MAX};
 use rookery_chat::store::{
-    ChannelStore, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore,
+    ChannelStore, MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore,
+    MemoryMessageStore, MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Audience, Channel, Chat, Envelope, Event, RecordedEvents, Stores};
 use rookery_files::{FileStore, Files, MemoryFileStore};
@@ -43,6 +43,8 @@ fn chat() -> (Chat, Arc<RecordedEvents>, Arc<MemoryChannelStore>) {
             roles: Arc::new(MemoryRoleStore::new()),
             overwrites: Arc::new(MemoryOverwriteStore::new()),
             relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,

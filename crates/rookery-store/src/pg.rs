@@ -10,8 +10,8 @@ use sqlx::postgres::PgPool;
 use sqlx::Row as _;
 
 use crate::chat::{
-    PgChannelStore, PgGuildStore, PgMessageStore, PgOverwriteStore, PgRelationshipStore,
-    PgRoleStore,
+    PgBanStore, PgChannelStore, PgGuildStore, PgInviteStore, PgMessageStore, PgOverwriteStore,
+    PgRelationshipStore, PgRoleStore,
 };
 use crate::files::PgFileStore;
 use crate::id::{from_db, to_db};
@@ -110,6 +110,18 @@ impl PgStore {
     #[must_use]
     pub fn relationships(&self) -> PgRelationshipStore {
         PgRelationshipStore::new(self.pool.clone())
+    }
+
+    /// Der Sperrspeicher.
+    #[must_use]
+    pub fn bans(&self) -> PgBanStore {
+        PgBanStore::new(self.pool.clone())
+    }
+
+    /// Der Einladungsspeicher.
+    #[must_use]
+    pub fn invites(&self) -> PgInviteStore {
+        PgInviteStore::new(self.pool.clone())
     }
 
     /// Der Pool, zum Beispiel fuer [`migrate`].

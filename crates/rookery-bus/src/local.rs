@@ -146,6 +146,7 @@ mod tests {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         }
     }
 

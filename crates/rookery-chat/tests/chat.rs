@@ -11,12 +11,13 @@ use rookery_chat::model::{
     Page, RolePatch, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
 };
 use rookery_chat::store::{
-    ChannelStore as _, MemoryChannelStore, MemoryGuildStore, MemoryMessageStore,
-    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore, MessageStore as _,
+    BanStore as _, ChannelStore as _, GuildStore as _, MemoryBanStore, MemoryChannelStore,
+    MemoryGuildStore, MemoryInviteStore, MemoryMessageStore, MemoryOverwriteStore,
+    MemoryRelationshipStore, MemoryRoleStore, MessageStore as _,
 };
 use rookery_chat::{
-    guild_templates, Audience, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event, Guild,
-    Message, OverwriteKind, Permissions, RecordedEvents, Role, Stores,
+    guild_templates, Audience, Ban, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event,
+    Guild, Message, OverwriteKind, Permissions, RecordedEvents, Role, Stores,
 };
 use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -63,12 +64,55 @@ fn chat_mit_speichern() -> (
             // Freundschaften spielen in dieser Datei keine Rolle; sie haben
             // ihre eigene, `freunde.rs`.
             relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::new(MemoryBanStore::new()),
+            invites: Arc::new(MemoryInviteStore::new()),
         },
         Arc::new(Generator::new(5).unwrap()),
         Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
         Arc::new(Files::new(Arc::clone(&dateispeicher) as Arc<dyn FileStore>)),
     );
     (chat, events, channels, messages, dateispeicher)
+}
+
+/// Derselbe Dienst mit Gildenspeicher und Sperrliste in der Hand.
+///
+/// Eigener Aufbau statt eines sechsten und siebten Rueckgabewerts an
+/// [`chat_mit_speichern`]: dort haengt an jedem `_` ein Aufrufer, der von
+/// Sperren nichts wissen will, und ein Tupel mit sieben Stellen sagt am
+/// Aufrufort nicht mehr, was es herausgibt.
+///
+/// Die beiden Speicher werden hier gebraucht, weil es den Weg zu ihnen noch
+/// nicht gibt: `ban_member` und das Setzen einer Auszeit kommen erst mit den
+/// REST-Routen. Der Test legt die Zeile also direkt und prueft damit genau
+/// das, was es schon gibt — die Tuer, die `join_guild` ist, und die Wirkung
+/// einer Auszeit auf das Rechteergebnis.
+fn chat_mit_verwaltung() -> (
+    Chat,
+    Arc<RecordedEvents>,
+    Arc<MemoryGuildStore>,
+    Arc<MemoryBanStore>,
+) {
+    let events = Arc::new(RecordedEvents::new());
+    let guilds = Arc::new(MemoryGuildStore::new());
+    let bans = Arc::new(MemoryBanStore::new());
+    let chat = Chat::new(
+        Stores {
+            guilds: Arc::clone(&guilds) as Arc<dyn rookery_chat::store::GuildStore>,
+            channels: Arc::new(MemoryChannelStore::new()),
+            messages: Arc::new(MemoryMessageStore::new()),
+            roles: Arc::new(MemoryRoleStore::new()),
+            overwrites: Arc::new(MemoryOverwriteStore::new()),
+            relationships: Arc::new(MemoryRelationshipStore::new()),
+            bans: Arc::clone(&bans) as Arc<dyn rookery_chat::store::BanStore>,
+            invites: Arc::new(MemoryInviteStore::new()),
+        },
+        Arc::new(Generator::new(5).unwrap()),
+        Arc::clone(&events) as Arc<dyn rookery_chat::EventSink>,
+        Arc::new(Files::new(
+            Arc::new(MemoryFileStore::new()) as Arc<dyn FileStore>
+        )),
+    );
+    (chat, events, guilds, bans)
 }
 
 /// Ein Kanal ohne Server mit genau diesen Teilnehmern.
@@ -175,8 +219,8 @@ async fn beitreten_ist_idempotent_und_braucht_eine_gilde() {
     let b = nutzer(2);
     let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
 
-    let erst = chat.join_guild(gilde.id, b).await.unwrap();
-    let nochmal = chat.join_guild(gilde.id, b).await.unwrap();
+    let erst = chat.join_guild(gilde.id, b, false).await.unwrap();
+    let nochmal = chat.join_guild(gilde.id, b, false).await.unwrap();
     assert_eq!(
         erst, nochmal,
         "der zweite Beitritt darf den ersten nicht ueberschreiben",
@@ -185,7 +229,7 @@ async fn beitreten_ist_idempotent_und_braucht_eine_gilde() {
     assert!(erst.joined_at_ms > 0);
 
     // Eine Gilde, die es nicht gibt.
-    let err = chat.join_guild(nutzer(99), b).await.unwrap_err();
+    let err = chat.join_guild(nutzer(99), b, false).await.unwrap_err();
     assert_eq!(err.status().as_u16(), 404, "{err}");
 }
 
@@ -573,7 +617,7 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    let mitgliedschaft = chat.join_guild(gilde.id, b, false).await.unwrap();
     let m = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
 
     // Eine neue Gilde geht an ihren Besitzer; er hat zu diesem Zeitpunkt
@@ -592,6 +636,14 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
     let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::User(b));
     assert_eq!(e.event, Event::GuildCreate(gilde.clone()));
+
+    // Und als zweites an die Gilde, damit ihre Mitgliederlisten den Neuen
+    // zeigen. Zwei Umschlaege und nicht einer: der Beigetretene hoert die
+    // Gilde in diesem Augenblick noch nicht, und die Gilde braucht nicht
+    // den ganzen Server, sondern das neue Mitglied.
+    let e = events.next().unwrap();
+    assert_eq!(e.audience, Audience::Guild(gilde.id));
+    assert_eq!(e.event, Event::MemberAdd(mitgliedschaft));
 
     let e = events.next().unwrap();
     assert_eq!(e.audience, Audience::Guild(gilde.id));
@@ -678,7 +730,7 @@ async fn ohne_manage_channels_laesst_sich_kein_kanal_anlegen() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
 
     // 403 und nicht 404: b sieht die Gilde, ihm fehlt nur das Recht. Dass es
     // sie gibt, weiss er schon.
@@ -713,7 +765,7 @@ async fn ein_kanal_ohne_view_channel_fehlt_in_der_liste_und_gibt_404() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let offen = chat
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
@@ -813,7 +865,7 @@ async fn ohne_send_messages_gibt_es_403_und_nicht_404() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let kanal = chat
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("ankuendigungen", 0))
         .await
@@ -862,7 +914,7 @@ async fn niemand_setzt_rechte_die_er_selbst_nicht_hat() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let kanal = chat
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
@@ -939,8 +991,8 @@ async fn die_hierarchie_entscheidet_bei_der_zuweisung() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
-    chat.join_guild(gilde.id, c).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
+    chat.join_guild(gilde.id, c, false).await.unwrap();
 
     rolle_fuer(
         &chat,
@@ -1037,7 +1089,7 @@ async fn an_everyone_lassen_sich_nur_die_rechte_aendern() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
 
     // Der Inhaber darf die Untergrenze verschieben.
     let neu = Permissions::EVERYONE_DEFAULT.union(Permissions::MANAGE_ROLES);
@@ -1193,7 +1245,7 @@ async fn eine_rolle_loeschen_raeumt_ihre_ueberschreibungen_weg() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let kanal = chat
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
@@ -1238,7 +1290,7 @@ async fn umsortieren_prueft_jede_alte_und_jede_neue_position() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let wache = rolle_fuer(
         &chat,
         gilde.id,
@@ -1303,7 +1355,7 @@ async fn als_rolle_anzeigen_rechnet_auf_dem_server_und_schreibt_nichts() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let offen = chat
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
@@ -1365,7 +1417,7 @@ async fn die_mitgliederliste_traegt_die_rollen_ohne_everyone() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     let rolle = rolle_fuer(&chat, gilde.id, a, Some(b), "Wache", Permissions::NONE, 3).await;
 
     let liste = chat.members(gilde.id, b).await.unwrap();
@@ -1396,7 +1448,7 @@ async fn jede_rollenaenderung_erzeugt_ihr_ereignis() {
         .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     while events.next().is_some() {}
 
     let rolle = chat
@@ -1981,7 +2033,7 @@ async fn mit_manage_guild_darf_auch_ein_mitglied_den_server_aendern() {
         .create_guild(a, "Die Kraehen", "", Some("leer"))
         .await
         .unwrap();
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     rolle_fuer(
         &chat,
         gilde.id,
@@ -2021,7 +2073,7 @@ async fn ohne_manage_guild_gibt_es_403_und_keine_datei_entsteht() {
     let mitglied = nutzer(2);
     let fremd = nutzer(3);
     let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
-    chat.join_guild(gilde.id, mitglied).await.unwrap();
+    chat.join_guild(gilde.id, mitglied, false).await.unwrap();
 
     // Mitgliedschaft genuegt hier nicht, anders als beim Lesen: Logo und
     // Banner sind Servereinstellungen und brauchen `MANAGE_GUILD`.
@@ -2177,4 +2229,196 @@ async fn ein_kanal_ohne_server_verschwindet_nicht_ueber_die_server_routen() {
     // Und der Kanal steht noch da: die abgewiesene Anfrage hat nichts
     // angefasst.
     assert!(chat.channel_by_id(kanal, a).await.is_ok());
+}
+
+// ── Verwaltung: die Tuer und die Auszeit ─────────────────────────────────────
+
+#[tokio::test]
+async fn ein_gesperrter_kommt_nicht_herein_und_erfaehrt_nicht_warum() {
+    // 404 und nicht 403, aus demselben Grund wie bei fehlender
+    // Mitgliedschaft: ein 403 auf einen Server, den es gibt, verraet, dass
+    // es ihn gibt — und hier zusaetzlich, dass dort jemand diesen Nutzer
+    // gesperrt hat. Ein Gesperrter soll den Server nicht von einem
+    // Tippfehler in der ID unterscheiden koennen.
+    let (chat, events, _, bans) = chat_mit_verwaltung();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    bans.insert(Ban {
+        guild_id: gilde.id,
+        user_id: b,
+        banned_by: a,
+        reason: "Spam".to_owned(),
+        created_at_ms: 1,
+    })
+    .await
+    .unwrap();
+
+    let err = chat.join_guild(gilde.id, b, false).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+    assert_eq!(
+        chat.join_guild(nutzer(99), b, false)
+            .await
+            .unwrap_err()
+            .status()
+            .as_u16(),
+        404,
+        "und es ist derselbe Fehler wie fuer einen Server, den es nicht gibt"
+    );
+
+    // Und er ist danach kein Mitglied: die abgewiesene Anfrage hat nichts
+    // angelegt.
+    assert_eq!(
+        chat.guild(gilde.id, b).await.unwrap_err().status().as_u16(),
+        404
+    );
+
+    // Kein Ereignis ueber einen Beitritt, der nicht stattgefunden hat. Nur
+    // der `GuildCreate` an den Gruender steht noch im Puffer.
+    assert_eq!(events.next().unwrap().event, Event::GuildCreate(gilde));
+    assert!(
+        events.is_empty(),
+        "ein abgewiesener Beitritt verteilt nichts"
+    );
+}
+
+#[tokio::test]
+async fn mit_serverregeln_braucht_der_beitritt_eine_zustimmung() {
+    let (chat, _, guilds, _) = chat_mit_verwaltung();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+
+    // Ohne Regeln ist die Zustimmung bedeutungslos — und ausdruecklich kein
+    // Pflichtfeld: ein Haken auf einem Server ohne Regeln waere ein
+    // Versprechen ohne Text dahinter.
+    assert!(chat.join_guild(gilde.id, b, false).await.is_ok());
+
+    let mit_regeln = guilds.set_rules(gilde.id, "Sei freundlich.").await.unwrap();
+    assert_eq!(mit_regeln.rules, "Sei freundlich.");
+    let c = nutzer(3);
+
+    // 400 und nicht 404, und das ist hier richtig: der Server ist offen, der
+    // Beitritt scheitert an einer fehlenden Angabe des Aufrufers. Ein 404
+    // verschwiege ihm, dass es etwas zu tun gibt.
+    let err = chat.join_guild(gilde.id, c, false).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(
+        chat.guild(gilde.id, c).await.unwrap_err().status().as_u16(),
+        404,
+        "und er ist danach kein Mitglied"
+    );
+
+    assert!(chat.join_guild(gilde.id, c, true).await.is_ok());
+
+    // Regeln wieder weg heisst: keine Zustimmung mehr verlangt.
+    //
+    // `""` und nicht `"   "`: der Speicher schreibt, was er bekommt, und
+    // beschnitten wird an der Schreibroute durch `normalize_guild_rules` —
+    // einmal und nicht zweimal. Eine zweite Beschneidung hier waere die
+    // Sorte Absicherung, die verdeckt, wo die Entscheidung wirklich faellt.
+    guilds.set_rules(gilde.id, "").await.unwrap();
+    assert!(chat.join_guild(gilde.id, nutzer(4), false).await.is_ok());
+}
+
+#[tokio::test]
+async fn eine_auszeit_wirkt_auf_dem_schreibpfad_und_nicht_nur_in_der_anzeige() {
+    // Der Kern des ganzen Teilschritts: der Entzug steht in `effective`, und
+    // `effective` liegt auf jedem Schreibpfad. Eine Auszeit, die nur die
+    // Oberflaeche graut, ist keine.
+    let (chat, _, guilds, _) = chat_mit_verwaltung();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
+    assert!(chat.send_message(kanal.id, b, "hallo", "").await.is_ok());
+
+    // Die Uhr des Dienstes ist die Systemuhr; damit die Auszeit laeuft,
+    // reicht ein Zeitpunkt weit in der Zukunft. Gesetzt wird direkt im
+    // Speicher, weil die Route dafuer erst mit dem naechsten Teilschritt
+    // kommt — geprueft wird hier die Wirkung, nicht der Weg dorthin.
+    let weit = u64::MAX / 2;
+    guilds.set_timeout(gilde.id, b, Some(weit)).await.unwrap();
+
+    let err = chat
+        .send_message(kanal.id, b, "trotzdem", "")
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Lesen bleibt: eine Auszeit ist keine Verbannung, und wer nichts mehr
+    // sehen darf, kann auch nicht nachlesen, worum es ging.
+    assert!(chat.channels(gilde.id, b).await.is_ok());
+    assert!(chat.messages(kanal.id, b, Page::newest(10)).await.is_ok());
+    assert!(!chat
+        .permissions(gilde.id, b)
+        .await
+        .unwrap()
+        .contains(Permissions::SEND_MESSAGES));
+    assert!(!chat
+        .channel_permissions(kanal.id, b)
+        .await
+        .unwrap()
+        .contains(Permissions::SEND_MESSAGES));
+
+    // Und abgelaufen ist abgelaufen, ohne dass jemand aufraeumen muss: der
+    // Zeitstempel bleibt stehen, die Wirkung endet von selbst. Das ist der
+    // Grund, aus dem die Auszeit ein Zeitstempel ist und kein Zustand, den
+    // ein Hintergrundlauf zuruecksetzen muesste.
+    guilds.set_timeout(gilde.id, b, Some(1)).await.unwrap();
+    assert!(chat
+        .send_message(kanal.id, b, "wieder da", "")
+        .await
+        .is_ok());
+
+    // Den Inhaber erreicht sie nicht — und das ist keine Luecke, sondern die
+    // Entscheidung aus `ohne_timeout`: wer den Server verwaltet, moderiert
+    // sich nicht selbst.
+    guilds.set_timeout(gilde.id, a, Some(weit)).await.unwrap();
+    assert!(chat
+        .send_message(kanal.id, a, "als Inhaber", "")
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn wer_geht_wird_an_die_gilde_und_an_sich_selbst_verteilt() {
+    // Zwei Umschlaege, und der zweite ist der, den man vergisst: ohne ihn
+    // erfaehrt der Gegangene es nur ueber das Gilden-Subject, das er gleich
+    // nicht mehr hoert, und sein Client zeigt weiter einen Server, in dem er
+    // nichts mehr darf.
+    let (chat, events) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
+    while events.next().is_some() {}
+
+    chat.leave_guild(gilde.id, b).await.unwrap();
+
+    let erwartet = Event::MemberRemove {
+        guild_id: gilde.id,
+        user_id: b,
+    };
+    let an_gilde = events.next().unwrap();
+    assert_eq!(an_gilde.audience, Audience::Guild(gilde.id));
+    assert_eq!(an_gilde.event, erwartet);
+
+    let an_nutzer = events.next().unwrap();
+    assert_eq!(an_nutzer.audience, Audience::User(b));
+    assert_eq!(an_nutzer.event, erwartet);
+
+    assert!(events.is_empty());
+
+    // Der Inhaber kann nicht gehen, und dann wird auch nichts verteilt: ein
+    // Server ohne Inhaber haette niemanden, der Name, Logo oder Regeln
+    // aendern darf.
+    let err = chat.leave_guild(gilde.id, a).await.unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+    assert!(events.is_empty());
 }

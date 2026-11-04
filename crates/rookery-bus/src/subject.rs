@@ -102,7 +102,23 @@ pub fn subject(envelope: &Envelope) -> String {
             | Event::RoleUpdate(_)
             | Event::RoleDelete { .. }
             | Event::MemberRolesUpdate { .. }
-            | Event::ChannelOverwritesUpdate { .. },
+            | Event::ChannelOverwritesUpdate { .. }
+            // Die Mitgliedschaft gehoert dazu: §3.4 nennt fuer `meta`
+            // ausdruecklich „Kanaele, Rollen, Emojis, Member".
+            //
+            // `MemberRemove` ist dabei der eine Fall in dieser Funktion, der
+            // **beide** Empfaengerkreise richtig findet, und darum steht er
+            // hier unten und nicht oben bei den Beziehungen: an die Gilde,
+            // damit die Mitgliederliste stimmt, und an den Betroffenen,
+            // damit er den Server aus seiner Liste nimmt — den zweiten
+            // Umschlag faengt `(Audience::User(id), _)` weiter oben. Das
+            // Subject kommt hier also absichtlich aus dem **Empfaengerkreis**
+            // und nicht aus dem Ereignis: bei einer Beziehung und bei einer
+            // Stummschaltung ist genau einer richtig und jeder andere ein
+            // Fehler, hier sind beide gewollt.
+            | Event::MemberAdd(_)
+            | Event::MemberUpdate(_)
+            | Event::MemberRemove { .. },
         ) => meta(id),
     }
 }
@@ -162,7 +178,7 @@ pub fn audience(subject: &str) -> Option<Audience> {
 #[cfg(test)]
 mod tests {
     use rookery_chat::model::{
-        Channel, ChannelKind, Guild, Message, Overwrite, OverwriteKind, Role,
+        Channel, ChannelKind, Guild, GuildMember, Message, Overwrite, OverwriteKind, Role,
     };
     use rookery_chat::Permissions;
 
@@ -260,11 +276,56 @@ mod tests {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         };
         assert_eq!(
             subject(&Envelope::to_user(id(7), Event::GuildCreate(g))),
             format!("user.{}", id(7))
         );
+    }
+
+    #[test]
+    fn mitgliederereignisse_gehen_an_meta() {
+        let m = GuildMember {
+            guild_id: id(3),
+            user_id: id(7),
+            joined_at_ms: 1_767_225_600_000,
+            timeout_until_ms: None,
+        };
+        for e in [Event::MemberAdd(m.clone()), Event::MemberUpdate(m)] {
+            let s = subject(&Envelope::to_guild(id(3), e.clone()));
+            assert_eq!(s, meta(id(3)), "{e:?}");
+            // Und das Gildenmuster muss es treffen, sonst sieht es niemand.
+            assert!(
+                s.starts_with(guild_pattern(id(3)).trim_end_matches('>')),
+                "{e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn eine_entzogene_mitgliedschaft_geht_an_beide_und_das_ist_gewollt() {
+        // Der eine Fall, in dem **zwei** Empfaengerkreise richtig sind: die
+        // Gilde braucht es fuer ihre Mitgliederliste, der Betroffene fuer
+        // seine Serverliste -- und er hoert die Gilde in dem Moment nicht
+        // mehr, in dem er sie verliert. Darum darf das Subject hier nicht
+        // aus dem Ereignis kommen, wie es bei einer Beziehung muss; dieser
+        // Test ist die Stelle, an der das auffaellt, wenn jemand den Zweig
+        // nach oben zu den Beziehungen schiebt.
+        let e = Event::MemberRemove {
+            guild_id: id(3),
+            user_id: id(7),
+        };
+
+        let an_gilde = subject(&Envelope::to_guild(id(3), e.clone()));
+        assert_eq!(an_gilde, meta(id(3)));
+        assert_eq!(audience(&an_gilde), Some(Audience::Guild(id(3))));
+        assert!(an_gilde.starts_with(guild_pattern(id(3)).trim_end_matches('>')));
+
+        let an_nutzer = subject(&Envelope::to_user(id(7), e));
+        assert_eq!(an_nutzer, format!("user.{}", id(7)));
+        assert_eq!(audience(&an_nutzer), Some(Audience::User(id(7))));
+        assert_ne!(an_nutzer, an_gilde);
     }
 
     #[test]

@@ -38,8 +38,8 @@ use rookery_auth::store::{MemorySessionStore, MemoryUserStore, SessionStore, Use
 use rookery_auth::{Auth, SystemClock};
 use rookery_bus::{EventBus, LocalBus, NatsBus, Publisher};
 use rookery_chat::store::{
-    MemoryChannelStore, MemoryGuildStore, MemoryMessageStore, MemoryOverwriteStore,
-    MemoryRelationshipStore, MemoryRoleStore,
+    MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryMessageStore,
+    MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
 use rookery_chat::{Chat, Stores};
 use rookery_core::{telemetry, Config};
@@ -99,6 +99,8 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                 roles: Arc::new(store.roles()),
                 overwrites: Arc::new(store.overwrites()),
                 relationships: Arc::new(store.relationships()),
+                bans: Arc::new(store.bans()),
+                invites: Arc::new(store.invites()),
             },
             Arc::new(store.files()),
         )
@@ -128,6 +130,8 @@ async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                 roles: Arc::new(MemoryRoleStore::new()),
                 overwrites: Arc::new(MemoryOverwriteStore::new()),
                 relationships: Arc::new(MemoryRelationshipStore::new()),
+                bans: Arc::new(MemoryBanStore::new()),
+                invites: Arc::new(MemoryInviteStore::new()),
             },
             Arc::new(MemoryFileStore::new()),
         )

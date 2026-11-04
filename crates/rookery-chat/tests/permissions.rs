@@ -305,6 +305,11 @@ fn im_kanal<'a>(
             roles: rollen,
         },
         channel: Some(ueberschreibungen),
+        // Kein Timeout: die beiden Grundsichten dieser Datei pruefen die
+        // sieben Schritte der Rechnung, und der Timeout hat seinen eigenen
+        // Abschnitt am Ende. Haette die Grundsicht ihn gesetzt, stuende in
+        // jedem Test ein Entzug, um den es dort nicht geht.
+        timed_out: false,
     }
 }
 
@@ -318,6 +323,7 @@ fn in_der_gilde<'a>(standard: &'a Role, rollen: &'a [Role]) -> PermissionContext
             roles: rollen,
         },
         channel: None,
+        timed_out: false,
     }
 }
 
@@ -343,6 +349,12 @@ fn der_inhaber_umgeht_alles_auch_ein_deny_auf_kanal_und_auf_seinem_nutzer() {
             user_id: inhaber(),
             roles: &[],
         },
+        // Kein Timeout, und hier ist das keine Nebensache: der Inhaber ist
+        // in Schritt 1 heraus, bevor der Entzug greifen koennte, und dieser
+        // Test prueft genau diese Umgehung. Mit `true` stuende die
+        // Immunitaet gegen den Timeout mit drin und verdeckte, was gemeint
+        // ist — sie hat ihren eigenen Test.
+        timed_out: false,
         channel: Some(&sperre),
     };
     assert_eq!(effective(&ctx), Permissions::ALL);
@@ -368,6 +380,7 @@ fn ein_entzogenes_view_channel_trifft_den_inhaber_nicht() {
             roles: &[],
         },
         channel: Some(&[]),
+        timed_out: false,
     };
     assert_eq!(effective(&ctx), Permissions::ALL);
 }
@@ -796,6 +809,12 @@ fn eine_rollensicht_kennt_keine_inhaber_umgehung() {
         everyone: &standard,
         viewpoint: Viewpoint::Role(&r),
         channel: None,
+        // Eine Rollenvorschau hat kein Mitglied, dessen Timeout zaehlen
+        // koennte — und der des Betrachters waere eine Luege ueber die
+        // Rolle, genau wie seine Nutzer-Ueberschreibung. `false` ist hier
+        // also nicht „kein Timeout gesetzt", sondern „auf diese Sicht nicht
+        // anwendbar".
+        timed_out: false,
     };
 
     assert_eq!(
@@ -819,6 +838,7 @@ fn eine_rollensicht_kennt_keine_nutzer_ueberschreibung() {
         everyone: &standard,
         viewpoint: Viewpoint::Role(&r),
         channel: Some(&ueberschreibungen),
+        timed_out: false,
     };
 
     assert!(effective(&ctx).contains(Permissions::SEND_MESSAGES));
@@ -837,6 +857,7 @@ fn eine_rollensicht_sieht_die_ueberschreibungen_von_everyone_und_der_rolle() {
         everyone: &standard,
         viewpoint: Viewpoint::Role(&r),
         channel: Some(&ueberschreibungen),
+        timed_out: false,
     };
 
     let wirksam = effective(&ctx);
@@ -866,6 +887,10 @@ fn eine_rollensicht_auf_everyone_rechnet_wie_ein_mitglied_ohne_rolle() {
         everyone: &standard,
         viewpoint: Viewpoint::Role(&standard),
         channel: Some(&ueberschreibungen),
+        // Muss `false` sein, damit der Vergleich mit `im_kanal` etwas
+        // aussagt: dort steht derselbe Wert, und mit zwei verschiedenen
+        // waere die Gleichheit beider Ergebnisse kein Beweis mehr.
+        timed_out: false,
     };
 
     assert_eq!(
@@ -918,6 +943,11 @@ fn der_inhaber_ueberragt_jeden_und_niemand_ihn() {
             roles: &[],
         },
         channel: None,
+        // [`Rank`] liest das Feld nicht, und das ist richtig: ein Timeout
+        // nimmt Rechte, nicht die Hoehe. Wer ausgezeitet ist, ueberragt
+        // weiter dieselben — er darf bloss weniger. `false` ist hier darum
+        // ohne Wirkung und steht nur, weil die Struktur es verlangt.
+        timed_out: false,
     });
     let admin = Rank::of(&in_der_gilde(&standard, &hoechste));
 
@@ -981,6 +1011,7 @@ fn der_rang_einer_rollensicht_ist_die_rolle_selbst_und_nie_der_inhaber() {
         everyone: &standard,
         viewpoint: Viewpoint::Role(&r),
         channel: None,
+        timed_out: false,
     });
 
     assert_eq!(
@@ -990,4 +1021,133 @@ fn der_rang_einer_rollensicht_ist_die_rolle_selbst_und_nie_der_inhaber() {
             top_position: 4
         }
     );
+}
+
+// ── Der Timeout: Schritt 6, die Haelfte davon, die es gibt ──────────────────
+
+#[test]
+fn ein_timeout_nimmt_das_schreiben_und_laesst_das_lesen() {
+    let standard = everyone(Permissions::EVERYONE_DEFAULT);
+
+    let frei = effective(&im_kanal(&standard, &[], &[]));
+    let ausgezeitet = effective(&PermissionContext {
+        timed_out: true,
+        ..im_kanal(&standard, &[], &[])
+    });
+
+    assert!(frei.contains(Permissions::SEND_MESSAGES));
+    assert!(!ausgezeitet.contains(Permissions::SEND_MESSAGES));
+    assert!(!ausgezeitet.contains(Permissions::ADD_REACTIONS));
+    assert!(!ausgezeitet.contains(Permissions::ATTACH_FILES));
+    assert!(!ausgezeitet.contains(Permissions::EMBED_LINKS));
+
+    // Lesen bleibt, und daran haengt mehr als die Hoeflichkeit: ohne
+    // VIEW_CHANNEL waere das Ergebnis `NONE` (Schritt 7), der Kanal
+    // verschwaende, und der Ausgezeitete koennte nicht einmal nachlesen,
+    // worum es ging.
+    assert!(ausgezeitet.contains(Permissions::VIEW_CHANNEL));
+    assert_eq!(ausgezeitet, frei.difference(Permissions::TIMEOUT_ENTZIEHT));
+}
+
+#[test]
+fn ein_timeout_gilt_auch_auf_gildenebene() {
+    // Der Zweig, der in der Vorlage fehlte: `effective` hat zwei Ausgaenge,
+    // und was ein Client als „meine Rechte in diesem Server" liest, kommt
+    // aus dem **ohne** Kanal. Ein Timeout, der dort nicht sichtbar waere,
+    // ergaebe einen Schreibkasten, den der Server danach ablehnt — die
+    // Oberflaeche verspraeche etwas, das die Schreibpruefung nicht haelt.
+    let standard = everyone(Permissions::EVERYONE_DEFAULT);
+
+    let frei = effective(&in_der_gilde(&standard, &[]));
+    let ausgezeitet = effective(&PermissionContext {
+        timed_out: true,
+        ..in_der_gilde(&standard, &[])
+    });
+
+    assert!(frei.contains(Permissions::SEND_MESSAGES));
+    assert!(!ausgezeitet.contains(Permissions::SEND_MESSAGES));
+    assert!(ausgezeitet.contains(Permissions::VIEW_CHANNEL));
+}
+
+#[test]
+fn eine_kanal_erlaubnis_hebt_einen_timeout_nicht_auf() {
+    // Die Reihenfolge, auf die es ankommt: der Entzug steht **hinter**
+    // Schritt 6 und nicht vor Schritt 4. Stuende er davor, waere ein Kanal
+    // mit `allow: SEND_MESSAGES` auf `@everyone` oder auf dem Mitglied selbst
+    // der Weg an jedem Timeout vorbei — und zwar ein unauffaelliger, weil er
+    // wie eine gewoehnliche Kanaleinstellung aussieht.
+    let standard = everyone(Permissions::VIEW_CHANNEL);
+    let r = rolle(10, 1, Permissions::NONE);
+    let rollen = [r.clone()];
+
+    for ueberschreibungen in [
+        vec![auf_rolle(
+            &standard,
+            Permissions::SEND_MESSAGES,
+            Permissions::NONE,
+        )],
+        vec![auf_rolle(&r, Permissions::SEND_MESSAGES, Permissions::NONE)],
+        vec![auf_nutzer(
+            mitglied(),
+            Permissions::SEND_MESSAGES,
+            Permissions::NONE,
+        )],
+    ] {
+        let ctx = PermissionContext {
+            timed_out: true,
+            ..im_kanal(&standard, &rollen, &ueberschreibungen)
+        };
+        assert!(
+            !effective(&ctx).contains(Permissions::SEND_MESSAGES),
+            "eine Erlaubnis auf dem Kanal darf den Timeout nicht drehen"
+        );
+    }
+}
+
+#[test]
+fn ein_timeout_erreicht_den_inhaber_und_einen_administrator_nicht() {
+    // Beide sind vor dem Entzug heraus — der Inhaber in Schritt 1, der
+    // Administrator in Schritt 3 —, und das ist Absicht: ein Timeout ist eine
+    // Moderationsmassnahme, und wer den Server verwaltet, moderiert sich
+    // nicht selbst. Haette er sie, waere die naechste Frage, wer den
+    // Inhaber eines Servers wieder freigibt, und die Antwort waere: niemand.
+    let standard = everyone(Permissions::EVERYONE_DEFAULT);
+
+    let inhaber_ctx = PermissionContext {
+        owner_id: inhaber(),
+        everyone: &standard,
+        viewpoint: Viewpoint::Member {
+            user_id: inhaber(),
+            roles: &[],
+        },
+        channel: Some(&[]),
+        timed_out: true,
+    };
+    assert_eq!(effective(&inhaber_ctx), Permissions::ALL);
+
+    let admin = [rolle(10, 1, Permissions::ADMINISTRATOR)];
+    let admin_ctx = PermissionContext {
+        timed_out: true,
+        ..im_kanal(&standard, &admin, &[])
+    };
+    assert_eq!(effective(&admin_ctx), Permissions::ALL);
+}
+
+#[test]
+fn ein_timeout_aendert_die_hierarchie_nicht() {
+    // Ein Ausgezeiteter darf weniger, steht aber nicht tiefer: `Rank` liest
+    // das Feld nicht. Waere es anders, koennte ein Moderator sich durch eine
+    // Auszeit gegen einen Hoeherstehenden Zugriff auf dessen Rollen
+    // verschaffen, sobald der ausgezeitet ist — eine Rechteerhoehung ueber
+    // eine Moderationsmassnahme.
+    let standard = everyone(Permissions::NONE);
+    let rollen = [rolle(10, 5, Permissions::NONE)];
+
+    let frei = Rank::of(&in_der_gilde(&standard, &rollen));
+    let ausgezeitet = Rank::of(&PermissionContext {
+        timed_out: true,
+        ..in_der_gilde(&standard, &rollen)
+    });
+
+    assert_eq!(frei, ausgezeitet);
 }

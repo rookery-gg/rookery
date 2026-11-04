@@ -13,6 +13,13 @@ pub const GUILD_NAME_MIN: usize = 2;
 pub const GUILD_NAME_MAX: usize = 100;
 /// Laengster erlaubter Text einer Gildenbeschreibung.
 pub const GUILD_DESCRIPTION_MAX: usize = 1000;
+/// Laengster erlaubter Text der Serverregeln, in Zeichen.
+///
+/// Dieselbe Zahl wie [`CONTENT_MAX`] und aus demselben Grund: das ist die
+/// Laenge, bei der ein Text in dieser Oberflaeche noch ein Text und nicht ein
+/// Dokument ist. Deutlich mehr als [`GUILD_DESCRIPTION_MAX`], weil eine
+/// Beschreibung ein Satz ist und ein Regelwerk eine Liste.
+pub const GUILD_RULES_MAX: usize = 4000;
 /// Kuerzester erlaubter Kanalname.
 pub const CHANNEL_NAME_MIN: usize = 1;
 /// Laengster erlaubter Kanalname.
@@ -77,6 +84,64 @@ pub const PAGE_LIMIT_MAX: u32 = 100;
 /// derselben Abwaegung haengt und sich bewaehrt hat.
 pub const PINS_MAX: usize = 50;
 
+/// Laengster erlaubter Grund einer Sperre, in Zeichen.
+///
+/// Kuerzer als eine Beschreibung: ein Grund ist eine Notiz fuer die
+/// Verwaltung, kein Protokoll. Wer mehr aufschreiben will, hat kein Feld
+/// dafuer — und soll keines haben, solange es kein Audit-Log gibt, in dem
+/// das stehen koennte.
+pub const BAN_REASON_MAX: usize = 500;
+
+/// Wie viele Zeichen ein **erzeugter** Einladungscode hat.
+///
+/// Acht aus einem Alphabet von 32, also rund 40 Bit. Siehe [`invite_code`]
+/// fuer die ganze Rechnung.
+pub const INVITE_CODE_LEN: usize = 8;
+
+/// Wie lang ein **eingegebener** Einladungscode hoechstens sein darf.
+///
+/// Mehr als [`INVITE_CODE_LEN`], und das ist Absicht: diese Zahl ist eine
+/// Eingabepruefung und keine Aussage ueber die Erzeugung. Waere sie gleich,
+/// wuerde ein kuenftiger laengerer Code jede alte Einladung ungueltig
+/// machen, und zwar an der Pruefung und nicht in der Datenbank — der
+/// unangenehmste Ort dafuer.
+pub const INVITE_CODE_MAX: usize = 16;
+
+/// Wie weit ein Timeout hoechstens in die Zukunft reichen darf.
+///
+/// 28 Tage, dieselbe Grenze wie bei Discord. Eine Obergrenze muss es geben,
+/// weil ein Timeout ohne Ende ein Ban ohne Ban-Liste waere: er stuende in
+/// keiner Liste, die jemand durchsieht, und niemand fiele darueber, dass
+/// dieses Mitglied seit einem Jahr nichts schreiben darf. Wer jemanden
+/// dauerhaft draussen haben will, bannt ihn — und das steht dann in der
+/// Ban-Liste.
+pub const TIMEOUT_MAX_MS: u64 = 28 * 24 * 60 * 60 * 1000;
+
+/// Wie viele Verwendungen eine Einladung hoechstens erlauben darf.
+///
+/// Die Zahl bewacht nichts Sicherheitsrelevantes — wer unbegrenzt will,
+/// nimmt 0 und bekommt es. Sie faengt den Zahlendreher: `max_uses` kommt aus
+/// einem Eingabefeld, und `100000` statt `10` ist dort ein Tippfehler und
+/// keine Absicht.
+pub const INVITE_MAX_USES_MAX: u32 = 1000;
+
+/// Wie weit der Ablauf einer Einladung hoechstens in der Zukunft liegen darf,
+/// in Sekunden.
+///
+/// 30 Tage. Wer laenger will, nimmt „laeuft nie ab" (0) — das ist die
+/// ehrlichere Angabe als ein Ablauf in zehn Jahren, der dasselbe meint und
+/// anders aussieht.
+pub const INVITE_MAX_AGE_MAX_S: u64 = 30 * 24 * 60 * 60;
+
+/// Das Alphabet eines Einladungscodes: genau 32 Zeichen.
+///
+/// Die Begruendung fuer Groesse und Auswahl steht an [`invite_code`]. Der
+/// Typ ist `&[u8; 32]` und nicht `&[u8]`, und das ist hier die Pruefung
+/// selbst: an der 32 haengt die Gleichverteilung, und ein Alphabet mit 31
+/// oder 33 Zeichen uebersetzt nicht mehr. Ein Test dafuer waere eine
+/// Zusicherung, die der Uebersetzer schon gibt.
+const INVITE_ALPHABET: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+
 /// Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guild {
@@ -100,6 +165,21 @@ pub struct Guild {
     pub icon: Option<FileKey>,
     /// Das Serverbanner, falls eines gesetzt ist. Wie [`Guild::icon`].
     pub banner: Option<FileKey>,
+    /// Die Serverregeln, frei formatiert. **Leerstring heisst: keine.**
+    ///
+    /// `String` und nicht `Option<String>`, anders als bei
+    /// [`Guild::icon`]: dort heisst das Fehlen „kein Bild", und ein leerer
+    /// Dateischluessel waere keine gueltige Form. Ein leerer Text ist aber
+    /// eine gueltige Form und heisst dasselbe wie „kein Text" — zwei
+    /// Schreibweisen fuer eine Aussage waeren eine zu viel, und jede
+    /// Lesestelle muesste sie zusammenfalten. Dieselbe Wahl wie bei
+    /// [`Guild::description`].
+    ///
+    /// Sind sie gesetzt, verlangt der Beitritt ihre Annahme. Eine **Fassung**
+    /// tragen sie nicht: eine erneute Annahme geaenderter Regeln braeuchte
+    /// eine Fassung je Regelwerk und eine Mitgliedschaft im Zustand
+    /// „wartet". Das ist eine benannte Luecke und kein Versehen.
+    pub rules: String,
 }
 
 impl Guild {
@@ -123,6 +203,128 @@ pub struct GuildMember {
     pub user_id: Snowflake,
     /// Beitritt in Millisekunden seit der Unix-Epoche.
     pub joined_at_ms: u64,
+    /// Bis wann dieses Mitglied stummgestellt ist, oder `None` fuer „kein
+    /// Timeout".
+    ///
+    /// Ein **Zeitstempel an der Mitgliedschaft** und kein Loeschen und
+    /// Wiederanlegen: Rollen, Beitrittszeitpunkt und die Mitgliedschaft
+    /// selbst bleiben stehen. Das ist der ganze Unterschied zu einem Kick —
+    /// ein Timeout endet von selbst, und danach ist alles wie vorher.
+    ///
+    /// `Option` und nicht ein Zeitpunkt in der Vergangenheit fuer „kein
+    /// Timeout": in der Datenbank ist die Spalte `NULL`-faehig, und ein
+    /// Vorgabewert waere dieselbe Aussage mit einer Luege im Wert. Auf dem
+    /// Draht steht dafuer 0 — die Umrechnung macht `rookery-bus` an einer
+    /// Stelle.
+    ///
+    /// Durchgesetzt wird er in [`crate::permissions::effective`] und damit
+    /// auf dem Schreibpfad; abgefragt wird er dafuer ueber
+    /// [`GuildMember::timed_out_at`].
+    pub timeout_until_ms: Option<u64>,
+}
+
+impl GuildMember {
+    /// Ob zu diesem Zeitpunkt ein Timeout laeuft.
+    ///
+    /// Nimmt die Uhrzeit herein und liest sie nicht selbst: der Vergleich
+    /// gehoert dorthin, wo er einmal gemacht wird — in
+    /// [`crate::visibility::Zugang::sicht`] —, und ein Modell, das die Uhr
+    /// liest, ist eines, das sich nicht ohne Warten pruefen laesst.
+    ///
+    /// **Strikt groesser**: genau in der Millisekunde, in der der Timeout
+    /// ablaeuft, ist er vorbei. Bei `>=` haette ein Timeout auf „jetzt" noch
+    /// eine Millisekunde Wirkung, und das waere ein Zustand, den niemand
+    /// setzen wollte.
+    #[must_use]
+    pub fn timed_out_at(&self, jetzt_ms: u64) -> bool {
+        self.timeout_until_ms.is_some_and(|bis| bis > jetzt_ms)
+    }
+}
+
+/// Eine Sperre: dieser Nutzer kommt in diesen Server nicht mehr hinein.
+///
+/// Sie haengt an der **Nutzer-ID** und an nichts sonst. Kein Feld fuer eine
+/// IP, und das ist eine Entscheidung mit zwei Gruenden: es wird im ganzen
+/// Projekt nirgends eine IP gespeichert, also waere das Feld eine Zusage
+/// ohne Deckung — und selbst mit Daten waere es das falsche Werkzeug. Ein
+/// IP-Ban trifft bei Mobilfunk und geteilten Anschluessen Fremde, die nie in
+/// diesem Server waren, und ist gegen den Gemeinten wirkungslos, sobald
+/// seine Adresse wechselt.
+///
+/// Eine eigene Snowflake hat sie nicht: sie **ist** das Paar aus Server und
+/// Nutzer, dieselbe Lage wie bei [`GuildMember`]. Den Zeitpunkt traegt sie
+/// darum als eigenes Feld — in einer Liste steht er neben dem Grund, und
+/// ohne ihn waere die Ban-Liste eine Menge ohne Ordnung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ban {
+    /// In welchem Server.
+    pub guild_id: Snowflake,
+    /// Wer gesperrt ist.
+    pub user_id: Snowflake,
+    /// Wer gesperrt hat.
+    ///
+    /// Steht hier, obwohl es kein Audit-Log gibt — und genau deswegen: die
+    /// Ban-Liste ist der **einzige** Ort, an dem eine Verwaltungsmassnahme
+    /// dieses Systems ihren Urheber nennt. Beim Kick steht er nur im
+    /// tracing-Log; dass das eine Luecke ist, steht an [`crate::Chat`].
+    pub banned_by: Snowflake,
+    /// Der Grund, frei formatiert. Leerstring heisst: keiner angegeben.
+    pub reason: String,
+    /// Wann gesperrt wurde, in Millisekunden seit der Unix-Epoche.
+    pub created_at_ms: u64,
+}
+
+/// Ein Einladungslink.
+///
+/// Der Code ist der Schluessel und **keine Snowflake** — die Begruendung
+/// steht an [`invite_code`], und sie ist der Grund, warum dieser Typ als
+/// einziger im Modell nicht ueber eine ID identifiziert wird.
+///
+/// Eine aufgebrauchte Einladung wird **nicht** geloescht: sie bleibt mit
+/// `uses == max_uses` stehen und ist damit ungueltig. So sieht ein Verwalter
+/// in der Liste, dass sein Link benutzt wurde, statt dass er verschwindet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invite {
+    /// Der Code, wie er in der Adresse steht.
+    pub code: String,
+    /// In welchen Server er fuehrt.
+    pub guild_id: Snowflake,
+    /// Wer ihn erzeugt hat.
+    pub inviter_id: Snowflake,
+    /// Wie viele Verwendungen erlaubt sind. **0 heisst unbegrenzt.**
+    pub max_uses: u32,
+    /// Wie viele Verwendungen verbraucht sind.
+    pub uses: u32,
+    /// Wann er ablaeuft, oder `None` fuer „laeuft nie ab".
+    ///
+    /// Zwei Konventionen fuer „keine Grenze" in einem Typ — hier ein `None`,
+    /// bei [`Invite::max_uses`] eine 0 —, und das verlangen die Typen: eine
+    /// Einladung mit null erlaubten Verwendungen gibt es nicht, also ist die
+    /// 0 dort frei. Ein Zeitpunkt „nie" ist dagegen kein Zahlenwert, und ein
+    /// Datum weit in der Zukunft waere eine Luege im Wert.
+    pub expires_at_ms: Option<u64>,
+    /// Wann er erzeugt wurde, in Millisekunden seit der Unix-Epoche.
+    pub created_at_ms: u64,
+}
+
+impl Invite {
+    /// Ob diese Einladung zu diesem Zeitpunkt noch gilt.
+    ///
+    /// Nimmt die Uhrzeit herein und liest sie nicht selbst, wie
+    /// [`GuildMember::timed_out_at`] und aus demselben Grund.
+    ///
+    /// Das ist die Pruefung fuer die **Vorschau**. Der Beitritt prueft
+    /// nicht hiermit, sondern ueber
+    /// [`crate::store::InviteStore::consume`] — pruefend und erhoehend in
+    /// einem Schritt, weil zwei Beitritte im selben Augenblick sonst beide
+    /// hier bestehen und beide erhoehen. Wer das hier fuer die
+    /// Zugangspruefung benutzt, baut genau diesen Wettlauf.
+    #[must_use]
+    pub fn valid_at(&self, jetzt_ms: u64) -> bool {
+        let verbraucht = self.max_uses != 0 && self.uses >= self.max_uses;
+        let abgelaufen = self.expires_at_ms.is_some_and(|bis| bis <= jetzt_ms);
+        !verbraucht && !abgelaufen
+    }
 }
 
 /// Art eines Kanals.
@@ -761,6 +963,206 @@ pub fn normalize_guild_description(raw: &str) -> Result<String, Error> {
         ));
     }
     Ok(description)
+}
+
+/// Prueft und normalisiert die Serverregeln.
+///
+/// Leerstring ist erlaubt und bedeutet: **keine Regeln** — und damit auch,
+/// dass der Beitritt keine Annahme verlangt. Das ist der Weg, Regeln wieder
+/// abzuschaffen, und darum darf er nicht an einer Mindestlaenge scheitern.
+///
+/// Unsichtbare Zeichen werden abgelehnt, wie bei
+/// [`normalize_guild_description`] und aus demselben Grund: ein Regelwerk
+/// wird gelesen, und ein Richtungszeichen darin kann den Text in der Anzeige
+/// umdrehen. Anders als bei [`normalize_content`], wo U+200D Emoji-Sequenzen
+/// verbindet — ein Regelwerk braucht das nicht.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `rules`.
+pub fn normalize_guild_rules(raw: &str) -> Result<String, Error> {
+    let rules = raw.trim().to_owned();
+    if rules.chars().count() > GUILD_RULES_MAX {
+        return Err(Error::invalid(
+            "rules",
+            format!("hoechstens {GUILD_RULES_MAX} Zeichen"),
+        ));
+    }
+    if rookery_core::text::has_invisible(&rules) {
+        return Err(Error::invalid(
+            "rules",
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    Ok(rules)
+}
+
+/// Prueft und normalisiert den Grund einer Sperre.
+///
+/// Leerstring ist erlaubt und bedeutet: keiner angegeben. Ein Grund zur
+/// Pflicht zu machen klingt gut und ergibt „asdf" — die Zahl der Baene mit
+/// echtem Grund steigt davon nicht.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `reason`.
+pub fn normalize_ban_reason(raw: &str) -> Result<String, Error> {
+    let reason = raw.trim().to_owned();
+    if reason.chars().count() > BAN_REASON_MAX {
+        return Err(Error::invalid(
+            "reason",
+            format!("hoechstens {BAN_REASON_MAX} Zeichen"),
+        ));
+    }
+    if rookery_core::text::has_invisible(&reason) {
+        return Err(Error::invalid(
+            "reason",
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    Ok(reason)
+}
+
+/// Prueft den Endzeitpunkt eines Timeouts gegen die Uhr des Aufrufers.
+///
+/// Zwei Grenzen, und beide haben einen Grund:
+///
+/// - **Ein Zeitpunkt in der Vergangenheit wird abgelehnt** und nicht als
+///   „Timeout aufheben" gelesen. Das Aufheben hat seinen eigenen Weg (ein
+///   `DELETE`), und zwei Bedeutungen fuer einen Aufruf waeren die
+///   Gelegenheit, mit einer falsch gerechneten Dauer versehentlich zu
+///   entsperren.
+/// - **Nicht weiter als [`TIMEOUT_MAX_MS`] in die Zukunft.** Die Begruendung
+///   steht an der Konstante: ein Timeout ohne Ende waere ein Ban ohne
+///   Ban-Liste.
+///
+/// Die Uhr kommt herein und wird nicht gelesen, wie bei
+/// [`GuildMember::timed_out_at`] — so laesst sich die Grenze pruefen, ohne
+/// 28 Tage zu warten.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `until_ms`.
+pub fn check_timeout(bis_ms: u64, jetzt_ms: u64) -> Result<u64, Error> {
+    if bis_ms <= jetzt_ms {
+        return Err(Error::invalid(
+            "until_ms",
+            "muss in der Zukunft liegen; zum Aufheben gibt es DELETE".to_owned(),
+        ));
+    }
+    if bis_ms - jetzt_ms > TIMEOUT_MAX_MS {
+        return Err(Error::invalid(
+            "until_ms",
+            format!(
+                "hoechstens {} Tage in der Zukunft",
+                TIMEOUT_MAX_MS / (24 * 60 * 60 * 1000)
+            ),
+        ));
+    }
+    Ok(bis_ms)
+}
+
+/// Prueft einen Einladungscode, **bevor** er in eine Abfrage geht.
+///
+/// Die Pruefung steht vor der Datenbank und nicht hinter ihr, damit kein
+/// beliebiger Pfad zur Abfrage wird: `code` kommt aus einem URL-Segment, und
+/// ein zehn Kilobyte langes Segment soll nicht zum Primaerschluesselvergleich
+/// einer Tabelle werden. Dasselbe Argument wie bei
+/// [`rookery_files::FileKey`], nur eine Ebene weniger scharf — hier geht es
+/// nicht um einen Pfad, sondern um Arbeit.
+///
+/// Geprueft wird gegen das Alphabet der Erzeugung, nicht gegen die Laenge der
+/// Erzeugung: siehe [`INVITE_CODE_MAX`].
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `code`.
+pub fn check_invite_code(raw: &str) -> Result<(), Error> {
+    if raw.is_empty() || raw.len() > INVITE_CODE_MAX {
+        return Err(Error::invalid(
+            "code",
+            format!("1 bis {INVITE_CODE_MAX} Zeichen"),
+        ));
+    }
+    // Byteweise und nicht zeichenweise: das Alphabet ist ASCII, und ein
+    // Mehrbyte-Zeichen hat in jedem seiner Bytes das hohe Bit gesetzt — es
+    // kann also keinem Alphabetzeichen gleichen und faellt hier heraus.
+    if !raw.bytes().all(|b| INVITE_ALPHABET.contains(&b)) {
+        return Err(Error::invalid(
+            "code",
+            "kein gueltiger Einladungscode".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Prueft die Grenzen, mit denen eine Einladung angelegt wird.
+///
+/// Beide Nullen heissen „keine Grenze" — `max_uses == 0` unbegrenzt,
+/// `max_age_s == 0` laeuft nie ab —, und beide sind damit immer erlaubt.
+/// Geprueft wird nur die Obergrenze; die Begruendung steht an
+/// [`INVITE_MAX_USES_MAX`] und [`INVITE_MAX_AGE_MAX_S`].
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `max_uses` oder `max_age_s`.
+pub fn check_invite_limits(max_uses: u32, max_age_s: u64) -> Result<(), Error> {
+    if max_uses > INVITE_MAX_USES_MAX {
+        return Err(Error::invalid(
+            "max_uses",
+            format!("hoechstens {INVITE_MAX_USES_MAX}; 0 heisst unbegrenzt"),
+        ));
+    }
+    if max_age_s > INVITE_MAX_AGE_MAX_S {
+        return Err(Error::invalid(
+            "max_age_s",
+            format!("hoechstens {INVITE_MAX_AGE_MAX_S} Sekunden; 0 heisst: laeuft nie ab"),
+        ));
+    }
+    Ok(())
+}
+
+/// Ein neuer Einladungscode.
+///
+/// Acht Zeichen aus einem Alphabet von 32 — rund 40 Bit. „Nicht erratbar"
+/// heisst hier: wer alle Codes durchprobieren will, braucht im Schnitt 2^39
+/// Versuche, und jeder davon ist eine Anfrage.
+///
+/// **Woher die Zufaelligkeit kommt:** `getrandom`, also der CSPRNG des
+/// Betriebssystems (`getrandom(2)` bzw. `arc4random`) — dieselbe Quelle, aus
+/// der das Argon2-Salz der Anmeldung kommt. Ausdruecklich **keine**
+/// Snowflake: die traegt ihren Entstehungszeitpunkt, und wer einen Code
+/// kennt, koennte die Codes der Nachbarmillisekunden aufzaehlen. Und
+/// ausdruecklich nicht ein Zaehler oder ein Hash aus der Server-ID — beides
+/// ist ableitbar.
+///
+/// Das Alphabet laesst `l`, `1`, `O` und `0` weg: ein Code wird vorgelesen
+/// und abgetippt, und zwei Zeichen, die gleich aussehen, sind ein
+/// Supportfall. Keine Grossbuchstaben neben Kleinbuchstaben, aus demselben
+/// Grund. Das `i` **bleibt** drin, und das ist die eine Stelle, an der die
+/// Lesbarkeit der Rechnung weichen musste: ohne `i`, `l` und `o` bliebe das
+/// Alphabet bei 31 Zeichen, und 31 teilt 256 nicht.
+///
+/// Die Verteilung ist gleichmaessig, weil 256 ohne Rest durch 32 teilbar ist
+/// — ein `% 32` auf ein Byte waere sonst leicht zugunsten der ersten Zeichen
+/// verzerrt. Das ist bei 40 Bit kein Sicherheitsproblem, aber es waere eine
+/// Stelle, an der jemand spaeter ein Alphabet mit 33 Zeichen einsetzt und
+/// die Verzerrung nicht sieht. Darum **genau 32**, und der Typ von
+/// [`INVITE_ALPHABET`] haelt es fest.
+///
+/// # Fehler
+///
+/// [`Error::Internal`], wenn das Betriebssystem keine Zufallsbytes liefert.
+/// Das ist kein Eingabefehler und keiner, an dem der Aufrufer etwas aendern
+/// kann — aber ein Code aus einer Ersatzquelle waere schlimmer als keiner.
+pub fn invite_code() -> Result<String, Error> {
+    let mut rohe = [0_u8; INVITE_CODE_LEN];
+    getrandom::getrandom(&mut rohe)
+        .map_err(|e| Error::internal(format!("keine Zufallsbytes fuer den Einladungscode: {e}")))?;
+    Ok(rohe
+        .iter()
+        .map(|b| char::from(INVITE_ALPHABET[usize::from(*b) % INVITE_ALPHABET.len()]))
+        .collect())
 }
 
 /// Prueft und normalisiert einen Kanalnamen.

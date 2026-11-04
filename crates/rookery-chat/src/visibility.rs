@@ -23,7 +23,7 @@ use std::sync::Arc;
 use rookery_core::Error;
 use rookery_id::Snowflake;
 
-use crate::model::{Channel, Guild, Overwrite, Role};
+use crate::model::{Channel, Guild, GuildMember, Overwrite, Role};
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::store::{ChannelStore, GuildStore, OverwriteStore, RoleStore};
 
@@ -167,9 +167,13 @@ impl Visibility {
         let Some(guild) = self.guilds.by_id(guild_id).await? else {
             return Ok(None);
         };
-        if self.guilds.member(guild_id, user_id).await?.is_none() {
+        // Die Zeile wird **behalten** und nicht weggeworfen. Bis zu diesem
+        // Schritt stand hier ein `is_none()` — sie trug nichts, was eine
+        // Rechnung brauchte. Jetzt traegt sie den Timeout, und der gehoert
+        // in jede Rechtepruefung dieses Servers.
+        let Some(member) = self.guilds.member(guild_id, user_id).await? else {
             return Ok(None);
-        }
+        };
         let everyone = match self.roles.by_id(guild_id, guild_id).await? {
             Some(rolle) => rolle,
             // Eine Gilde ohne Standardrolle gibt es nur, wenn der zweite
@@ -188,7 +192,7 @@ impl Visibility {
             guild,
             everyone,
             rollen,
-            user_id,
+            member,
         }))
     }
 
@@ -245,7 +249,19 @@ pub(crate) struct Zugang {
     pub(crate) everyone: Role,
     /// Die Rollen des Handelnden, ohne `@everyone`.
     pub(crate) rollen: Vec<Role>,
-    pub(crate) user_id: Snowflake,
+    /// Die Mitgliedschaft des Handelnden.
+    ///
+    /// Die Zeile, die [`Visibility::zugang_falls_mitglied`] ohnehin liest —
+    /// bis zu diesem Schritt wurde sie weggeworfen, weil nur zaehlte, *dass*
+    /// es sie gibt. Jetzt traegt sie den Timeout, und damit gehoert sie
+    /// hierher: in die Naht, durch die jede Rechtepruefung dieses Servers
+    /// geht.
+    ///
+    /// Sie ist gleichzeitig die eine Quelle fuer „wer handelt". Ein eigenes
+    /// `user_id` daneben waere ein zweiter Ort fuer dieselbe ID, und ein
+    /// Zugang, dessen ID nicht zu seiner Mitgliedschaft gehoert, pruefte die
+    /// Rechte des einen gegen den Timeout des anderen.
+    pub(crate) member: GuildMember,
 }
 
 impl Zugang {
@@ -256,10 +272,19 @@ impl Zugang {
             owner_id: self.guild.owner_id,
             everyone: &self.everyone,
             viewpoint: Viewpoint::Member {
-                user_id: self.user_id,
+                user_id: self.member.user_id,
                 roles: &self.rollen,
             },
             channel: kanal,
+            // **Die Uhr wird hier gelesen und nicht in [`effective`]**,
+            // damit die Rechnung rein bleibt: kein Speicher, kein `async`,
+            // kein Fehler, und darum ohne Datenbank pruefbar.
+            //
+            // Und hier und nicht im Dienst, damit jeder Aufrufer derselben
+            // Naht denselben Vergleich bekommt. Ein Pfad, der den Timeout
+            // vergisst, ist genau die Luecke, gegen die diese Naht gebaut
+            // ist — und es gibt viele Pfade.
+            timed_out: self.member.timed_out_at(crate::store::now_ms()),
         }
     }
 

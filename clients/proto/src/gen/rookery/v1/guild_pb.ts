@@ -10,14 +10,14 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/guild.proto.
  */
 export const file_rookery_v1_guild: GenFile = /*@__PURE__*/
-  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxImYKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkiRgoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQipwEKB0NoYW5uZWwSCgoCaWQYASABKAYSEAoIZ3VpbGRfaWQYAiABKAYSJQoEa2luZBgDIAEoDjIXLnJvb2tlcnkudjEuQ2hhbm5lbEtpbmQSDAoEbmFtZRgEIAEoCRIQCghwb3NpdGlvbhgFIAEoBRINCgV0b3BpYxgGIAEoCRIRCglwYXJlbnRfaWQYByABKAYSFQoNcmVjaXBpZW50X2lkcxgIIAMoBiI6ChVDaGFubmVsU2V0dGluZ3NVcGRhdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhINCgVtdXRlZBgCIAEoCCJoCgRSb2xlEgoKAmlkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEgwKBG5hbWUYAyABKAkSDQoFY29sb3IYBCABKA0SEAoIcG9zaXRpb24YBSABKAUSEwoLcGVybWlzc2lvbnMYBiABKAYiggEKE1Blcm1pc3Npb25PdmVyd3JpdGUSEgoKY2hhbm5lbF9pZBgBIAEoBhInCgRraW5kGAIgASgOMhkucm9va2VyeS52MS5PdmVyd3JpdGVLaW5kEhEKCXRhcmdldF9pZBgDIAEoBhINCgVhbGxvdxgEIAEoBhIMCgRkZW55GAUgASgGIioKClJvbGVEZWxldGUSEAoIZ3VpbGRfaWQYASABKAYSCgoCaWQYAiABKAYiQgoLTWVtYmVyUm9sZXMSEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIQCghyb2xlX2lkcxgDIAMoBiJuChFDaGFubmVsT3ZlcndyaXRlcxIQCghndWlsZF9pZBgBIAEoBhISCgpjaGFubmVsX2lkGAIgASgGEjMKCm92ZXJ3cml0ZXMYAyADKAsyHy5yb29rZXJ5LnYxLlBlcm1pc3Npb25PdmVyd3JpdGUqhwEKC0NoYW5uZWxLaW5kEhUKEUNIQU5ORUxfS0lORF9URVhUEAASEwoPQ0hBTk5FTF9LSU5EX0RNEAESFgoSQ0hBTk5FTF9LSU5EX1ZPSUNFEAISGQoVQ0hBTk5FTF9LSU5EX0dST1VQX0RNEAMSGQoVQ0hBTk5FTF9LSU5EX0NBVEVHT1JZEAQqvQQKClBlcm1pc3Npb24SGgoWUEVSTUlTU0lPTl9VTlNQRUNJRklFRBAAEhsKF1BFUk1JU1NJT05fTUFOQUdFX0dVSUxEEAESGwoXUEVSTUlTU0lPTl9NQU5BR0VfUk9MRVMQAhIeChpQRVJNSVNTSU9OX01BTkFHRV9DSEFOTkVMUxAEEhsKF1BFUk1JU1NJT05fS0lDS19NRU1CRVJTEAgSGgoWUEVSTUlTU0lPTl9CQU5fTUVNQkVSUxAQEhsKF1BFUk1JU1NJT05fVklFV19DSEFOTkVMECASHAoYUEVSTUlTU0lPTl9TRU5EX01FU1NBR0VTEEASHwoaUEVSTUlTU0lPTl9NQU5BR0VfTUVTU0FHRVMQgAESHAoXUEVSTUlTU0lPTl9BVFRBQ0hfRklMRVMQgAISGwoWUEVSTUlTU0lPTl9FTUJFRF9MSU5LUxCABBIdChhQRVJNSVNTSU9OX0FERF9SRUFDVElPTlMQgAgSFQoQUEVSTUlTU0lPTl9TUEVBSxCAEBIVChBQRVJNSVNTSU9OX1ZJREVPEIAgEhsKFlBFUk1JU1NJT05fU0NSRUVOU0hBUkUQgEASHQoXUEVSTUlTU0lPTl9NT1ZFX01FTUJFUlMQgIABEh0KF1BFUk1JU1NJT05fTVVURV9NRU1CRVJTEICAAhIhChtQRVJNSVNTSU9OX1BSSU9SSVRZX1NQRUFLRVIQgIAEEh4KGFBFUk1JU1NJT05fQURNSU5JU1RSQVRPUhCAgAgqYwoNT3ZlcndyaXRlS2luZBIeChpPVkVSV1JJVEVfS0lORF9VTlNQRUNJRklFRBAAEhcKE09WRVJXUklURV9LSU5EX1JPTEUQARIZChVPVkVSV1JJVEVfS0lORF9NRU1CRVIQAkJlCg5jb20ucm9va2VyeS52MUIKR3VpbGRQcm90b1ABogIDUlhYqgIKUm9va2VyeS5WMcoCClJvb2tlcnlcVjHiAhZSb29rZXJ5XFYxXEdQQk1ldGFkYXRh6gILUm9va2VyeTo6VjFiBnByb3RvMw");
+  fileDesc("ChZyb29rZXJ5L3YxL2d1aWxkLnByb3RvEgpyb29rZXJ5LnYxInUKBUd1aWxkEgoKAmlkGAEgASgGEgwKBG5hbWUYAiABKAkSEAoIb3duZXJfaWQYAyABKAYSEwoLZGVzY3JpcHRpb24YBCABKAkSDAoEaWNvbhgFIAEoCRIOCgZiYW5uZXIYBiABKAkSDQoFcnVsZXMYByABKAkiYAoLR3VpbGRNZW1iZXISEAoIZ3VpbGRfaWQYASABKAYSDwoHdXNlcl9pZBgCIAEoBhIUCgxqb2luZWRfYXRfbXMYAyABKAQSGAoQdGltZW91dF91bnRpbF9tcxgEIAEoBCI2ChFHdWlsZE1lbWJlclJlbW92ZRIQCghndWlsZF9pZBgBIAEoBhIPCgd1c2VyX2lkGAIgASgGIqcBCgdDaGFubmVsEgoKAmlkGAEgASgGEhAKCGd1aWxkX2lkGAIgASgGEiUKBGtpbmQYAyABKA4yFy5yb29rZXJ5LnYxLkNoYW5uZWxLaW5kEgwKBG5hbWUYBCABKAkSEAoIcG9zaXRpb24YBSABKAUSDQoFdG9waWMYBiABKAkSEQoJcGFyZW50X2lkGAcgASgGEhUKDXJlY2lwaWVudF9pZHMYCCADKAYiOgoVQ2hhbm5lbFNldHRpbmdzVXBkYXRlEhIKCmNoYW5uZWxfaWQYASABKAYSDQoFbXV0ZWQYAiABKAgiaAoEUm9sZRIKCgJpZBgBIAEoBhIQCghndWlsZF9pZBgCIAEoBhIMCgRuYW1lGAMgASgJEg0KBWNvbG9yGAQgASgNEhAKCHBvc2l0aW9uGAUgASgFEhMKC3Blcm1pc3Npb25zGAYgASgGIoIBChNQZXJtaXNzaW9uT3ZlcndyaXRlEhIKCmNoYW5uZWxfaWQYASABKAYSJwoEa2luZBgCIAEoDjIZLnJvb2tlcnkudjEuT3ZlcndyaXRlS2luZBIRCgl0YXJnZXRfaWQYAyABKAYSDQoFYWxsb3cYBCABKAYSDAoEZGVueRgFIAEoBiIqCgpSb2xlRGVsZXRlEhAKCGd1aWxkX2lkGAEgASgGEgoKAmlkGAIgASgGIkIKC01lbWJlclJvbGVzEhAKCGd1aWxkX2lkGAEgASgGEg8KB3VzZXJfaWQYAiABKAYSEAoIcm9sZV9pZHMYAyADKAYibgoRQ2hhbm5lbE92ZXJ3cml0ZXMSEAoIZ3VpbGRfaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIzCgpvdmVyd3JpdGVzGAMgAygLMh8ucm9va2VyeS52MS5QZXJtaXNzaW9uT3ZlcndyaXRlKocBCgtDaGFubmVsS2luZBIVChFDSEFOTkVMX0tJTkRfVEVYVBAAEhMKD0NIQU5ORUxfS0lORF9ETRABEhYKEkNIQU5ORUxfS0lORF9WT0lDRRACEhkKFUNIQU5ORUxfS0lORF9HUk9VUF9ETRADEhkKFUNIQU5ORUxfS0lORF9DQVRFR09SWRAEKr0ECgpQZXJtaXNzaW9uEhoKFlBFUk1JU1NJT05fVU5TUEVDSUZJRUQQABIbChdQRVJNSVNTSU9OX01BTkFHRV9HVUlMRBABEhsKF1BFUk1JU1NJT05fTUFOQUdFX1JPTEVTEAISHgoaUEVSTUlTU0lPTl9NQU5BR0VfQ0hBTk5FTFMQBBIbChdQRVJNSVNTSU9OX0tJQ0tfTUVNQkVSUxAIEhoKFlBFUk1JU1NJT05fQkFOX01FTUJFUlMQEBIbChdQRVJNSVNTSU9OX1ZJRVdfQ0hBTk5FTBAgEhwKGFBFUk1JU1NJT05fU0VORF9NRVNTQUdFUxBAEh8KGlBFUk1JU1NJT05fTUFOQUdFX01FU1NBR0VTEIABEhwKF1BFUk1JU1NJT05fQVRUQUNIX0ZJTEVTEIACEhsKFlBFUk1JU1NJT05fRU1CRURfTElOS1MQgAQSHQoYUEVSTUlTU0lPTl9BRERfUkVBQ1RJT05TEIAIEhUKEFBFUk1JU1NJT05fU1BFQUsQgBASFQoQUEVSTUlTU0lPTl9WSURFTxCAIBIbChZQRVJNSVNTSU9OX1NDUkVFTlNIQVJFEIBAEh0KF1BFUk1JU1NJT05fTU9WRV9NRU1CRVJTEICAARIdChdQRVJNSVNTSU9OX01VVEVfTUVNQkVSUxCAgAISIQobUEVSTUlTU0lPTl9QUklPUklUWV9TUEVBS0VSEICABBIeChhQRVJNSVNTSU9OX0FETUlOSVNUUkFUT1IQgIAIKmMKDU92ZXJ3cml0ZUtpbmQSHgoaT1ZFUldSSVRFX0tJTkRfVU5TUEVDSUZJRUQQABIXChNPVkVSV1JJVEVfS0lORF9ST0xFEAESGQoVT1ZFUldSSVRFX0tJTkRfTUVNQkVSEAJCZQoOY29tLnJvb2tlcnkudjFCCkd1aWxkUHJvdG9QAaICA1JYWKoCClJvb2tlcnkuVjHKAgpSb29rZXJ5XFYx4gIWUm9va2VyeVxWMVxHUEJNZXRhZGF0YeoCC1Jvb2tlcnk6OlYxYgZwcm90bzM");
 
 /**
  * Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
  *
- * Rollen, Rechte, Einladungen, Emojis und die Deckel fuer Video stehen noch
- * nicht hier. Sie sind eigene Schritte der Roadmap, und jedes Feld, das
- * heute leer bliebe, waere ein Versprechen ohne Deckung.
+ * Emojis und die Deckel fuer Video stehen noch nicht hier. Sie sind eigene
+ * Schritte der Roadmap, und jedes Feld, das heute leer bliebe, waere ein
+ * Versprechen ohne Deckung.
  *
  * @generated from message rookery.v1.Guild
  */
@@ -63,6 +63,22 @@ export type Guild = Message<"rookery.v1.Guild"> & {
    * @generated from field: string banner = 6;
    */
   banner: string;
+
+  /**
+   * Die Serverregeln, frei formatiert. Leerstring heisst "keine".
+   *
+   * Sie stehen an der Gilde und nicht in einer eigenen Nachricht, weil sie
+   * eine Eigenschaft des Servers sind wie Name und Beschreibung — dieselbe
+   * Entscheidung wie bei Logo und Banner. Eine Fassung tragen sie **nicht**:
+   * dafuer braeuchte es eine Mitgliedschaft im Zustand "wartet, bis die
+   * neuen Regeln angenommen sind", und die gibt es nicht. Angenommen werden
+   * sie genau einmal, beim Beitritt.
+   *
+   * Neue Nummer, hinten angehaengt: 1 bis 6 bleiben, wo sie sind.
+   *
+   * @generated from field: string rules = 7;
+   */
+  rules: string;
 };
 
 /**
@@ -98,6 +114,26 @@ export type GuildMember = Message<"rookery.v1.GuildMember"> & {
    * @generated from field: uint64 joined_at_ms = 3;
    */
   joinedAtMs: bigint;
+
+  /**
+   * Bis wann dieses Mitglied stummgestellt ist; **0 heisst "kein Timeout"**.
+   * Millisekunden seit Unix-Epoche, wie `joined_at_ms`.
+   *
+   * Eine 0 ist eindeutig und kostet darum kein `optional`: ein Timeout in
+   * der Vergangenheit wird nie gesetzt — der Dienst lehnt ihn ab, weil
+   * "Timeout aufheben" seinen eigenen Weg hat. Dieselbe Konvention wie bei
+   * `parent_id` und `guild_id` in `Channel`, nur mit einem Zeitpunkt statt
+   * einer ID.
+   *
+   * Ein Timeout ist ein **Zeitstempel an der Mitgliedschaft** und kein
+   * Loeschen und Wiederanlegen: die Rollen, der Beitrittszeitpunkt und die
+   * Mitgliedschaft selbst bleiben stehen. Durchgesetzt wird er auf dem
+   * Schreibpfad, in der Rechteberechnung — eine Pruefung nur in der
+   * Oberflaeche ist keine.
+   *
+   * @generated from field: uint64 timeout_until_ms = 4;
+   */
+  timeoutUntilMs: bigint;
 };
 
 /**
@@ -106,6 +142,37 @@ export type GuildMember = Message<"rookery.v1.GuildMember"> & {
  */
 export const GuildMemberSchema: GenMessage<GuildMember> = /*@__PURE__*/
   messageDesc(file_rookery_v1_guild, 1);
+
+/**
+ * Ein Mitglied ist weg: verlassen, gekickt oder gebannt.
+ *
+ * **Ein** Ereignis fuer alle drei, weil der Empfaenger in allen drei Faellen
+ * dasselbe tut: die Zeile aus der Mitgliederliste nehmen. Drei Ereignisse
+ * mit gleicher Wirkung waeren drei Namen fuer einen Vorgang — und beim Ban
+ * waere der Name selbst eine Auskunft an alle Mitglieder darueber, dass
+ * jemand gebannt wurde. Der Grund steht in der Ban-Liste, und die liest nur,
+ * wer den Server verwaltet.
+ *
+ * @generated from message rookery.v1.GuildMemberRemove
+ */
+export type GuildMemberRemove = Message<"rookery.v1.GuildMemberRemove"> & {
+  /**
+   * @generated from field: fixed64 guild_id = 1;
+   */
+  guildId: bigint;
+
+  /**
+   * @generated from field: fixed64 user_id = 2;
+   */
+  userId: bigint;
+};
+
+/**
+ * Describes the message rookery.v1.GuildMemberRemove.
+ * Use `create(GuildMemberRemoveSchema)` to create a new message.
+ */
+export const GuildMemberRemoveSchema: GenMessage<GuildMemberRemove> = /*@__PURE__*/
+  messageDesc(file_rookery_v1_guild, 2);
 
 /**
  * Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
@@ -195,7 +262,7 @@ export type Channel = Message<"rookery.v1.Channel"> & {
  * Use `create(ChannelSchema)` to create a new message.
  */
 export const ChannelSchema: GenMessage<Channel> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 2);
+  messageDesc(file_rookery_v1_guild, 3);
 
 /**
  * Die persoenlichen Einstellungen **eines** Nutzers zu **einem** Kanal haben
@@ -249,7 +316,7 @@ export type ChannelSettingsUpdate = Message<"rookery.v1.ChannelSettingsUpdate"> 
  * Use `create(ChannelSettingsUpdateSchema)` to create a new message.
  */
 export const ChannelSettingsUpdateSchema: GenMessage<ChannelSettingsUpdate> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 3);
+  messageDesc(file_rookery_v1_guild, 4);
 
 /**
  * Eine Rolle einer Gilde.
@@ -306,7 +373,7 @@ export type Role = Message<"rookery.v1.Role"> & {
  * Use `create(RoleSchema)` to create a new message.
  */
 export const RoleSchema: GenMessage<Role> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 4);
+  messageDesc(file_rookery_v1_guild, 5);
 
 /**
  * Was ein Kanal gegenueber der Gildenebene zusaetzlich erlaubt oder verbietet.
@@ -350,7 +417,7 @@ export type PermissionOverwrite = Message<"rookery.v1.PermissionOverwrite"> & {
  * Use `create(PermissionOverwriteSchema)` to create a new message.
  */
 export const PermissionOverwriteSchema: GenMessage<PermissionOverwrite> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 5);
+  messageDesc(file_rookery_v1_guild, 6);
 
 /**
  * Eine Rolle ist verschwunden. Nur die beiden IDs, weil der Client nach dem
@@ -375,7 +442,7 @@ export type RoleDelete = Message<"rookery.v1.RoleDelete"> & {
  * Use `create(RoleDeleteSchema)` to create a new message.
  */
 export const RoleDeleteSchema: GenMessage<RoleDelete> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 6);
+  messageDesc(file_rookery_v1_guild, 7);
 
 /**
  * Die Rollen eines Mitglieds, **vollstaendig**.
@@ -410,7 +477,7 @@ export type MemberRoles = Message<"rookery.v1.MemberRoles"> & {
  * Use `create(MemberRolesSchema)` to create a new message.
  */
 export const MemberRolesSchema: GenMessage<MemberRoles> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 7);
+  messageDesc(file_rookery_v1_guild, 8);
 
 /**
  * Die Ueberschreibungen eines Kanals, **vollstaendig**. Aus demselben Grund
@@ -444,7 +511,7 @@ export type ChannelOverwrites = Message<"rookery.v1.ChannelOverwrites"> & {
  * Use `create(ChannelOverwritesSchema)` to create a new message.
  */
 export const ChannelOverwritesSchema: GenMessage<ChannelOverwrites> = /*@__PURE__*/
-  messageDesc(file_rookery_v1_guild, 8);
+  messageDesc(file_rookery_v1_guild, 9);
 
 /**
  * Art eines Kanals. Die Zahlen sind die des Datenmodells in rookery-docs und

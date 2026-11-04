@@ -19,20 +19,20 @@ use rookery_auth::token::{self, SecretHash};
 use rookery_auth::{Auth, Register, Session, User};
 use rookery_chat::model::Page;
 use rookery_chat::store::{
-    ChannelStore as _, GuildStore as _, MessageStore as _, OverwriteStore as _,
-    RelationshipStore as _, RoleStore as _,
+    BanStore as _, ChannelStore as _, GuildStore as _, InviteStore as _, MessageStore as _,
+    OverwriteStore as _, RelationshipStore as _, RoleStore as _,
 };
 use rookery_chat::{
-    Channel, ChannelAttrs, ChannelKind, Chat, Guild, Message, Overwrite, OverwriteKind,
-    Permissions, RecordedEvents, RelationshipState, Role, Stores,
+    Ban, Channel, ChannelAttrs, ChannelKind, Chat, Guild, Invite, Message, Overwrite,
+    OverwriteKind, Permissions, RecordedEvents, RelationshipState, Role, Stores,
 };
 use rookery_files::model::{FileKey, FileKind, StoredFile};
 use rookery_files::store::FileStore as _;
 use rookery_files::{FilePurpose, Files};
 use rookery_id::{Generator, Snowflake};
 use rookery_store::{
-    PgChannelStore, PgFileStore, PgGuildStore, PgMessageStore, PgOverwriteStore,
-    PgRelationshipStore, PgRoleStore, PgSessionStore, PgStore, PgUserStore,
+    PgBanStore, PgChannelStore, PgFileStore, PgGuildStore, PgInviteStore, PgMessageStore,
+    PgOverwriteStore, PgRelationshipStore, PgRoleStore, PgSessionStore, PgStore, PgUserStore,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
@@ -140,6 +140,14 @@ impl Db {
         self.store.relationships()
     }
 
+    fn bans(&self) -> PgBanStore {
+        self.store.bans()
+    }
+
+    fn invites(&self) -> PgInviteStore {
+        self.store.invites()
+    }
+
     /// Ein Chat-Dienst auf diesem Schema.
     fn chat(&self) -> Chat {
         Chat::new(
@@ -150,6 +158,8 @@ impl Db {
                 roles: Arc::new(self.store.roles()),
                 overwrites: Arc::new(self.store.overwrites()),
                 relationships: Arc::new(self.store.relationships()),
+                bans: Arc::new(self.store.bans()),
+                invites: Arc::new(self.store.invites()),
             },
             Arc::new(ids()),
             Arc::new(RecordedEvents::new()),
@@ -584,6 +594,7 @@ async fn gilde_und_mitgliedschaft_ueberleben_die_datenbank() {
         description: String::new(),
         icon: None,
         banner: None,
+        rules: String::new(),
     };
     guilds.insert(gilde.clone()).await.unwrap();
     assert_eq!(guilds.by_id(gilde.id).await.unwrap(), Some(gilde.clone()));
@@ -632,6 +643,7 @@ async fn die_gildenliste_eines_nutzers_ist_nach_id_sortiert() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         };
         guilds.insert(gilde.clone()).await.unwrap();
         guilds.add_member(gilde.id, nutzer_id).await.unwrap();
@@ -656,6 +668,7 @@ async fn kanaele_kommen_in_der_ordnung_des_index() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -733,6 +746,7 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -786,6 +800,7 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -857,6 +872,7 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -962,6 +978,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -1091,6 +1108,7 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -1174,7 +1192,7 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
         404,
     );
 
-    chat.join_guild(gilde.id, b).await.unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
     assert_eq!(chat.guilds_of(b).await.unwrap(), vec![gilde.id]);
 
     let von_a = chat
@@ -1399,6 +1417,7 @@ async fn logo_und_banner_ueberleben_die_datenbank() {
         description: String::new(),
         icon: None,
         banner: None,
+        rules: String::new(),
     };
     guilds.insert(gilde.clone()).await.unwrap();
 
@@ -1462,6 +1481,10 @@ async fn eine_gilde_mit_logo_laesst_sich_einfuegen() {
         description: "mit Bild".to_owned(),
         icon: Some(FileKey::from_content(b"ein Logo")),
         banner: Some(FileKey::from_content(b"ein Banner")),
+        // Nicht leer, denn das ist der Test, der jedes Feld einmal besetzt
+        // sieht: eine Spalte, die nur mit `''` geprueft wird, laesst einen
+        // vertauschten `SELECT` durchgehen.
+        rules: "Sei freundlich.".to_owned(),
     };
     db.guilds().insert(gilde.clone()).await.unwrap();
     assert_eq!(db.guilds().by_id(gilde.id).await.unwrap(), Some(gilde));
@@ -1650,6 +1673,7 @@ async fn die_kanalliste_eines_servers_laesst_kanaele_ohne_server_aus() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -1825,6 +1849,7 @@ async fn dm_for_user_zeigt_jedem_seine_kanaele_in_der_ordnung_des_index() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -2085,6 +2110,7 @@ async fn erwaehnungen_und_der_pin_ueberleben_den_weg_durch_die_datenbank() {
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -2223,6 +2249,7 @@ async fn kanaleinstellungen_ueberleben_die_datenbank_und_gehoeren_je_einem_nutze
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -2340,6 +2367,7 @@ async fn mit_gilde(db: &Db, g: &Generator, nutzername: &str) -> (Snowflake, Snow
             description: String::new(),
             icon: None,
             banner: None,
+            rules: String::new(),
         })
         .await
         .unwrap();
@@ -2818,6 +2846,356 @@ async fn die_mitgliederliste_ist_nach_user_id_sortiert() {
 
     // Eine Gilde ohne Mitglieder ist eine leere Liste, kein Fehler.
     assert!(guilds.members(g.next_id()).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+// ── Verwaltung: Inhaber, Regeln, Auszeit, Sperren, Einladungen ───────────────
+
+#[tokio::test]
+async fn inhaber_und_regeln_in_postgres() {
+    let db = db!("inhaber_und_regeln");
+    let g = ids();
+    let alt = db.nutzer_anlegen(&g, "kraehe").await;
+    let neu = db.nutzer_anlegen(&g, "dohle").await;
+    let guilds = db.guilds();
+
+    let gilde_id = g.next_id();
+    guilds
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: alt,
+            description: String::new(),
+            icon: None,
+            banner: None,
+            rules: String::new(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(guilds.set_owner(gilde_id, neu).await.unwrap().owner_id, neu);
+    assert_eq!(guilds.by_id(gilde_id).await.unwrap().unwrap().owner_id, neu);
+
+    assert_eq!(
+        guilds
+            .set_rules(gilde_id, "Sei freundlich.")
+            .await
+            .unwrap()
+            .rules,
+        "Sei freundlich."
+    );
+    assert!(guilds
+        .set_rules(gilde_id, "")
+        .await
+        .unwrap()
+        .rules
+        .is_empty());
+
+    // Auf eine Gilde, die es nicht gibt: 404 statt 500. Das trennt die
+    // fehlende Zeile vom echten Speicherfehler, und nur so kann die Route
+    // darueber „gibt es nicht" sagen.
+    for e in [
+        guilds.set_owner(g.next_id(), neu).await.unwrap_err(),
+        guilds.set_rules(g.next_id(), "x").await.unwrap_err(),
+    ] {
+        assert_eq!(e.status().as_u16(), 404, "{e}");
+    }
+
+    // Ein Inhaber, den es als Nutzer nicht gibt, ist ein Fremdschluessel und
+    // kein 404 auf die Gilde: die Gilde gibt es ja. 500 ist hier die
+    // ehrliche Antwort — die Route prueft den neuen Inhaber vorher.
+    let e = guilds.set_owner(gilde_id, g.next_id()).await.unwrap_err();
+    assert_eq!(e.status().as_u16(), 500, "{e}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn eine_auszeit_in_postgres() {
+    let db = db!("auszeit");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let fremder = db.nutzer_anlegen(&g, "dohle").await;
+    let guilds = db.guilds();
+
+    let gilde_id = g.next_id();
+    guilds
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+            description: String::new(),
+            icon: None,
+            banner: None,
+            rules: String::new(),
+        })
+        .await
+        .unwrap();
+    let vorher = guilds.add_member(gilde_id, besitzer).await.unwrap();
+    assert_eq!(vorher.timeout_until_ms, None);
+
+    // Die Spalte ist ein `timestamptz`, die Schnittstelle sind
+    // Millisekunden. Diese Umrechnung ist die Stelle, an der still eine
+    // Sekunde oder eine Zeitzone verloren geht — darum ein Wert, der auf
+    // keine Sekunde fiele, wenn gerundet wuerde.
+    let bis = START + 1_234;
+    let member = guilds
+        .set_timeout(gilde_id, besitzer, Some(bis))
+        .await
+        .unwrap();
+    assert_eq!(member.timeout_until_ms, Some(bis));
+    assert_eq!(
+        guilds.member(gilde_id, besitzer).await.unwrap(),
+        Some(member.clone())
+    );
+    // Und der Beitrittszeitpunkt ist derselbe wie vorher: eine Auszeit ist
+    // keine neue Mitgliedschaft.
+    assert_eq!(member.joined_at_ms, vorher.joined_at_ms);
+    // Auch in der Liste, denn die liest ihre Zeilen mit einer anderen
+    // Abfrage — genau dort faellt ein vergessenes Feld auf.
+    assert_eq!(
+        guilds
+            .members(gilde_id)
+            .await
+            .unwrap()
+            .first()
+            .and_then(|m| m.timeout_until_ms),
+        Some(bis)
+    );
+
+    let frei = guilds.set_timeout(gilde_id, besitzer, None).await.unwrap();
+    assert_eq!(frei.timeout_until_ms, None);
+
+    // Eine Mitgliedschaft, die es nicht gibt, wird nicht angelegt: eine
+    // Auszeit durch die Hintertuer waere ein Beitritt ohne Beitritt.
+    let e = guilds
+        .set_timeout(gilde_id, fremder, Some(bis))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status().as_u16(), 404, "{e}");
+    assert!(guilds.member(gilde_id, fremder).await.unwrap().is_none());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn sperren_in_postgres() {
+    let db = db!("sperren");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let erster = db.nutzer_anlegen(&g, "dohle").await;
+    let zweiter = db.nutzer_anlegen(&g, "elster").await;
+    let guilds = db.guilds();
+    let bans = db.bans();
+
+    let gilde_id = g.next_id();
+    guilds
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+            description: String::new(),
+            icon: None,
+            banner: None,
+            rules: String::new(),
+        })
+        .await
+        .unwrap();
+
+    let ban = |user_id: Snowflake, grund: &str| Ban {
+        guild_id: gilde_id,
+        user_id,
+        banned_by: besitzer,
+        reason: grund.to_owned(),
+        created_at_ms: 0,
+    };
+
+    bans.insert(ban(erster, "Spam")).await.unwrap();
+    // `created_at_ms` setzt die Datenbank, nicht der Aufrufer: die Uhr des
+    // Servers ist die eine, die alle Knoten teilen.
+    let gelesen = bans.by_id(gilde_id, erster).await.unwrap().unwrap();
+    assert_eq!(gelesen.user_id, erster);
+    assert_eq!(gelesen.banned_by, besitzer);
+    assert_eq!(gelesen.reason, "Spam");
+    assert!(gelesen.created_at_ms > 0);
+
+    assert!(bans.by_id(gilde_id, zweiter).await.unwrap().is_none());
+    // Eine Sperre gilt je Server — dieselbe Nutzer-ID in einer anderen
+    // Gilde ist eine andere Zeile.
+    assert!(bans.by_id(g.next_id(), erster).await.unwrap().is_none());
+
+    // Zweimal sperren ist ein Ersetzen und kein 409: der Aufrufer kennt den
+    // Unterschied nicht und soll ihn nicht kennen muessen.
+    bans.insert(ban(erster, "weiter Spam")).await.unwrap();
+    assert_eq!(
+        bans.by_id(gilde_id, erster).await.unwrap().unwrap().reason,
+        "weiter Spam"
+    );
+    assert_eq!(bans.for_guild(gilde_id).await.unwrap().len(), 1);
+
+    bans.insert(ban(zweiter, "")).await.unwrap();
+    // Neueste zuerst: das ist die Reihenfolge, die die Liste zusagt, und sie
+    // steht im `ORDER BY` und nicht in der Hoffnung.
+    assert_eq!(
+        bans.for_guild(gilde_id)
+            .await
+            .unwrap()
+            .first()
+            .map(|b| b.user_id),
+        Some(zweiter)
+    );
+
+    assert!(bans.delete(gilde_id, erster).await.unwrap());
+    assert!(!bans.delete(gilde_id, erster).await.unwrap());
+    assert!(bans.by_id(gilde_id, erster).await.unwrap().is_none());
+
+    // Ein Nutzer, den es nicht gibt, ist ein Fremdschluessel: 500, nicht
+    // stillschweigend eine Sperre auf eine ID ohne Zeile.
+    let e = bans.insert(ban(g.next_id(), "")).await.unwrap_err();
+    assert_eq!(e.status().as_u16(), 500, "{e}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn einladungen_in_postgres() {
+    let db = db!("einladungen");
+    let g = ids();
+    let besitzer = db.nutzer_anlegen(&g, "kraehe").await;
+    let guilds = db.guilds();
+    let invites = db.invites();
+
+    let gilde_id = g.next_id();
+    guilds
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: besitzer,
+            description: String::new(),
+            icon: None,
+            banner: None,
+            rules: String::new(),
+        })
+        .await
+        .unwrap();
+
+    let einladung = |code: &str, max_uses: u32, expires_at_ms: Option<u64>| Invite {
+        code: code.to_owned(),
+        guild_id: gilde_id,
+        inviter_id: besitzer,
+        max_uses,
+        uses: 0,
+        expires_at_ms,
+        created_at_ms: 0,
+    };
+
+    invites.insert(einladung("zweimal", 2, None)).await.unwrap();
+    invites.insert(einladung("endlos", 0, None)).await.unwrap();
+    invites
+        .insert(einladung("abgelaufen", 0, Some(START)))
+        .await
+        .unwrap();
+
+    let gelesen = invites.by_code("zweimal").await.unwrap().unwrap();
+    assert_eq!(gelesen.guild_id, gilde_id);
+    assert_eq!(gelesen.inviter_id, besitzer);
+    assert_eq!(gelesen.max_uses, 2);
+    assert_eq!(gelesen.uses, 0);
+    assert_eq!(gelesen.expires_at_ms, None);
+    assert!(gelesen.created_at_ms > 0);
+    assert_eq!(
+        invites
+            .by_code("abgelaufen")
+            .await
+            .unwrap()
+            .unwrap()
+            .expires_at_ms,
+        Some(START)
+    );
+    assert!(invites.by_code("gibtsnicht").await.unwrap().is_none());
+
+    // Derselbe Code zweimal ist ein Konflikt und kein Ersetzen: eine
+    // Einladung auf einen fremden Server unter einem Code, den jemand schon
+    // verteilt hat, waere eine Entfuehrung.
+    let e = invites
+        .insert(einladung("zweimal", 5, None))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status().as_u16(), 409, "{e}");
+
+    // Der eigentliche Punkt: `consume` prueft und zaehlt in **einem**
+    // Zug. Zwei gleichzeitige Beitritte duerfen aus einer Einladung mit
+    // zwei Verwendungen nicht drei machen, und darum steht die Bedingung im
+    // `UPDATE … WHERE` und nicht in einem `SELECT` davor.
+    assert_eq!(
+        invites
+            .consume("zweimal", START)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(1)
+    );
+    assert_eq!(
+        invites
+            .consume("zweimal", START)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(2)
+    );
+    assert!(invites.consume("zweimal", START).await.unwrap().is_none());
+    // Und die Zeile bleibt stehen, verbraucht: wer den Code eintippt, soll
+    // „aufgebraucht" lesen koennen und nicht „gibt es nicht".
+    assert_eq!(
+        invites.by_code("zweimal").await.unwrap().map(|i| i.uses),
+        Some(2)
+    );
+
+    // `max_uses == 0` ist unbegrenzt und nicht „null Mal".
+    for erwartet in 1..=3 {
+        assert_eq!(
+            invites
+                .consume("endlos", START)
+                .await
+                .unwrap()
+                .map(|i| i.uses),
+            Some(erwartet)
+        );
+    }
+
+    // Die Grenze des Ablaufs, genau an der Millisekunde — hier geht sie
+    // durch die Umrechnung nach `timestamptz` und zurueck, und genau dort
+    // waere ein `>=` statt `>` oder eine verlorene Sekunde zu sehen.
+    assert_eq!(
+        invites
+            .consume("abgelaufen", START - 1)
+            .await
+            .unwrap()
+            .map(|i| i.uses),
+        Some(1)
+    );
+    assert!(invites
+        .consume("abgelaufen", START)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(invites
+        .consume("gibtsnicht", START)
+        .await
+        .unwrap()
+        .is_none());
+
+    assert_eq!(invites.for_guild(gilde_id).await.unwrap().len(), 3);
+
+    assert!(invites.delete("endlos").await.unwrap());
+    assert!(!invites.delete("endlos").await.unwrap());
+    assert!(invites.by_code("endlos").await.unwrap().is_none());
+
+    // Und mit der Gilde gehen sie mit: eine Einladung auf einen Server, den
+    // es nicht mehr gibt, waere ein Code, der ins Leere fuehrt.
+    guilds.delete(gilde_id).await.unwrap();
+    assert!(invites.for_guild(gilde_id).await.unwrap().is_empty());
 
     db.aufraeumen().await;
 }

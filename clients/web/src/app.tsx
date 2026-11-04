@@ -1,11 +1,16 @@
-// Die Huelle: Gildenleiste, zweite Spalte, Kanal.
+// Die Huelle: Gildenleiste, zweite Spalte, Kanal, Mitgliederleiste.
 //
-// Drei Spalten, wie man es erwartet. Die **zweite** gibt es seit den
-// Direktnachrichten in zwei Ausfuehrungen: die Kanalliste eines Servers
-// und die Liste der Gespraeche. Welche steht, entscheidet `offen.gilde`
-// -- `null` heisst "kein Server offen", und dann sind die
-// Direktnachrichten zu sehen. Ein eigenes Feld fuer die Ansicht waere ein
-// zweiter Zustand, der mit diesem auseinanderlaufen kann.
+// Drei Spalten, wie man es erwartet, und seit der Serververwaltung eine
+// vierte. Die **zweite** gibt es seit den Direktnachrichten in zwei
+// Ausfuehrungen: die Kanalliste eines Servers und die Liste der
+// Gespraeche. Welche steht, entscheidet `offen.gilde` -- `null` heisst
+// "kein Server offen", und dann sind die Direktnachrichten zu sehen. Ein
+// eigenes Feld fuer die Ansicht waere ein zweiter Zustand, der mit diesem
+// auseinanderlaufen kann.
+//
+// Dasselbe Feld entscheidet ueber die **vierte**: eine Mitgliederliste
+// gibt es nur in einem Server. Ein Kanal ohne Server hat keine
+// Mitgliedschaften, seine Teilnehmer stehen im Kopf.
 
 import {
   BILD_ARTEN,
@@ -25,10 +30,18 @@ import { Anmeldung } from "./anmeldung";
 import { Direktspalte, Freunde } from "./direkt";
 import { meldung, Spaltenfuss } from "./gemeinsam";
 import { Kanalkopf } from "./kopf";
+import { Mitgliederleiste } from "./mitglieder";
 import { Nachrichten } from "./nachrichten";
 import { Rollen } from "./rollen";
 import { sitzung, useSpeicher } from "./sitzung";
 import { Verfassen } from "./verfassen";
+import {
+  Beitreten,
+  Eigentumsuebergabe,
+  Einladungen,
+  Gebannte,
+  Serverregeln,
+} from "./verwaltung";
 
 // Die Bits kommen aus dem erzeugten Schema. Eine zweite Liste neben
 // `rechte.ts` liefe auseinander, und ein Knopf, der am falschen Bit
@@ -71,6 +84,11 @@ export function App() {
           </>
         )}
       </section>
+      {/* Die vierte Spalte steht nur bei einem offenen Server. Dass sie
+          dann **fehlt** und nicht leer dasteht, traegt das Raster: die
+          vierte Spur ist `auto` und faellt ohne Kind auf null zusammen.
+          Siehe `.huelle` in `stil.css`. */}
+      {offen.gilde === null ? null : <Mitgliederleiste gilde={offen.gilde} />}
       <Zustandszeile />
     </div>
   );
@@ -82,7 +100,10 @@ function Gildenleiste() {
   const offen = useSpeicher((z) => z.offen.gilde);
   const kanaele = useSpeicher((z) => z.kanaele);
 
-  const [neu, setNeu] = useState(false);
+  // Ein Feld fuer beide Flaechen und nicht zwei Schalter: sie stehen an
+  // derselben Stelle neben der Leiste, und zwei offene Flaechen laegen
+  // uebereinander.
+  const [flaeche, setFlaeche] = useState<"anlegen" | "beitreten" | null>(null);
 
   return (
     // Die Flaeche zum Anlegen steht *neben* der Leiste und nicht in ihr.
@@ -135,14 +156,35 @@ function Gildenleiste() {
         })}
         <button
           className="gilde neu"
-          onClick={() => setNeu(!neu)}
+          onClick={() => setFlaeche(flaeche === "anlegen" ? null : "anlegen")}
           title="Server anlegen"
-          aria-expanded={neu}
+          aria-expanded={flaeche === "anlegen"}
         >
           +
         </button>
+        {/* Beitreten steht neben dem Anlegen und nicht darin: es ist der
+            andere Weg zu demselben Ergebnis -- ein Server mehr in dieser
+            Leiste -- und seit es Einladungen gibt, der **einzige** in
+            einen fremden. Ein Pfeil hinein als Zeichen, kein Text: die
+            Leiste ist 4rem breit, und "Beitreten" bricht darin um. Der
+            `title` traegt das Wort. */}
+        <button
+          className="gilde neu"
+          onClick={() =>
+            setFlaeche(flaeche === "beitreten" ? null : "beitreten")
+          }
+          title="Server beitreten"
+          aria-expanded={flaeche === "beitreten"}
+        >
+          {"→"}
+        </button>
       </nav>
-      {neu ? <ServerAnlegen onSchliessen={() => setNeu(false)} /> : null}
+      {flaeche === "anlegen" ? (
+        <ServerAnlegen onSchliessen={() => setFlaeche(null)} />
+      ) : null}
+      {flaeche === "beitreten" ? (
+        <Beitreten onSchliessen={() => setFlaeche(null)} />
+      ) : null}
     </>
   );
 }
@@ -416,7 +458,10 @@ function Kanalspalte() {
         ) : null}
       </header>
       {einstellungen && darfEinstellen && gilde !== undefined ? (
-        <Servereinstellungen gilde={gilde} />
+        <Servereinstellungen
+          gilde={gilde}
+          onZu={() => setEinstellungen(false)}
+        />
       ) : null}
       {rollenOffen && offen.gilde !== null ? (
         <Rollen gilde={offen.gilde} onZu={() => setRollenOffen(false)} />
@@ -486,19 +531,52 @@ function Kanalspalte() {
 }
 
 /**
- * Die Servereinstellungen: Logo und Banner.
+ * Die Servereinstellungen: Logo, Banner, Regeln, Eigentum, Sperren,
+ * Einladungen.
  *
- * Bewusst klein. **Name und Beschreibung aendern gehoeren auch hierher**
+ * Die Flaeche selbst haengt an „Server verwalten" (`darfEinstellen` in der
+ * `Kanalspalte` -- sie wird ohne dieses Recht gar nicht gezeichnet).
+ * Darum prueft hier nichts dasselbe Recht ein zweites Mal; was an einem
+ * **anderen** Recht haengt, prueft es selbst:
+ *
+ * - {@link Gebannte} braucht „Mitglieder bannen" und fragt danach selbst.
+ * - Die Eigentumsuebergabe gibt es nur fuer den Inhaber, und das ist kein
+ *   Recht, sondern eine Person: `gilde.owner_id === nutzer.id`. Ein
+ *   Verwalter, der den Server verschenken koennte, waere ein
+ *   Rechtesystem mit einer Tuer daneben -- der Server lehnt es ab, und
+ *   diese Flaeche bietet es ihm nicht an.
+ *
+ * Die laengeren Flaechen stehen in `verwaltung.tsx`; hier bleibt, was die
+ * Huelle angeht. **Name und Beschreibung aendern gehoeren auch hierher**
  * -- der Server kann es laengst (`PATCH /api/v1/guilds/{id}`), die
- * Oberflaeche noch nicht. Der Rahmen ist dafuer gebaut: ein weiteres Feld
- * kommt als Geschwister der beiden Bildfelder dazu, und die Flaeche weiss
- * schon, dass sie nur dem gezeigt wird, der "Server verwalten" hat. Was es nicht gibt, steht
- * hier auch nicht als graues Feld herum: ein Eingabefeld, das nichts
- * schickt, ist schlimmer als eine Zeile, die fehlt.
+ * Oberflaeche noch nicht. Was es nicht gibt, steht hier auch nicht als
+ * graues Feld herum: ein Eingabefeld, das nichts schickt, ist schlimmer
+ * als eine Zeile, die fehlt.
+ *
+ * Sie ist seit der Serververwaltung eine Flaeche **ueber** der Oberflaeche
+ * und nicht mehr ein Kaestchen in der 15rem breiten Spalte: eine
+ * Sperrliste mit Namen, Grund, Datum und Knopf ist dort vier Zeilen
+ * Umbruch je Eintrag. Darum derselbe Weg wie bei den Rollen, samt Knopf
+ * zum Schliessen -- der Name im Kopf der Spalte liegt darunter und laesst
+ * sich nicht mehr als Umschalter benutzen.
  */
-function Servereinstellungen({ gilde }: { gilde: Guild }) {
+function Servereinstellungen({
+  gilde,
+  onZu,
+}: {
+  gilde: Guild;
+  onZu: () => void;
+}) {
+  const nutzer = useSpeicher((z) => z.nutzer);
+
   return (
-    <div className="einstellungen">
+    <section className="einstellungen" aria-label="Servereinstellungen">
+      <header>
+        <h2>Servereinstellungen — {gilde.name}</h2>
+        <button className="flach" onClick={onZu}>
+          schliessen
+        </button>
+      </header>
       <Bildfeld
         titel="Logo"
         vorhanden={gilde.icon !== undefined}
@@ -511,7 +589,13 @@ function Servereinstellungen({ gilde }: { gilde: Guild }) {
         onDatei={(datei) => sitzung.bannerSetzen(gilde.id, datei)}
         onEntfernen={() => sitzung.bannerEntfernen(gilde.id)}
       />
-    </div>
+      <Serverregeln gilde={gilde} />
+      <Einladungen gilde={gilde} />
+      <Gebannte gilde={gilde} />
+      {nutzer !== null && gilde.owner_id === nutzer.id ? (
+        <Eigentumsuebergabe gilde={gilde} />
+      ) : null}
+    </section>
   );
 }
 

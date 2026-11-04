@@ -3,13 +3,14 @@
 
 use async_trait::async_trait;
 use rookery_chat::model::{
-    Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Message, Overwrite, OverwriteKind,
-    Page, Role,
+    Ban, Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Invite, Message, Overwrite,
+    OverwriteKind, Page, Role,
 };
 use rookery_chat::permissions::Permissions;
 use rookery_chat::relationship::{Relationship, RelationshipState};
 use rookery_chat::store::{
-    ChannelStore, GuildStore, MessageStore, OverwriteStore, RelationshipStore, RoleStore,
+    BanStore, ChannelStore, GuildStore, InviteStore, MessageStore, OverwriteStore,
+    RelationshipStore, RoleStore,
 };
 use rookery_core::Error;
 use rookery_files::FileKey;
@@ -84,6 +85,7 @@ fn guild_from_row(row: &PgRow) -> Result<Guild, Error> {
         // jemand von Hand in die Tabelle geschrieben hat.
         icon: schluessel(icon.as_deref(), "icon_key")?,
         banner: schluessel(banner.as_deref(), "banner_key")?,
+        rules: row.try_get("rules").map_err(lesefehler)?,
     })
 }
 
@@ -100,10 +102,59 @@ fn schluessel(roh: Option<&str>, spalte: &str) -> Result<Option<FileKey>, Error>
 fn member_from_row(row: &PgRow) -> Result<GuildMember, Error> {
     let lesefehler = |e: sqlx::Error| Error::internal(format!("guild_members-Zeile: {e}"));
     let joined: i64 = row.try_get("joined_ms").map_err(lesefehler)?;
+    // `Option<i64>` und nicht `i64`: `NULL` heisst „kein Timeout", und das
+    // ist die **eine** Stelle, an der daraus ein `None` im Modell wird — wie
+    // bei `channel_from_row` und `guild_id`, und aus demselben Grund. Eine
+    // zweite Umrechnungsstelle waere der Weg, auf dem ein fehlender Timeout
+    // zu einem abgelaufenen wird (oder umgekehrt zu einem laufenden, und das
+    // waere die teurere Richtung).
+    let timeout: Option<i64> = row.try_get("timeout_ms").map_err(lesefehler)?;
     Ok(GuildMember {
         guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
         user_id: from_db(row.try_get("user_id").map_err(lesefehler)?),
         joined_at_ms: joined.try_into().unwrap_or(0),
+        // Ein negativer Wert hiesse: ein Zeitpunkt vor 1970. Der ist
+        // abgelaufen, und `0` sagt das in `u64` genauso — darum `unwrap_or`
+        // und kein Fehler.
+        timeout_until_ms: timeout.map(|ms| u64::try_from(ms).unwrap_or(0)),
+    })
+}
+
+/// Liest eine Sperre aus einer Zeile.
+fn ban_from_row(row: &PgRow) -> Result<Ban, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("guild_bans-Zeile: {e}"));
+    let created: i64 = row.try_get("created_ms").map_err(lesefehler)?;
+    Ok(Ban {
+        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        user_id: from_db(row.try_get("user_id").map_err(lesefehler)?),
+        banned_by: from_db(row.try_get("banned_by").map_err(lesefehler)?),
+        reason: row.try_get("reason").map_err(lesefehler)?,
+        created_at_ms: created.try_into().unwrap_or(0),
+    })
+}
+
+/// Liest eine Einladung aus einer Zeile.
+fn invite_from_row(row: &PgRow) -> Result<Invite, Error> {
+    let lesefehler = |e: sqlx::Error| Error::internal(format!("invites-Zeile: {e}"));
+    let max_uses: i32 = row.try_get("max_uses").map_err(lesefehler)?;
+    let uses: i32 = row.try_get("uses").map_err(lesefehler)?;
+    let expires: Option<i64> = row.try_get("expires_ms").map_err(lesefehler)?;
+    let created: i64 = row.try_get("created_ms").map_err(lesefehler)?;
+    Ok(Invite {
+        code: row.try_get("code").map_err(lesefehler)?,
+        guild_id: from_db(row.try_get("guild_id").map_err(lesefehler)?),
+        inviter_id: from_db(row.try_get("inviter_id").map_err(lesefehler)?),
+        // `int` ist vorzeichenbehaftet, `u32` im Modell nicht. Ein negativer
+        // Wert kann nur von Hand in die Tabelle gekommen sein; `0` ist dann
+        // die harmlose Lesart — bei `max_uses` heisst sie „unbegrenzt", was
+        // mehr erlaubt, aber `uses` ist dann 0 oder kleiner, und die
+        // Einladung bleibt benutzbar. Das Gegenteil (ein negatives `uses`
+        // als riesige Zahl) waere eine Einladung, die stillschweigend
+        // aufgebraucht ist.
+        max_uses: u32::try_from(max_uses).unwrap_or(0),
+        uses: u32::try_from(uses).unwrap_or(0),
+        expires_at_ms: expires.map(|ms| u64::try_from(ms).unwrap_or(0)),
+        created_at_ms: created.try_into().unwrap_or(0),
     })
 }
 
@@ -117,23 +168,47 @@ fn member_from_row(row: &PgRow) -> Result<GuildMember, Error> {
 /// `guild_from_row` noch nicht kennt, nicht erst beim Lesen auf — und
 /// umgekehrt bricht eine Spalte, die hier fehlt, sofort jede Abfrage.
 const SELECT_GUILD: &str =
-    "SELECT id, name, owner_id, description, icon_key, banner_key FROM guilds";
+    "SELECT id, name, owner_id, description, icon_key, banner_key, rules FROM guilds";
 
 const SELECT_MEMBER: &str = "SELECT guild_id, user_id,
-            (EXTRACT(EPOCH FROM joined_at) * 1000)::bigint AS joined_ms
+            (EXTRACT(EPOCH FROM joined_at) * 1000)::bigint AS joined_ms,
+            (EXTRACT(EPOCH FROM timeout_until) * 1000)::bigint AS timeout_ms
      FROM guild_members";
+
+/// Der gemeinsame Anfang aller Sperrabfragen.
+///
+/// `created_at` kommt als Millisekunden heraus, wie bei [`SELECT_MEMBER`] und
+/// aus demselben Grund: eine Sperre hat keine Snowflake, aus der sich der
+/// Zeitpunkt lesen liesse.
+const SELECT_BAN: &str = "SELECT guild_id, user_id, banned_by, reason,
+            (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS created_ms
+     FROM guild_bans";
+
+/// Die Spalten jeder Einladungsabfrage — **ohne** `SELECT` und ohne `FROM`.
+///
+/// Nur die Liste und nicht die ganze Abfrage wie bei [`SELECT_BAN`], weil
+/// `consume` dieselben Spalten in einem `RETURNING` braucht und das keine
+/// `FROM`-Klausel nimmt. Eine Liste und zwei Verwendungen statt zweier
+/// Listen: so kann [`invite_from_row`] nicht an der einen Stelle etwas
+/// finden, was an der anderen fehlt.
+const INVITE_COLUMNS: &str = "code, guild_id, inviter_id, max_uses, uses,
+            (EXTRACT(EPOCH FROM expires_at) * 1000)::bigint AS expires_ms,
+            (EXTRACT(EPOCH FROM created_at) * 1000)::bigint AS created_ms";
 
 #[async_trait]
 impl GuildStore for PgGuildStore {
     async fn insert(&self, guild: Guild) -> Result<(), Error> {
-        // Logo und Banner stehen mit im INSERT, obwohl der Dienst eine neue
-        // Gilde immer ohne anlegt. Andernfalls waere `insert` die eine
-        // Stelle, die ein gesetztes Feld des Modells stillschweigend
-        // verliert — und ein Aufrufer, der eine Gilde mit Logo einfuegt
-        // (ein Import, ein Test), bekaeme sie ohne zurueck.
+        // Logo, Banner und Regeln stehen mit im INSERT, obwohl der Dienst
+        // eine neue Gilde immer ohne alle drei anlegt. Andernfalls waere
+        // `insert` die eine Stelle, die ein gesetztes Feld des Modells
+        // stillschweigend verliert — und ein Aufrufer, der eine Gilde mit
+        // Logo einfuegt (ein Import, ein Test), bekaeme sie ohne zurueck.
+        // Jedes neue Feld an `Guild` gehoert darum hierher; der Speicher
+        // im Hauptspeicher legt die ganze Struktur ab und bemerkt eine
+        // fehlende Spalte nicht.
         sqlx::query(
-            "INSERT INTO guilds (id, name, owner_id, description, icon_key, banner_key)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO guilds (id, name, owner_id, description, icon_key, banner_key, rules)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(to_db(guild.id))
         .bind(&guild.name)
@@ -141,6 +216,7 @@ impl GuildStore for PgGuildStore {
         .bind(&guild.description)
         .bind(guild.icon.as_ref().map(FileKey::as_str))
         .bind(guild.banner.as_ref().map(FileKey::as_str))
+        .bind(&guild.rules)
         .execute(&self.pool)
         .await
         .map_err(|e| db_error(e, "Server existiert schon"))?;
@@ -242,6 +318,96 @@ impl GuildStore for PgGuildStore {
 
     async fn set_banner(&self, id: Snowflake, key: Option<&FileKey>) -> Result<Guild, Error> {
         self.setze_spalte("banner_key", id, key).await
+    }
+
+    async fn set_owner(&self, id: Snowflake, owner_id: Snowflake) -> Result<Guild, Error> {
+        // Nicht ueber `setze_spalte`: die bindet einen
+        // `Option<&str>`-Dateischluessel, und ein Inhaber ist eine
+        // Snowflake. Ausgeschrieben zu binden ist hier der kuerzere Weg als
+        // ein zweiter generischer Setzer.
+        sqlx::query("UPDATE guilds SET owner_id = $1 WHERE id = $2")
+            .bind(to_db(owner_id))
+            .bind(to_db(id))
+            .execute(&self.pool)
+            .await
+            // `db_error` und nicht `internal`: `guilds.owner_id` hat einen
+            // Fremdschluessel auf `users`, und ein Inhaber, den es nicht
+            // gibt, ist eine Eingabe und kein Serverfehler. Dass der neue
+            // Inhaber ausserdem Mitglied sein muss, prueft der Dienst — die
+            // Datenbank kann das nicht wissen.
+            .map_err(|e| db_error(e, "diesen Nutzer gibt es nicht"))?;
+
+        self.by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Server"))
+    }
+
+    async fn set_rules(&self, id: Snowflake, rules: &str) -> Result<Guild, Error> {
+        sqlx::query("UPDATE guilds SET rules = $1 WHERE id = $2")
+            .bind(rules)
+            .bind(to_db(id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+
+        self.by_id(id)
+            .await?
+            .ok_or_else(|| Error::not_found("Server"))
+    }
+
+    async fn set_timeout(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        until_ms: Option<u64>,
+    ) -> Result<GuildMember, Error> {
+        // Millisekunden hinein, `timestamptz` in der Spalte — und die
+        // Umrechnung steht in **SQL** und nicht in Rust: so ist sie das
+        // Gegenstueck zu dem `EXTRACT(EPOCH …) * 1000` in [`SELECT_MEMBER`]
+        // und steht daneben. In Rust zu rechnen hiesse, eine Zeitbibliothek
+        // in dieses Crate zu ziehen, nur damit beide Richtungen anderswo
+        // stehen.
+        //
+        // Das `::bigint` am Platzhalter ist noetig und nicht Zierde:
+        // PostgreSQL kann den Typ eines Parameters, der nur in einem
+        // `IS NULL` und einer Division steht, nicht selbst bestimmen.
+        //
+        // `NULL` hebt den Timeout auf. Darum `Option` bis hier herunter und
+        // kein zweites Statement: ein zweiter Pfad fuer das Aufheben waere
+        // eine zweite Stelle, die diese Zeile anfasst.
+        let ms = until_ms
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| Error::internal("Timeout-Zeitpunkt passt nicht in bigint"))?;
+        let geaendert = sqlx::query(
+            "UPDATE guild_members
+                SET timeout_until = CASE WHEN $1::bigint IS NULL
+                                         THEN NULL
+                                         ELSE to_timestamp($1::bigint / 1000.0) END
+              WHERE guild_id = $2 AND user_id = $3",
+        )
+        .bind(ms)
+        .bind(to_db(guild_id))
+        .bind(to_db(user_id))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?
+        .rows_affected();
+
+        // Die betroffenen Zeilen und nicht das Zuruecklesen entscheiden
+        // ueber `404`: ein `UPDATE` auf eine fehlende Mitgliedschaft trifft
+        // nichts und ist kein Fehler in PostgreSQL. Ohne diese Pruefung
+        // gaebe ein Timeout gegen ein Nichtmitglied stillschweigend die
+        // Antwort „nichts gefunden" erst beim Zuruecklesen — und das waere
+        // dieselbe Antwort wie ein Wettlauf mit einem Kick, der hier
+        // ehrlicher `404` heisst.
+        if geaendert == 0 {
+            return Err(Error::not_found("Mitglied"));
+        }
+
+        self.member(guild_id, user_id)
+            .await?
+            .ok_or_else(|| Error::not_found("Mitglied"))
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Guild, Error> {
@@ -1604,5 +1770,204 @@ impl OverwriteStore for PgOverwriteStore {
         .await
         .map_err(|e| Error::internal(format!("postgres: {e}")))?;
         Ok(res.rows_affected())
+    }
+}
+
+/// Sperren in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgBanStore {
+    pool: PgPool,
+}
+
+impl PgBanStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl BanStore for PgBanStore {
+    async fn insert(&self, ban: Ban) -> Result<(), Error> {
+        // `ON CONFLICT … DO UPDATE` und nicht `DO NOTHING`: ein zweiter Ban
+        // desselben Nutzers ist die Angabe eines neuen Grundes, und
+        // `DO NOTHING` liesse den alten stehen, ohne dass es jemand merkt.
+        //
+        // `created_at` wird dabei **neu** gesetzt, anders als bei den
+        // Beziehungen: dort ist der Zeitpunkt der der Beziehung und
+        // ueberlebt jeden Uebergang, hier ist er der der Entscheidung. Wer
+        // einen Ban mit neuem Grund setzt, hat neu entschieden.
+        sqlx::query(
+            "INSERT INTO guild_bans (guild_id, user_id, banned_by, reason)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (guild_id, user_id)
+             DO UPDATE SET banned_by = $3, reason = $4, created_at = now()",
+        )
+        .bind(to_db(ban.guild_id))
+        .bind(to_db(ban.user_id))
+        .bind(to_db(ban.banned_by))
+        .bind(&ban.reason)
+        .execute(&self.pool)
+        .await
+        // Die Fremdschluessel auf `guilds` und `users` koennen zuschlagen:
+        // beides ist dann eine Eingabe und kein Serverfehler.
+        .map_err(|e| db_error(e, "Server oder Nutzer gibt es nicht"))?;
+        Ok(())
+    }
+
+    async fn by_id(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<Option<Ban>, Error> {
+        let row = sqlx::query(&format!(
+            "{SELECT_BAN} WHERE guild_id = $1 AND user_id = $2"
+        ))
+        .bind(to_db(guild_id))
+        .bind(to_db(user_id))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(ban_from_row).transpose()
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Ban>, Error> {
+        // Neueste zuerst; bei gleichem Zeitpunkt die Nutzer-ID, damit zwei
+        // Aufrufe dieselbe Liste liefern. Ohne den zweiten Schluessel ist
+        // die Ordnung bei gleichzeitig gesetzten Sperren der Laune des
+        // Planers ueberlassen, und ein Vergleich im Test bedeutete nichts.
+        let rows = sqlx::query(&format!(
+            "{SELECT_BAN} WHERE guild_id = $1 ORDER BY created_at DESC, user_id"
+        ))
+        .bind(to_db(guild_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        rows.iter().map(ban_from_row).collect()
+    }
+
+    async fn delete(&self, guild_id: Snowflake, user_id: Snowflake) -> Result<bool, Error> {
+        let res = sqlx::query("DELETE FROM guild_bans WHERE guild_id = $1 AND user_id = $2")
+            .bind(to_db(guild_id))
+            .bind(to_db(user_id))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+}
+
+/// Einladungen in PostgreSQL.
+#[derive(Debug, Clone)]
+pub struct PgInviteStore {
+    pool: PgPool,
+}
+
+impl PgInviteStore {
+    /// Baut den Speicher um einen Pool.
+    #[must_use]
+    pub const fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl InviteStore for PgInviteStore {
+    async fn insert(&self, invite: Invite) -> Result<(), Error> {
+        // Dieselbe Umrechnung der Millisekunden in SQL wie bei
+        // `set_timeout`, und aus demselben Grund: das Gegenstueck zu dem
+        // `EXTRACT(EPOCH …) * 1000` in [`INVITE_COLUMNS`] steht daneben.
+        //
+        // `uses` und `created_at` stehen **nicht** im INSERT: eine neue
+        // Einladung hat null Verwendungen, und wann sie entstand, weiss die
+        // Datenbank in derselben Transaktion genauer als die Uhr eines
+        // anderen Prozesses — dieselbe Entscheidung wie bei
+        // `guild_members.joined_at`. Der Aufrufer bekommt darum die Zeile
+        // zurueck, die er anlegen wollte, und nicht die, die dasteht; das
+        // ist hier hinnehmbar, weil `created_at_ms` nur in der Liste
+        // auftaucht und die liest neu.
+        let ablauf = invite
+            .expires_at_ms
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| Error::internal("Ablaufzeitpunkt passt nicht in bigint"))?;
+        sqlx::query(
+            "INSERT INTO invites (code, guild_id, inviter_id, max_uses, expires_at)
+             VALUES ($1, $2, $3, $4,
+                     CASE WHEN $5::bigint IS NULL
+                          THEN NULL
+                          ELSE to_timestamp($5::bigint / 1000.0) END)",
+        )
+        .bind(&invite.code)
+        .bind(to_db(invite.guild_id))
+        .bind(to_db(invite.inviter_id))
+        .bind(i32::try_from(invite.max_uses).unwrap_or(i32::MAX))
+        .bind(ablauf)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| db_error(e, "Einladung existiert schon"))?;
+        Ok(())
+    }
+
+    async fn by_code(&self, code: &str) -> Result<Option<Invite>, Error> {
+        let row = sqlx::query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM invites WHERE code = $1"
+        ))
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(invite_from_row).transpose()
+    }
+
+    async fn for_guild(&self, guild_id: Snowflake) -> Result<Vec<Invite>, Error> {
+        // Neueste zuerst; bei gleichem Zeitpunkt der Code, aus demselben
+        // Grund wie bei den Sperren. Genau die Ordnung, fuer die
+        // `invites_guild_idx` da ist.
+        let rows = sqlx::query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM invites
+              WHERE guild_id = $1 ORDER BY created_at DESC, code"
+        ))
+        .bind(to_db(guild_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        rows.iter().map(invite_from_row).collect()
+    }
+
+    async fn delete(&self, code: &str) -> Result<bool, Error> {
+        let res = sqlx::query("DELETE FROM invites WHERE code = $1")
+            .bind(code)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn consume(&self, code: &str, jetzt_ms: u64) -> Result<Option<Invite>, Error> {
+        // **Ein** Statement, und darum keine Transaktion: ein einzelnes
+        // `UPDATE` ist fuer sich atomar, und die Bedingungen stehen *in* ihm.
+        // Zwei Beitritte im selben Augenblick koennen damit nicht beide
+        // bestehen — der zweite findet `uses < max_uses` nicht mehr erfuellt
+        // und trifft keine Zeile. Mit Lesen, Pruefen und Erhoehen truege ein
+        // Link mit fuenf erlaubten Verwendungen sechs Mitglieder.
+        //
+        // `now()` steht ausdruecklich **nicht** in der Bedingung, obwohl es
+        // naeherliegend waere: die Uhr kommt vom Aufrufer, damit dieselbe
+        // Uhr ueber Ablauf entscheidet wie in [`Invite::valid_at`] — sonst
+        // koennte eine Vorschau „gilt noch" sagen und derselbe Klick
+        // daneben `404` bekommen, weil die Datenbank eine andere Uhr hat.
+        let jetzt = i64::try_from(jetzt_ms)
+            .map_err(|_| Error::internal("Zeitpunkt passt nicht in bigint"))?;
+        let row = sqlx::query(&format!(
+            "UPDATE invites SET uses = uses + 1
+              WHERE code = $1
+                AND (max_uses = 0 OR uses < max_uses)
+                AND (expires_at IS NULL OR expires_at > to_timestamp($2::bigint / 1000.0))
+             RETURNING {INVITE_COLUMNS}"
+        ))
+        .bind(code)
+        .bind(jetzt)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        row.as_ref().map(invite_from_row).transpose()
     }
 }

@@ -138,6 +138,37 @@ message Dispatch {
     ChannelUpdate channel_update = 12;
     ChannelDelete channel_delete = 13;
 
+    // Schritt 2, Serververwaltung: Bereich 20-29. Hinten angehaengt und
+    // nicht zwischen 13 und 30 eingeschoben — eine Feldnummer identifiziert
+    // in Protobuf das Feld, der Name tut es nicht, und 14-19 wie 30-59
+    // gehoeren anderen Schritten.
+    //
+    // 23-29 bleiben frei und werden **nicht** vorsorglich belegt: eine
+    // Nummer, die schon dasteht, verleitet dazu, sie mit dem naechsten Typ
+    // zu belegen, der gerade passt (dieselbe Begruendung steht unten bei
+    // 56-59).
+    //
+    // Alle drei gehen auf das Meta-Subject der Gilde: sie aendern die
+    // Struktur eines Servers, und §3.4 nennt fuer `meta` ausdruecklich
+    // "Kanaele, Rollen, Emojis, Member".
+    //
+    // `member_add` traegt die **ganze** Mitgliedschaft und nicht nur die ID,
+    // damit die Mitgliederliste eines Clients ohne REST-Nachfrage
+    // vollstaendig wird. `member_update` ist heute **nur** der Timeout; die
+    // Rollen haben ihr eigenes `member_roles_update` (Feld 33), weil sie
+    // eine vollstaendige Liste tragen und nicht eine Mitgliedschaft.
+    //
+    // **Kein Ereignis fuer Einladungen und fuer Sperren.** Beides sieht nur,
+    // wer den Server verwaltet, und beides holt er per REST, wenn er die
+    // Liste oeffnet. Ein Ereignis an die ganze Gilde waere eine Preisgabe
+    // ohne Zweck; eines nur an die Verwalter braeuchte einen Empfaengerkreis
+    // "alle mit Recht X", und den gibt es im Bus nicht. Dass eine
+    // Mitgliedschaft dabei endet, sagt `member_remove` — und zwar ohne zu
+    // sagen, warum.
+    GuildMember member_add = 20;
+    GuildMember member_update = 21;
+    GuildMemberRemove member_remove = 22;
+
     // Schritt 3, Rollen und Rechte: Bereich 30-39, vergeben in
     // 10-featureliste.md, "Feldnummern im Protobuf — reservierte Bereiche".
     // Hinten angehaengt und nicht bei den verwandten Ereignissen
@@ -242,7 +273,8 @@ message ReactionUpdate {
   bool added = 5;
 }
 
-// Die Gilde wurde aktualisiert: Name, Beschreibung, Logo oder Banner.
+// Die Gilde wurde aktualisiert: Name, Beschreibung, Logo, Banner, Inhaber
+// oder Regeln.
 //
 // Traegt die ganze Gilde, nicht nur die geaenderten Felder.
 message GuildUpdate {
@@ -269,6 +301,24 @@ message GuildUpdate {
   // gebraucht.
   string icon = 4;
   string banner = 5;
+  // Der Inhaber des Servers.
+  //
+  // Am Rumpf dieser Nachricht stand bis zu diesem Schritt, `owner_id`
+  // gehoere nicht hierher, solange es keine Eigentumsuebergabe gibt. Genau
+  // die gibt es jetzt — also gehoert sie hierher, und zwar in **dieses**
+  // Ereignis und nicht in ein eigenes `GuildOwnerUpdate` im Dispatch-Oneof.
+  // Der Grund ist derselbe, aus dem Logo und Banner hier gelandet sind:
+  // diese Nachricht traegt laut ihrem eigenen Kommentar die ganze Gilde, und
+  // ein zweiter Weg fuer dieselbe Tatsache muesste von jedem Client gegen
+  // denselben Zustand zusammengefuehrt werden — wer einen vergisst, zeigt
+  // ein veraltetes Bild, ohne dass etwas auffaellt.
+  //
+  // Dasselbe gilt fuer `rules` daneben. Damit bleibt der Bereich 20-29 im
+  // Dispatch-Oneof fuer die Ereignisse frei, die wirklich neu sind: die
+  // Mitgliedschaft.
+  fixed64 owner_id = 6;
+  // Die Serverregeln, Leerstring heisst "keine". Wie `Guild.rules`.
+  string rules = 7;
 }
 
 // Die Gilde wurde geloescht.

@@ -79,6 +79,7 @@ fn gilde(id: Snowflake) -> Event {
         description: String::new(),
         icon: None,
         banner: None,
+        rules: String::new(),
     })
 }
 

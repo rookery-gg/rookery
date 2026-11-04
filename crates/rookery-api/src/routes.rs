@@ -22,13 +22,14 @@ use serde_json::{json, Value};
 
 use crate::dto::OverwriteBody;
 use crate::dto::{
-    ChannelBody, ChannelPermissionsBody, ChannelSettingsBody, CreateChannelBody,
-    CreateDmChannelBody, CreateGuildBody, CreateMessageBody, CreateRelationshipBody,
-    CreateRoleBody, DisplayNameBody, GuildBody, GuildTemplateBody, LoginBody, LoginResponse,
-    MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody,
-    PermissionsBody, PutOverwriteBody, RegisterBody, RelationshipBody, RoleBody, RolePositionBody,
-    RoleViewBody, SessionBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody,
-    UserBody,
+    BanBody, ChannelBody, ChannelPermissionsBody, ChannelSettingsBody, CreateBanBody,
+    CreateChannelBody, CreateDmChannelBody, CreateGuildBody, CreateInviteBody, CreateMessageBody,
+    CreateRelationshipBody, CreateRoleBody, DisplayNameBody, GuildBody, GuildRulesBody,
+    GuildTemplateBody, InviteBody, InvitePreviewBody, LoginBody, LoginResponse, MemberBody,
+    MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody, PermissionsBody,
+    PutOverwriteBody, RedeemInviteBody, RegisterBody, RelationshipBody, RoleBody, RolePositionBody,
+    RoleViewBody, SessionBody, TimeoutBody, TransferOwnershipBody, UpdateChannelBody,
+    UpdateChannelSettingsBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -99,9 +100,78 @@ where
                 .patch(update_guild::<U, S, C>)
                 .delete(delete_guild::<U, S, C>),
         )
+        // **Hinein kommt man nur ueber eine Einladung.** Das `POST` auf
+        // diesen Pfad gab es bis zu den Einladungen, und es ist mit ihnen
+        // weg: ein Beitritt ueber die Server-ID waere der zweite Weg
+        // hinein, und er ginge an jeder Grenze einer Einladung vorbei —
+        // Ablauf, Verwendungen, Regelannahme. Eine Einladung mit „hoechstens
+        // fuenf Verwendungen" ist wertlos, solange jeder mit der Server-ID
+        // an ihr vorbeikommt. Ein Weg hinein ist eine Grenze; zwei sind
+        // keine.
+        //
+        // `Chat::join_guild` bleibt als innerer Flaschenhals bestehen und
+        // prueft Sperre und Regelannahme weiter selbst — nur erreicht ihn
+        // keine Route mehr direkt, sondern allein
+        // `POST /api/v1/invites/{code}`.
+        //
+        // `DELETE` bleibt: verlassen tut jeder fuer sich.
         .route(
             "/guilds/{guild_id}/members/@me",
-            post(join_guild::<U, S, C>).delete(leave_guild::<U, S, C>),
+            delete(leave_guild::<U, S, C>),
+        )
+        // `@me` steht neben `{user_id}`, und die Reihenfolge der beiden
+        // Pfade entscheidet seit dem Kick zwischen zwei **Handlungen** und
+        // nicht mehr nur zwischen einer Handlung und einem 404:
+        // `DELETE .../members/@me` verlaesst den Server,
+        // `DELETE .../members/{user_id}` wirft einen anderen hinaus. Ein
+        // festes Stueck schlaegt in axum 0.8 den Platzhalter, also faengt
+        // `@me` nie beim Einlesen einer Snowflake — und ein Nutzer kann
+        // nicht `@me` heissen, denn `@` ist in einem Nutzernamen nicht
+        // erlaubt, also verdeckt der feste Pfad kein Ziel. Ein Test haelt
+        // beides fest, weil es hier nicht mehr beim 404 bleibt, wenn die
+        // Sortierung je kippt.
+        .route(
+            "/guilds/{guild_id}/members/{user_id}",
+            delete(kick_member::<U, S, C>),
+        )
+        .route(
+            "/guilds/{guild_id}/members/{user_id}/timeout",
+            put(timeout_member::<U, S, C>).delete(clear_timeout::<U, S, C>),
+        )
+        // Eigentum und Serverregeln je auf einem eigenen Pfad und nicht als
+        // Felder in `PATCH /guilds/{id}`: dort aendert jeder mit
+        // `MANAGE_GUILD`, die Uebergabe darf nur der Inhaber. Die
+        // Begruendung steht an `TransferOwnershipBody`.
+        .route(
+            "/guilds/{guild_id}/owner",
+            put(transfer_ownership::<U, S, C>),
+        )
+        .route("/guilds/{guild_id}/rules", put(set_guild_rules::<U, S, C>))
+        // Sperren. Die Liste liegt auf dem Pfad, die Uebergaenge an der ID
+        // des Nutzers — dieselbe Form wie bei den Pins und den Beziehungen:
+        // `PUT` und `DELETE` auf dieselbe Ressource sind ein Zustand und
+        // nicht zwei Vorgaenge. Dass eine Sperre an der **Nutzer-ID** haengt
+        // und nicht an einer Mitgliedschaft, ist der Grund, aus dem man
+        // jemanden sperren kann, der gar nicht drin ist.
+        .route("/guilds/{guild_id}/bans", get(bans::<U, S, C>))
+        .route(
+            "/guilds/{guild_id}/bans/{user_id}",
+            put(ban_member::<U, S, C>).delete(unban_member::<U, S, C>),
+        )
+        // Einladungen. Angelegt und aufgelistet werden sie **am Server**,
+        // eingeloest und widerrufen **am Code** — und das ist kein
+        // Schoenheitsfehler: wer einen Code hat, kennt die Server-ID nicht,
+        // und ihn zu zwingen, sie mitzuschicken, hiesse ihm zu verraten,
+        // wohin der Link fuehrt, bevor er ihn einloesen darf.
+        .route(
+            "/guilds/{guild_id}/invites",
+            get(invites::<U, S, C>).post(create_invite::<U, S, C>),
+        )
+        .route(
+            "/invites/{code}",
+            get(invite_preview::<U, S, C>)
+                .post(redeem_invite::<U, S, C>)
+                .delete(revoke_invite::<U, S, C>),
         )
         // Die Vorlagen, mit denen ein Server angelegt werden kann. Nur
         // angemeldet und ohne weitere Pruefung: die Liste steht im Programm
@@ -485,28 +555,6 @@ where
     Ok(Json(gilden))
 }
 
-async fn join_guild<U, S, C>(
-    State(state): State<AppState<U, S, C>>,
-    headers: HeaderMap,
-    Path(guild_id): Path<Snowflake>,
-) -> Result<(StatusCode, Json<MemberBody>), ApiError>
-where
-    U: UserStore,
-    S: SessionStore,
-    C: Clock,
-{
-    let (user, _) = authenticate(&state, &headers).await?;
-    let member = state.chat.join_guild(guild_id, user.id).await?;
-    // Die Rollen werden nachgelesen und nicht als leer angenommen: wer
-    // gerade beigetreten ist, hat nur `@everyone` — aber der zweite,
-    // idempotente Aufruf trifft ein Mitglied, das welche haben kann, und
-    // eine Antwort, die sie dann verschweigt, luegt.
-    let rollen = state.chat.member_roles(guild_id, user.id).await?;
-    // 200 und nicht 201: Beitreten ist idempotent, und ein zweiter Aufruf
-    // legt nichts an. Welcher der beiden Faelle vorlag, sagt joined_at_ms.
-    Ok((StatusCode::OK, Json(MemberBody::new(&member, rollen))))
-}
-
 /// Die Vorlagen, mit denen ein Server angelegt werden kann.
 ///
 /// Angemeldet, aber ohne weitere Pruefung: die Liste steht im Programm und
@@ -528,6 +576,384 @@ where
             .map(GuildTemplateBody::from)
             .collect(),
     ))
+}
+
+// ── Serververwaltung ────────────────────────────────────────────────────
+//
+// Eigentum, Serverregeln, Timeout, Kick, Sperren und Einladungen. Wie bei
+// den Rollen steckt **jede** Pruefung im Dienst: welches Recht eine
+// Massnahme bewacht, wer wen anfassen darf und wann aus einem 403 ein 404
+// wird, steht an `rookery_chat::Chat` und nirgends sonst. Diese Handler
+// uebersetzen Pfad und Koerper in einen Aufruf und das Ergebnis in eine
+// Antwortform. Ein zweites `verlangt` hier waere die Stelle, an der die
+// beiden Entscheidungen auseinanderlaufen — und zwar still, weil beide
+// dasselbe pruefen wollten.
+//
+// Die Fehler werden ausserdem **nicht** umgedeutet: `Error` wird ueber das
+// vorhandene `From` zu `ApiError`, und das ist die ganze Abbildung. Dass ein
+// Gesperrter 404 und kein 403 bekommt, entscheidet damit der Dienst, der
+// weiss, ob er Mitglied ist.
+
+/// Uebergibt den Server an ein anderes Mitglied.
+///
+/// `PUT` und nicht `POST`: der Pfad benennt eine Eigenschaft des Servers —
+/// wer ihn besitzt —, und der Koerper sagt, wie sie danach lautet. Dass ein
+/// zweiter, gleicher Aufruf scheitert, ist keine Verletzung davon: der
+/// Aufrufer ist dann nicht mehr Inhaber und bekommt `403`. Ein `PUT`
+/// verspricht denselben **Zustand** und nicht denselben Statuscode.
+///
+/// Antwortet mit dem ganzen Server und nicht mit `204`: der Aufrufer gibt
+/// mit diesem Aufruf seine eigene Inhaberschaft ab und muss die neue
+/// `owner_id` sehen, um seine Oberflaeche einzurichten — sonst zeigte er
+/// weiter Knoepfe, die der Server ablehnt.
+async fn transfer_ownership<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<TransferOwnershipBody>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .transfer_ownership(guild_id, user.id, body.user_id)
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Setzt die Serverregeln; der Leerstring schafft sie ab.
+///
+/// Antwortet mit dem ganzen Server, wie [`set_guild_icon`] daneben und aus
+/// demselben Grund: der Aufrufer bekommt den Stand, der danach gilt, und
+/// muss nicht sofort wieder fragen.
+///
+/// Gesetzte Regeln wirken auf den **Beitritt** und auf nichts sonst. Von den
+/// Mitgliedern, die schon drin sind, verlangt sie niemand erneut — dass das
+/// eine benannte Luecke und kein Versehen ist, steht an
+/// `Chat::set_guild_rules`.
+async fn set_guild_rules<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<GuildRulesBody>,
+) -> Result<Json<GuildBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let guild = state
+        .chat
+        .set_guild_rules(guild_id, user.id, &body.rules)
+        .await?;
+    Ok(Json(GuildBody::from(&guild)))
+}
+
+/// Wirft ein Mitglied hinaus.
+///
+/// `204` und nicht die Mitgliederliste: was sich geaendert hat, ist eine
+/// Zeile, die der Client kennt, und eine Liste zurueckzuschicken waere eine
+/// zweite Quelle fuer sie. Die offenen Sitzungen erfahren es ueber
+/// `MemberRemove`.
+///
+/// Der Gekickte kommt mit einer gueltigen Einladung sofort wieder herein —
+/// das ist der ganze Unterschied zur Sperre, und er ist gewollt. Wer ihn
+/// draussen halten will, nimmt
+/// `PUT /api/v1/guilds/{guild_id}/bans/{user_id}`.
+async fn kick_member<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.kick_member(guild_id, user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Stellt ein Mitglied bis zu einem Zeitpunkt stumm.
+///
+/// `PUT` und nicht `POST`: ein Timeout ist der Zustand „dieses Mitglied ist
+/// bis dahin stumm" und nicht eine Reihe von Massnahmen. Zweimal derselbe
+/// Zeitpunkt ergibt dieselbe Lage.
+///
+/// **Durchgesetzt wird er nicht hier.** Dieser Aufruf setzt einen
+/// Zeitstempel; wirksam wird er in `rookery_chat::permissions::effective`
+/// und damit auf jedem Schreibpfad — `POST /channels/{id}/messages` gibt
+/// danach `403`. Wer das fuer eine Sache der Oberflaeche haelt, hat die
+/// Richtung verwechselt, und ein Test haelt es darum ueber die
+/// Nachrichtenroute fest und nicht ueber diese.
+async fn timeout_member<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+    Json(body): Json<TimeoutBody>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let member = state
+        .chat
+        .timeout_member(guild_id, user.id, user_id, body.until_ms)
+        .await?;
+    rollen_dazu(&state, &member).await
+}
+
+/// Hebt einen Timeout auf.
+///
+/// Antwortet mit der Mitgliedschaft und nicht mit `204` — anders als
+/// [`unpin_message`], das denselben Gegensatz anders entscheidet. Dort hat
+/// der Client die Nachricht und weiss, welches Bit fiel; hier ist die
+/// Mitgliedschaft die Form, die er in seinem Zustand fuehrt, und beide
+/// Timeout-Routen dieselbe Antwort geben zu lassen erspart ihm zwei
+/// Lesestellen fuer eine Zeile. Dass `timeout_until_ms` darin **fehlt**,
+/// ist die Aussage.
+///
+/// Idempotent: einen Timeout aufzuheben, den es nicht gibt, ist kein
+/// Fehler.
+async fn clear_timeout<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let member = state.chat.clear_timeout(guild_id, user.id, user_id).await?;
+    rollen_dazu(&state, &member).await
+}
+
+/// Die Sperrliste eines Servers, neueste zuerst.
+///
+/// Nur mit `BAN_MEMBERS`, und das ist nicht Formsache: in dieser Liste steht
+/// neben jedem Namen ein Grund, den jemand im Vertrauen auf diese Grenze
+/// geschrieben hat.
+async fn bans<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<Vec<BanBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let sperren = state.chat.bans(guild_id, user.id).await?;
+    Ok(Json(sperren.iter().map(BanBody::from).collect()))
+}
+
+/// Sperrt einen Nutzer und entfernt ihn, falls er Mitglied war.
+///
+/// `PUT` und nicht `POST`, mit der Nutzer-ID im Pfad: eine Sperre ist das
+/// Paar aus Server und Nutzer, der Aufrufer benennt die Ressource also
+/// selbst. Ein zweiter Aufruf ersetzt den Grund und legt keine zweite
+/// Sperre an — dieselbe Form wie bei den Kanal-Ueberschreibungen.
+///
+/// Gesperrt wird **an der Nutzer-ID**, auch wenn der Genannte gar nicht
+/// Mitglied ist: so laesst sich jemand aussperren, bevor er mit einer
+/// Einladung hereinkommt. Dass es **kein** Feld fuer eine IP gibt, ist eine
+/// Entscheidung mit Begruendung an `rookery_chat::Ban`.
+async fn ban_member<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+    Json(body): Json<CreateBanBody>,
+) -> Result<Json<BanBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let ban = state
+        .chat
+        .ban_member(guild_id, user.id, user_id, &body.reason)
+        .await?;
+    Ok(Json(BanBody::from(&ban)))
+}
+
+/// Hebt eine Sperre auf.
+///
+/// Idempotent: eine Sperre zu loesen, die es nicht gibt, ist kein Fehler,
+/// und `204` sagt beide Male dasselbe. Der Entsperrte wird dadurch **nicht**
+/// wieder Mitglied — er darf nur wieder herein, und dafuer braucht er eine
+/// Einladung.
+async fn unban_member<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path((guild_id, user_id)): Path<(Snowflake, Snowflake)>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.unban_member(guild_id, user.id, user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Die Einladungslinks eines Servers, neueste zuerst.
+///
+/// Eine aufgebrauchte Einladung steht weiter darin, mit
+/// `uses == max_uses` — so sieht ein Verwalter, dass sein Link benutzt
+/// wurde, statt dass er verschwindet.
+async fn invites<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+) -> Result<Json<Vec<InviteBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let einladungen = state.chat.invites(guild_id, user.id).await?;
+    Ok(Json(einladungen.iter().map(InviteBody::from).collect()))
+}
+
+/// Legt einen Einladungslink an.
+///
+/// `POST` und `201`, anders als bei den Sperren einen Pfad darueber: dort
+/// benennt der Aufrufer die Ressource selbst (die Nutzer-ID), hier entsteht
+/// ein Code, den er nicht nennen kann und nicht erraten koennen soll. Jeder
+/// Aufruf legt damit wirklich etwas Neues an, und zwei Aufrufe ergeben zwei
+/// Links — das ist gewollt: ein Verwalter will einen Link fuer eine Messe
+/// und einen fuer die Stammgaeste.
+async fn create_invite<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<CreateInviteBody>,
+) -> Result<(StatusCode, Json<InviteBody>), ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let invite = state
+        .chat
+        .create_invite(guild_id, user.id, body.max_uses, body.max_age_s)
+        .await?;
+    Ok((StatusCode::CREATED, Json(InviteBody::from(&invite))))
+}
+
+/// Was hinter einem Einladungscode steckt, **vor** dem Beitritt.
+///
+/// Gibt den knappen Auszug aus [`crate::dto::InviteGuildBody`] und nicht
+/// die volle [`GuildBody`] — `owner_id` und `banner` gehoeren dem, der drin
+/// ist. Die Begruendung steht an dem Typ.
+///
+/// `{code}` kommt als `String` herein und wird hier **nicht** geprueft.
+/// `model::check_invite_code` steht im Dienst an genau einer Stelle
+/// (`Chat::einladung`), und zwar **vor** der Abfrage, damit ein langes
+/// Pfadsegment nicht zum Primaerschluesselvergleich wird. Dieselbe Pruefung
+/// hier ein zweites Mal waere die zweite Stelle, an der sie sich aendern
+/// kann. Eine Laengengrenze von Hand steht hier auch nicht: axum begrenzt
+/// das Segment nicht von sich aus — die Grenze ist die Zeilenlaenge, die
+/// hyper beim Lesen der Anfrage zulaesst —, und der Dienst prueft, bevor er
+/// fragt.
+///
+/// Ein Gesperrter bekommt `404` auf die **Einladung** und nicht `403`: fuer
+/// ihn gibt es diesen Server nicht, und ein `403` verriete ihm, dass er noch
+/// da ist.
+async fn invite_preview<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<Json<InvitePreviewBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let vorschau = state.chat.invite_preview(&code, user.id).await?;
+    Ok(Json(InvitePreviewBody::from(&vorschau)))
+}
+
+/// Loest eine Einladung ein: der Beitritt.
+///
+/// **Die einzige Tuer hinein.** `POST /api/v1/guilds/{id}/members/@me` gab
+/// es bis zu den Einladungen; die Begruendung fuer sein Verschwinden steht
+/// am Router.
+///
+/// `POST` und nicht `PUT`: ein Beitritt verbraucht eine Verwendung, ist also
+/// nicht „derselbe Zustand, egal wie oft". Dass ein **zweiter** Aufruf keine
+/// zweite verbraucht, ist eine Eigenschaft des Dienstes — er sieht die
+/// Mitgliedschaft und ist fertig — und kein Grund fuer `PUT`: ein Client
+/// darf sich darauf nicht als Zusage der Methode verlassen.
+///
+/// `200` und nicht `201`: angelegt wird eine Mitgliedschaft, und ob sie
+/// gerade entstand, unterscheidet diese Antwort nicht — dieselbe
+/// Begruendung wie bei [`create_dm_channel`].
+///
+/// Antwortet mit der **Mitgliedschaft** und nicht mit dem Server, obwohl der
+/// Dienst beides herausgibt. Das ist die bewusste Verengung: der Server
+/// kommt beim Beitretenden ueber `GuildCreate` am Gateway an, und ein
+/// Client ohne Gateway holt ihn mit der `guild_id`, die in dieser Antwort
+/// steht. Beides zu schicken waere eine zweite Quelle fuer denselben
+/// Server, und die beiden liefen beim naechsten Feld auseinander.
+async fn redeem_invite<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+    Json(body): Json<RedeemInviteBody>,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let (_, member) = state
+        .chat
+        .redeem_invite(&code, user.id, body.rules_accepted)
+        .await?;
+    rollen_dazu(&state, &member).await
+}
+
+/// Widerruft eine Einladung.
+///
+/// Am Code und nicht am Server, obwohl nur ein Verwalter des Servers darf:
+/// der Code ist der Primaerschluessel, und eine zweite Angabe im Pfad waere
+/// eine, die der Dienst ohnehin gegen die erste pruefen muesste. Wer kein
+/// Verwalter ist, bekommt `404` auf die Einladung — ein `403` sagte ihm,
+/// dass der Code zu einem Server gehoert, den er nicht verwalten darf, und
+/// damit, dass er gilt.
+///
+/// Idempotent: ein zweiter Widerruf findet nichts mehr und sagt dasselbe.
+async fn revoke_invite<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+) -> Result<StatusCode, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    state.chat.revoke_invite(&code, user.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ── Serverlogo und Serverbanner ─────────────────────────────────────────
@@ -1824,6 +2250,41 @@ where
         return Err(Error::not_found("Mitglied").into());
     };
     Ok(Json(MemberBody::new(&member, role_ids)))
+}
+
+/// Die Mitgliedschaft samt ihren Rollen, wenn der Dienst die Mitgliedschaft
+/// schon herausgegeben hat.
+///
+/// Das Gegenstueck zu [`mitgliedsantwort`], und genau in der anderen
+/// Richtung: dort kommt die Rollenliste aus dem Aufruf und die
+/// Mitgliedschaft aus dem Speicher, hier umgekehrt. `timeout_member`,
+/// `clear_timeout` und `redeem_invite` geben eine `GuildMember` zurueck und
+/// keine Rollen, weil sie an den Rollen nichts geaendert haben — und
+/// `MemberBody` traegt beide Haelften, weil das die Form ist, die der Client
+/// in seinem Zustand fuehrt.
+///
+/// Zwei Helfer und nicht einer mit zwei `Option`-Parametern: der waere eine
+/// Verzweigung an der Aufrufstelle, nur unsichtbar, und er laedt in jedem
+/// Fall die Haelfte nach, die der Aufrufer schon hatte.
+///
+/// Die Rollen werden nachgelesen und nicht als leer angenommen: ein frisch
+/// Beigetretener hat nur `@everyone` und damit eine leere Liste — aber der
+/// zweite, idempotente Aufruf von `redeem_invite` trifft ein Mitglied, das
+/// welche haben kann, und eine Antwort, die sie dann verschweigt, luegt.
+async fn rollen_dazu<U, S, C>(
+    state: &AppState<U, S, C>,
+    member: &rookery_chat::GuildMember,
+) -> Result<Json<MemberBody>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let role_ids = state
+        .chat
+        .member_roles(member.guild_id, member.user_id)
+        .await?;
+    Ok(Json(MemberBody::new(member, role_ids)))
 }
 
 async fn my_permissions<U, S, C>(

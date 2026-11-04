@@ -8,6 +8,8 @@
 //! Nachrichten, [`rookery_chat::store::RoleStore`] und
 //! [`rookery_chat::store::OverwriteStore`] fuer Rollen und Rechte,
 //! [`rookery_chat::store::RelationshipStore`] fuer Freundschaften,
+//! [`rookery_chat::store::BanStore`] und
+//! [`rookery_chat::store::InviteStore`] fuer Sperren und Einladungen,
 //! [`rookery_files::store::FileStore`] fuer hochgeladene Dateien.
 //! Die Dienste merken den Unterschied zum Speicher im Arbeitsspeicher nicht —
 //! das war der Zweck der Interfaces, und hier zahlt er sich aus.
@@ -29,8 +31,8 @@ mod id;
 mod pg;
 
 pub use chat::{
-    PgChannelStore, PgGuildStore, PgMessageStore, PgOverwriteStore, PgRelationshipStore,
-    PgRoleStore,
+    PgBanStore, PgChannelStore, PgGuildStore, PgInviteStore, PgMessageStore, PgOverwriteStore,
+    PgRelationshipStore, PgRoleStore,
 };
 pub use files::PgFileStore;
 pub use id::{from_db, to_db, I64_SAFE_UNTIL_MS};

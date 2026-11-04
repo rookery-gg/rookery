@@ -24,9 +24,9 @@ enum ChannelKind {
 
 // Eine Gilde: der Behaelter fuer Kanaele und Mitglieder.
 //
-// Rollen, Rechte, Einladungen, Emojis und die Deckel fuer Video stehen noch
-// nicht hier. Sie sind eigene Schritte der Roadmap, und jedes Feld, das
-// heute leer bliebe, waere ein Versprechen ohne Deckung.
+// Emojis und die Deckel fuer Video stehen noch nicht hier. Sie sind eigene
+// Schritte der Roadmap, und jedes Feld, das heute leer bliebe, waere ein
+// Versprechen ohne Deckung.
 message Guild {
   fixed64 id = 1;
   string name = 2;
@@ -43,6 +43,17 @@ message Guild {
   string icon = 5;
   // Das Serverbanner, derselbe Aufbau wie `icon`.
   string banner = 6;
+  // Die Serverregeln, frei formatiert. Leerstring heisst "keine".
+  //
+  // Sie stehen an der Gilde und nicht in einer eigenen Nachricht, weil sie
+  // eine Eigenschaft des Servers sind wie Name und Beschreibung — dieselbe
+  // Entscheidung wie bei Logo und Banner. Eine Fassung tragen sie **nicht**:
+  // dafuer braeuchte es eine Mitgliedschaft im Zustand "wartet, bis die
+  // neuen Regeln angenommen sind", und die gibt es nicht. Angenommen werden
+  // sie genau einmal, beim Beitritt.
+  //
+  // Neue Nummer, hinten angehaengt: 1 bis 6 bleiben, wo sie sind.
+  string rules = 7;
 }
 
 // Die Mitgliedschaft eines Nutzers in einer Gilde.
@@ -55,6 +66,34 @@ message GuildMember {
   // steckt der Zeitpunkt hier nicht in einer ID: eine Mitgliedschaft hat
   // keine eigene, sie ist das Paar aus Gilde und Nutzer.
   uint64 joined_at_ms = 3;
+  // Bis wann dieses Mitglied stummgestellt ist; **0 heisst "kein Timeout"**.
+  // Millisekunden seit Unix-Epoche, wie `joined_at_ms`.
+  //
+  // Eine 0 ist eindeutig und kostet darum kein `optional`: ein Timeout in
+  // der Vergangenheit wird nie gesetzt — der Dienst lehnt ihn ab, weil
+  // "Timeout aufheben" seinen eigenen Weg hat. Dieselbe Konvention wie bei
+  // `parent_id` und `guild_id` in `Channel`, nur mit einem Zeitpunkt statt
+  // einer ID.
+  //
+  // Ein Timeout ist ein **Zeitstempel an der Mitgliedschaft** und kein
+  // Loeschen und Wiederanlegen: die Rollen, der Beitrittszeitpunkt und die
+  // Mitgliedschaft selbst bleiben stehen. Durchgesetzt wird er auf dem
+  // Schreibpfad, in der Rechteberechnung — eine Pruefung nur in der
+  // Oberflaeche ist keine.
+  uint64 timeout_until_ms = 4;
+}
+
+// Ein Mitglied ist weg: verlassen, gekickt oder gebannt.
+//
+// **Ein** Ereignis fuer alle drei, weil der Empfaenger in allen drei Faellen
+// dasselbe tut: die Zeile aus der Mitgliederliste nehmen. Drei Ereignisse
+// mit gleicher Wirkung waeren drei Namen fuer einen Vorgang — und beim Ban
+// waere der Name selbst eine Auskunft an alle Mitglieder darueber, dass
+// jemand gebannt wurde. Der Grund steht in der Ban-Liste, und die liest nur,
+// wer den Server verwaltet.
+message GuildMemberRemove {
+  fixed64 guild_id = 1;
+  fixed64 user_id = 2;
 }
 
 // Ein Kanal. Meist in einer Gilde, bei einer Direktnachricht in keiner.
