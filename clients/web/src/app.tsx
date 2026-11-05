@@ -574,7 +574,7 @@ function Servereinstellungen({
       <header>
         <h2>Servereinstellungen — {gilde.name}</h2>
         <button className="flach" onClick={onZu}>
-          schliessen
+          schließen
         </button>
       </header>
       <Bildfeld

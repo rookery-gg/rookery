@@ -84,8 +84,8 @@ export function Emojiknopf({
         className="flach emojiauf"
         disabled={gesperrt}
         aria-expanded={auf}
-        aria-label="Emoji einfuegen"
-        title="Emoji einfuegen"
+        aria-label="Emoji einfügen"
+        title="Emoji einfügen"
         onClick={() => setAuf(!auf)}
       >
         {"\u{1F642}"}

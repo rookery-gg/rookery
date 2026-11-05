@@ -1,11 +1,11 @@
 // Was Rest, Gateway und Speicher zusammenhaelt.
 //
-// Jeder Client braucht dieselben fuenf Abläufe -- anmelden, Bestand
+// Jeder Client braucht dieselben fuenf Ablaeufe -- anmelden, Bestand
 // laden, Kanal oeffnen, senden, abmelden -- und in jedem waere es
 // derselbe Code. Hier steht er einmal. Die Oberflaeche ruft Methoden und
 // liest den Speicher; sie kennt weder Opcodes noch Endpunkte.
 //
-// Die Ablage ist eingehängt und nicht festgelegt: im Web ist es
+// Die Ablage ist eingehaengt und nicht festgelegt: im Web ist es
 // `localStorage`, in Electron und React Native etwas anderes. Deshalb
 // steht hier kein `window`.
 
@@ -253,10 +253,9 @@ export class Sitzung {
    * Laedt die Mitgliederliste eines Servers **samt den Namen dazu**.
    *
    * Eigener Weg neben [`Sitzung.rollenLaden`], obwohl der die Liste auch
-   * holt: die Mitgliederleiste braucht Namen und keine Rollenverwaltung,
-   * und `rollenLaden` holt zusaetzlich Rollen und die eigenen Rechte, die
-   * beim Oeffnen eines Servers schon dastehen -- drei Abfragen fuer eine
-   * Spalte, die eine braucht.
+   * holt und inzwischen auch die Namen: `rollenLaden` holt zusaetzlich
+   * Rollen und die eigenen Rechte, die beim Oeffnen eines Servers schon
+   * dastehen -- drei Abfragen fuer eine Spalte, die eine braucht.
    *
    * Die Namen gehoeren **hierher** und nicht in die Oberflaeche: ohne sie
    * steht in jeder Zeile eine gekuerzte ID, und wer sie dort nachlaedt,
@@ -291,6 +290,15 @@ export class Sitzung {
    * [`Sitzung.mitgliederLaden`] und nicht im Grundbestand: sie ist bei
    * grossen Servern lang, und wer keine Liste von Leuten aufschlaegt,
    * braucht sie nicht.
+   *
+   * Die Namen kommen mit, aus demselben Grund wie dort: die
+   * Rollenverwaltung zeigt Menschen, und eine gekuerzte ID neben einer
+   * Rollenzuweisung war nie eine Entscheidung, sondern die Folge einer
+   * Behauptung, es gaebe keinen Endpunkt dafuer. Es gibt ihn
+   * (`GET /users/{id}`, hinter `#leuteLaden`). Der Lauf steht **nach**
+   * den drei Abfragen oben und nicht in `Promise.all`: scheitert er,
+   * stehen Rollen und Rechte trotzdem da, und die Liste bleibt bei ihren
+   * gekuerzten IDen.
    */
   async rollenLaden(guildId: Snowflake): Promise<void> {
     const [rollen, leute, meine] = await Promise.all([
@@ -302,6 +310,7 @@ export class Sitzung {
     z.setRollen(guildId, rollen);
     z.setMitglieder(guildId, leute);
     z.setRechte(guildId, meine.permissions);
+    await this.#leuteLaden(leute.map((m) => m.user_id));
   }
 
   /** Legt eine Rolle an. Rechte und Farbe setzt man danach. */

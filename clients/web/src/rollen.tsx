@@ -6,11 +6,7 @@
 // liefe auseinander, und das waere die, auf die sich niemand verlassen
 // darf -- siehe den Kopf von `@rookery/client-core`.
 //
-// Drei Luecken sind Absicht und keine unfertige Arbeit:
-//
-// Fremde Nutzer stehen mit einer gekuerzten ID da, die volle im `title`.
-// Es gibt keinen Endpunkt, der zu einer Nutzer-ID einen Namen liefert,
-// und ein erfundener Name waere schlimmer als die sichtbare Luecke.
+// Zwei Luecken sind Absicht und keine unfertige Arbeit:
 //
 // Die Kanal-Ueberschreibungen lassen sich hier nicht bearbeiten. Der Kern
 // kann es (`ueberschreibungSetzen`, `ueberschreibungLoeschen`), die
@@ -38,6 +34,7 @@ import {
 import { Permission } from "@rookery/proto";
 import { useEffect, useState } from "react";
 
+import { nameVon } from "./gemeinsam";
 import { sitzung, useSpeicher } from "./sitzung";
 
 // Ein Selektor muss bei gleichem Zustand dieselbe Referenz liefern; ein
@@ -108,7 +105,7 @@ export function Rollen({
       <header>
         <h2>Rollen{name === null ? "" : ` — ${name}`}</h2>
         <button className="flach" onClick={onZu}>
-          schliessen
+          schließen
         </button>
       </header>
 
@@ -156,7 +153,7 @@ export function Rollen({
               placeholder="Neue Rolle"
               title={
                 vorschau
-                  ? "Waehrend der Vorschau wird nichts geschrieben."
+                  ? "Während der Vorschau wird nichts geschrieben."
                   : darfVerwalten
                     ? "Name der neuen Rolle"
                     : "Dazu fehlt dir das Recht Rollen verwalten."
@@ -218,13 +215,13 @@ function Vorschaubanner({ gilde, rolle }: { gilde: Snowflake; rolle: string }) {
     <div className="vorschau">
       <p>
         <strong>Vorschau: {rolle}</strong> -- nur lesend. Gerechnet hat der
-        Server; deine eigenen Rechte aendert die Vorschau nicht, und solange
-        sie laeuft, wird hier nichts geschrieben.
+        Server; deine eigenen Rechte ändert die Vorschau nicht, und solange
+        sie läuft, wird hier nichts geschrieben.
       </p>
       <p className="leise">
         {sichtbar.length === 0
           ? "Diese Rolle sieht keinen Kanal."
-          : `Diese Rolle sieht ${sichtbar.length} von ${alle.length} Kanaelen:`}
+          : `Diese Rolle sieht ${sichtbar.length} von ${alle.length} Kanälen:`}
       </p>
       <ul className="kanalvorschau">
         {sichtbar.map((c) => {
@@ -239,8 +236,8 @@ function Vorschaubanner({ gilde, rolle }: { gilde: Snowflake; rolle: string }) {
       </ul>
       {verborgen > 0 ? (
         <p className="leise">
-          {verborgen} Kanaele sieht sie nicht -- dort fehlt ihr "Kanal
-          ansehen", und damit sind alle anderen Rechte in diesen Kanaelen
+          {verborgen} Kanäle sieht sie nicht -- dort fehlt ihr "Kanal
+          ansehen", und damit sind alle anderen Rechte in diesen Kanälen
           wirkungslos.
         </p>
       ) : null}
@@ -287,7 +284,7 @@ function Rollendetail({
   const gesperrt = !darfVerwalten || vorschau || laeuft;
 
   const grund = vorschau
-    ? "Waehrend der Vorschau wird nichts geschrieben."
+    ? "Während der Vorschau wird nichts geschrieben."
     : darfVerwalten
       ? null
       : "Dazu fehlt dir das Recht Rollen verwalten.";
@@ -316,7 +313,7 @@ function Rollendetail({
   // Begruendung -- ein Haken, der zurueckspringt, erklaert nichts.
   const fremdeBits = (alsMenge(rolle.permissions) & ~alsMenge(meine)) !== 0n;
   const fremdGrund =
-    "Diese Rolle traegt Rechte, die du selbst nicht hast. Der Server prueft " +
+    "Diese Rolle trägt Rechte, die du selbst nicht hast. Der Server prüft " +
     "die ganze Menge und lehnt jede Aenderung an ihren Rechten ab.";
 
   return (
@@ -348,7 +345,7 @@ function Rollendetail({
           title={
             istEveryone
               ? everyoneGrund
-              : "0 heisst keine Farbe und nicht Schwarz — darum ein eigener Knopf."
+              : "0 heißt keine Farbe und nicht Schwarz — darum ein eigener Knopf."
           }
           onClick={() => void tun(() => sitzung.rolleAendern(gilde, rolle.id, { color: 0 }))}
         >
@@ -374,10 +371,10 @@ function Rollendetail({
         <button
           className="flach"
           disabled={gesperrt || !kannHoch}
-          title={istEveryone ? everyoneGrund : (grund ?? "Eine Position hoeher")}
+          title={istEveryone ? everyoneGrund : (grund ?? "Eine Position höher")}
           onClick={() => void tun(() => sitzung.rolleVerschieben(gilde, rolle.id, "hoch"))}
         >
-          hoeher
+          höher
         </button>
         <button
           className="flach"
@@ -392,9 +389,9 @@ function Rollendetail({
           disabled={!darfVerwalten || vorschau || laeuft}
           title={
             vorschau
-              ? "Waehrend der Vorschau wird nichts geschrieben."
+              ? "Während der Vorschau wird nichts geschrieben."
               : (grund ??
-                "Zeigt, was diese Rolle duerfte. Gerechnet auf dem Server, nur lesend.")
+                "Zeigt, was diese Rolle dürfte. Gerechnet auf dem Server, nur lesend.")
           }
           onClick={() => void tun(() => sitzung.rollensichtHolen(gilde, rolle.id))}
         >
@@ -403,7 +400,7 @@ function Rollendetail({
         <button
           className="flach gefahr"
           disabled={gesperrt || istEveryone}
-          title={istEveryone ? everyoneGrund : (grund ?? "Rolle loeschen")}
+          title={istEveryone ? everyoneGrund : (grund ?? "Rolle löschen")}
           onClick={() =>
             void tun(async () => {
               await sitzung.rolleLoeschen(gilde, rolle.id);
@@ -411,7 +408,7 @@ function Rollendetail({
             })
           }
         >
-          loeschen
+          löschen
         </button>
       </div>
 
@@ -422,7 +419,7 @@ function Rollendetail({
           zweite Auswertung, und zwar genau die, die sicherheitsrelevant
           ist. */}
       <p className="leise">
-        Rollen ab deiner hoechsten Rolle kannst du nicht anfassen; der Server
+        Rollen ab deiner höchsten Rolle kannst du nicht anfassen; der Server
         lehnt das ab. Die Reihenfolge in der Liste ist die Hierarchie.
       </p>
 
@@ -488,17 +485,16 @@ function Mitgliederliste({
   tun: (lauf: () => Promise<unknown>) => Promise<void>;
 }) {
   const mitglieder = useSpeicher((z) => z.mitglieder[gilde] ?? LEERE_MITGLIEDER);
-  const ich = useSpeicher((z) => z.nutzer);
+  const leute = useSpeicher((z) => z.leute);
   const gesperrt = !darfVerwalten || vorschau || laeuft;
 
   return (
     <section className="mitglieder">
       <h3>Mitglieder</h3>
-      <p className="leise">
-        Fremde Mitglieder stehen mit einer gekuerzten ID da. Es gibt keinen
-        Endpunkt, der zu einer Nutzer-ID einen Namen liefert, und ein
-        erfundener Name waere schlimmer als die Luecke.
-      </p>
+      {/* Kein Hinweis mehr darauf, dass hier gekuerzte IDen stehen: es
+          stehen Namen da. Wer keinen hat oder dessen Abfrage scheiterte,
+          behaelt seine gekuerzte ID -- `nameVon` erfindet nichts, und
+          die volle ID steht weiter im `title`. */}
       <ul>
         {mitglieder.map((m) => {
           const frei = rollen.filter(
@@ -507,9 +503,7 @@ function Mitgliederliste({
           return (
             <li key={m.user_id}>
               <span className="wer" title={m.user_id}>
-                {m.user_id === ich?.id
-                  ? (ich?.display_name ?? "ich")
-                  : `#${m.user_id.slice(-4)}`}
+                {nameVon(leute, m.user_id)}
               </span>
               <span className="chips">
                 <span
@@ -530,7 +524,7 @@ function Mitgliederliste({
                         disabled={gesperrt}
                         title={
                           vorschau
-                            ? "Waehrend der Vorschau wird nichts geschrieben."
+                            ? "Während der Vorschau wird nichts geschrieben."
                             : darfVerwalten
                               ? `${r.name} wegnehmen`
                               : "Dazu fehlt dir das Recht Rollen verwalten."
@@ -552,7 +546,7 @@ function Mitgliederliste({
                 disabled={gesperrt || frei.length === 0}
                 title={
                   vorschau
-                    ? "Waehrend der Vorschau wird nichts geschrieben."
+                    ? "Während der Vorschau wird nichts geschrieben."
                     : darfVerwalten
                       ? "Rolle zuweisen"
                       : "Dazu fehlt dir das Recht Rollen verwalten."

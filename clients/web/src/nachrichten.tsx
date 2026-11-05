@@ -59,7 +59,7 @@ export function Nachrichten() {
         <p className="leise mitte">Noch nichts geschrieben.</p>
       ) : (
         <p className="leise mitte">
-          Die letzten {nachrichten.length} Nachrichten. Weiter zurueck geht
+          Die letzten {nachrichten.length} Nachrichten. Weiter zurück geht
           noch nicht.
         </p>
       )}
@@ -92,11 +92,11 @@ export function Nachrichten() {
                 if (kanal === null) return;
                 tat.fuehren(
                   () => sitzung.pinSetzen(kanal, m.id, !m.pinned),
-                  "nicht geaendert",
+                  "nicht geändert",
                 );
               }}
             >
-              {m.pinned ? "loesen" : "anpinnen"}
+              {m.pinned ? "lösen" : "anpinnen"}
             </button>
             <p>{mitErwaehnungen(m.content, leute)}</p>
           </article>
