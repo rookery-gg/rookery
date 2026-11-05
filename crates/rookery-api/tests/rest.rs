@@ -11,11 +11,12 @@ use rookery_api::AppState;
 use rookery_auth::password::Passwords;
 use rookery_auth::store::{MemorySessionStore, MemoryUserStore};
 use rookery_auth::{Auth, SystemClock};
+use rookery_chat::model::{ATTACHMENTS_MAX, ATTACHMENTS_REQUEST_MAX_BYTES};
 use rookery_chat::store::{
     MemoryBanStore, MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryMessageStore,
     MemoryOverwriteStore, MemoryRelationshipStore, MemoryRoleStore,
 };
-use rookery_chat::{Chat, RecordedEvents, Stores};
+use rookery_chat::{Chat, Permissions, RecordedEvents, Stores};
 use rookery_files::store::FileStore as _;
 use rookery_files::{
     FileKey, FileKind, FilePurpose, Files, MemoryFileStore, StoredFile, UrlSigner,
@@ -51,11 +52,12 @@ fn app_mit_dateien() -> (Router, Arc<Files>) {
 /// Wie [`app_mit_dateien`], gibt aber auch den Speicher **unter** dem
 /// Dienst heraus.
 ///
-/// Dafuer gibt es einen Grund: eine private Datei entsteht heute durch
-/// keinen Zweck — [`FilePurpose`] kennt nur Logo und Banner, und beide sind
-/// oeffentlich. Der erste private Zweck ist der Nachrichtenanhang. Bis
-/// dahin legt ein Test eine private Zeile direkt in den Speicher, und das
-/// ist ehrlicher als ein Zweck, den noch keine Route benutzt.
+/// Dafuer gibt es einen Grund: ein Test des Auslieferns will eine private
+/// Zeile, ohne den Weg ueber eine Hochlade-Route und deren Rechtepruefung
+/// zu gehen. Seit den Anhaengen gaebe es dafuer auch einen Zweck
+/// ([`FilePurpose::Attachment`] liefert nicht oeffentlich aus), aber eine
+/// Zeile direkt im Speicher prueft genau das, was die Auslieferungsroute
+/// entscheidet, und nicht zusaetzlich den halben Nachrichtenpfad.
 fn app_mit_dateispeicher() -> (Router, Arc<Files>, Arc<MemoryFileStore>) {
     let auth = Arc::new(
         Auth::new(
@@ -3704,4 +3706,459 @@ async fn der_beitritt_ueber_die_server_id_ist_weg_und_me_schlaegt_weiter_die_id(
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ── Anhaenge an Nachrichten ──────────────────────────────────────────────
+
+/// Die Begrenzung, mit der die Tests ihre multipart-Koerper bauen.
+///
+/// Fest und nicht gewuerfelt: ein Koerper, den man im Fehlerfall nicht
+/// nachlesen kann, hilft niemandem. Sie enthaelt kein Zeichen, das in den
+/// Nutzlasten dieser Tests vorkommt.
+const GRENZE: &str = "rookerygrenze";
+
+/// Ein Teil eines multipart-Koerpers.
+enum Teil {
+    /// Ein Feld: Name und Text.
+    Feld(&'static str, String),
+    /// Eine Datei: Feldname, Dateiname, Bytes.
+    ///
+    /// Der `Content-Type` des Teils fehlt mit Absicht. Der Server liest ihn
+    /// nicht — die Art kommt aus den magischen Bytes —, und dass er ihn
+    /// nicht braucht, haelt diese Form schon fest.
+    Datei(&'static str, &'static str, Vec<u8>),
+}
+
+/// Baut einen `multipart/form-data`-Koerper von Hand.
+///
+/// Von Hand und nicht mit einer Bibliothek: der Koerper ist die
+/// Schnittstelle, und ein Test, der ihn selbst schreibt, prueft genau das,
+/// was ein Browser schickt. Eine Bibliothek, die ihn baut, und eine, die ihn
+/// liest, koennten sich auf eine Auslegung einigen, die kein Browser teilt.
+fn multipart(teile: Vec<Teil>) -> Vec<u8> {
+    let mut koerper = Vec::new();
+    for teil in teile {
+        koerper.extend_from_slice(format!("--{GRENZE}\r\n").as_bytes());
+        match teil {
+            Teil::Feld(name, wert) => {
+                koerper.extend_from_slice(
+                    format!("content-disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+                );
+                koerper.extend_from_slice(wert.as_bytes());
+            }
+            Teil::Datei(name, dateiname, bytes) => {
+                koerper.extend_from_slice(
+                    format!(
+                        "content-disposition: form-data; name=\"{name}\"; filename=\"{dateiname}\"\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                koerper.extend_from_slice(&bytes);
+            }
+        }
+        koerper.extend_from_slice(b"\r\n");
+    }
+    koerper.extend_from_slice(format!("--{GRENZE}--\r\n").as_bytes());
+    koerper
+}
+
+/// `POST` mit Token und einem multipart-Koerper.
+async fn post_multipart(
+    app: &Router,
+    pfad: &str,
+    token: &str,
+    teile: Vec<Teil>,
+) -> (StatusCode, Value) {
+    anfrage(
+        app,
+        Request::builder()
+            .method("POST")
+            .uri(pfad)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={GRENZE}"),
+            )
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(multipart(teile)))
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn eine_nachricht_mit_anhang_kommt_als_multipart() {
+    let (app, files) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, body) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        vec![
+            Teil::Feld("content", "seht mal".to_owned()),
+            Teil::Feld("nonce", "a-1".to_owned()),
+            Teil::Datei("files", "bild.png", png()),
+            // Ein Feld, das der Server nicht kennt. Es wird still
+            // uebergangen und laesst die Anfrage nicht scheitern: ein
+            // Browser-`FormData` traegt gern eines mehr mit.
+            Teil::Feld("tts", "false".to_owned()),
+        ],
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["content"], "seht mal");
+    assert_eq!(body["nonce"], "a-1");
+    let anhaenge = body["attachments"].as_array().unwrap();
+    assert_eq!(anhaenge.len(), 1, "{body}");
+    let an = &anhaenge[0];
+    assert_eq!(an["filename"], "bild.png");
+    assert_eq!(an["content_type"], "image/png");
+    assert_eq!(an["size"], png().len());
+    assert_eq!(an["file_key"], FileKey::from_content(&png()).to_string());
+    // **Keine Adresse im Koerper.** Sie ist kurzlebig signiert, und der
+    // Client baut sie aus dem Schluessel. Ein Feld `url` hier waere eine
+    // Zusage, die abgelaufen ist, sobald der Client die Nachricht aus
+    // seinem Zwischenspeicher wieder anzeigt.
+    assert!(an.get("url").is_none(), "{an}");
+
+    // Die Bytes liegen im Dateispeicher, und zwar **privat**: ein Anhang
+    // geht nur mit Signatur heraus.
+    let abgelegt = files
+        .fetch(&FileKey::from_content(&png()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!abgelegt.public_delivery);
+
+    // Und ohne Signatur gibt die Auslieferungsroute 404 — denselben Fehler
+    // wie fuer einen Schluessel, den niemand abgelegt hat.
+    let (status, _, _) = get_roh(&app, &format!("/api/v1/files/{}", abgelegt.key), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Der JSON-Pfad bleibt, wie er war, und traegt die leere Liste.
+    let (status, ohne) = post_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        json!({"content": "nur Text"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ohne}");
+    assert_eq!(ohne["attachments"], json!([]));
+}
+
+#[tokio::test]
+async fn eine_nachricht_aus_lauter_anhang_und_ohne_text_geht() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+    let pfad = format!("/api/v1/channels/{kanal_id}/messages");
+
+    // Kein `content`-Teil ueberhaupt: ein Bild ohne Begleittext.
+    let (status, body) = post_multipart(
+        &app,
+        &pfad,
+        &token,
+        vec![Teil::Datei("files", "bild.png", png())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["content"], "");
+    assert_eq!(body["attachments"].as_array().unwrap().len(), 1);
+
+    // Und ohne beides: 400 mit `content` als Feld.
+    let (status, problem) = post_multipart(
+        &app,
+        &pfad,
+        &token,
+        vec![Teil::Feld("content", String::new())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "content");
+}
+
+#[tokio::test]
+async fn eine_html_datei_mit_endung_png_wird_abgelehnt() {
+    // Der Kern der Annahmepruefung: geprueft wird der **Inhalt**, nie die
+    // Endung und nie der `Content-Type`. Wer eine HTML-Datei `bild.png`
+    // nennt, hat damit keine PNG-Datei gemacht — und eine ausgelieferte
+    // HTML-Datei unter unserer Adresse waere fremder Quelltext in unserem
+    // Ursprung.
+    let (app, files) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let dokument = b"<!doctype html><script>alert(1)</script>".to_vec();
+    let (status, problem) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        vec![
+            Teil::Feld("content", "harmlos".to_owned()),
+            Teil::Datei("files", "bild.png", dokument.clone()),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "file", "der Fehler kommt aus `sniff`");
+
+    // Und die Bytes liegen nicht da: abgelehnt heisst nicht gespeichert.
+    assert!(files
+        .fetch(&FileKey::from_content(&dokument))
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn ein_zu_grosser_anhang_gibt_413_als_problem_json() {
+    // Die Grenze gilt zweimal: `DefaultBodyLimit` der Route faengt den
+    // Koerper ueber 50 MiB, bevor eine Zeile gelesen wird, und
+    // `Files::store` prueft die Grenze des Zwecks noch einmal gegen die
+    // wirkliche Laenge. Dieser Test geht durch die **zweite**: eine Datei
+    // ueber 25 MiB, aber ein Koerper unter 50 MiB — also einer, der die
+    // Schicht passiert und im Dienst scheitert.
+    //
+    // Darum ist das hier ein `problem+json` und nicht der nackte 413 von
+    // axum. Der steht als benannte Luecke an den Logo-Routen; diese Route
+    // kommt an ihm vorbei, solange der Koerper die Routengrenze haelt.
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let grenze = FilePurpose::Attachment.max_bytes();
+    let mut zu_gross = png();
+    zu_gross.resize(grenze + 1, 0);
+    assert!(zu_gross.len() < ATTACHMENTS_REQUEST_MAX_BYTES);
+
+    let (status, problem) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        vec![Teil::Datei("files", "riesig.png", zu_gross)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{problem}");
+    assert_eq!(problem["type"], "urn:rookery:error:payload-too-large");
+    assert!(
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .contains(&grenze.to_string()),
+        "{problem}"
+    );
+}
+
+#[tokio::test]
+async fn mehr_als_zehn_anhaenge_gibt_400_bevor_die_bytes_gelesen_sind() {
+    let (app, files) = app_mit_dateien();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    // Elf Teile mit Dateinamen. Die Route zaehlt mit und bricht beim
+    // elften ab, bevor seine Bytes gelesen werden; verbindlich ist die
+    // Pruefung im Dienst, weil ein Aufrufer ohne Router an der Route
+    // vorbeikommt.
+    let teile: Vec<Teil> = (0..=ATTACHMENTS_MAX)
+        .map(|i| {
+            let mut bytes = png();
+            bytes.resize(16 + i, 0);
+            Teil::Datei("files", "bild.png", bytes)
+        })
+        .collect();
+
+    let (status, problem) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        teile,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+    assert_eq!(problem["field"], "attachments");
+
+    // Keine der elf liegt im Speicher: gezaehlt wird vor dem Ablegen.
+    for i in 0..=ATTACHMENTS_MAX {
+        let mut bytes = png();
+        bytes.resize(16 + i, 0);
+        assert!(
+            files
+                .fetch(&FileKey::from_content(&bytes))
+                .await
+                .unwrap()
+                .is_none(),
+            "Anhang {i}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ohne_attach_files_gibt_es_403_und_das_schreiben_bleibt() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &a).await;
+    beitreten(&app, &gilde_id, &a, &b).await;
+
+    // `@everyone` ist die Rolle mit der ID der Gilde; ihr Recht
+    // `attach_files` wird im Kanal entzogen.
+    let (status, _) = put_mit_token_und_koerper(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/permissions/{gilde_id}"),
+        &a,
+        json!({"kind": "role", "allow": "0", "deny": Permissions::ATTACH_FILES.bits().to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let pfad = format!("/api/v1/channels/{kanal_id}/messages");
+    let (status, problem) = post_multipart(
+        &app,
+        &pfad,
+        &b,
+        vec![Teil::Datei("files", "bild.png", png())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert!(problem["detail"].as_str().unwrap().contains("attach_files"));
+
+    // Schreiben darf er weiter. Dass ein `deny` auf `attach_files`
+    // niemandem das Schreiben nimmt, ist der Grund, warum das Recht nur
+    // verlangt wird, wenn die Anfrage Anhaenge traegt.
+    let (status, body) = post_mit_token(&app, &pfad, &b, json!({"content": "nur Text"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Der ganze Weg eines Anhangs: hochladen, Adresse holen, Bytes lesen.
+///
+/// Der Test steht so lang da, weil er die einzige Stelle ist, an der die
+/// drei Teile zusammenkommen — ohne ihn kann jeder einzeln gruen sein und
+/// ein Bild trotzdem nicht laden.
+#[tokio::test]
+async fn ein_anhang_wird_unter_einer_signierten_adresse_ausgeliefert() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, nachricht) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &token,
+        vec![Teil::Datei("files", "bild.png", png())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{nachricht}");
+    let key = nachricht["attachments"][0]["file_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, adresse) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/attachments/{key}"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{adresse}");
+
+    // Die Adresse ist **relativ**: der Server kennt seinen von aussen
+    // sichtbaren Namen nicht verlaesslich.
+    let url = adresse["url"].as_str().unwrap();
+    assert!(url.starts_with(&format!("/files/{key}?")), "{url}");
+    assert!(url.contains("exp="), "{url}");
+    assert!(url.contains("sig="), "{url}");
+    // Der Ablauf liegt in der Zukunft und steht als Zahl im Koerper, damit
+    // der Client ihn nicht aus der Adresse zerlegen muss.
+    let exp = adresse["expires_at_ms"].as_u64().unwrap();
+    assert!(exp > rookery_auth::clock::Clock::now_ms(&rookery_auth::SystemClock));
+
+    // Und mit dieser Adresse kommen die Bytes heraus — ohne Token, denn
+    // ein `<img src>` schickt keinen.
+    let (status, _, bytes) = get_roh(&app, &format!("/api/v1{url}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png());
+}
+
+/// Wer den Kanal nicht sehen darf, bekommt keine Adresse — und zwar `404`.
+///
+/// Die zweite Haelfte des Tests ist die wichtigere: derselbe Schluessel in
+/// einem Kanal, den der Fragende sehen darf, gibt trotzdem `404`, wenn der
+/// Anhang dort nicht haengt. Ohne diese Pruefung waere die Route ein
+/// Dienst, der zu jedem Dateischluessel eine Adresse ausstellt.
+#[tokio::test]
+async fn eine_adresse_gibt_es_nur_fuer_einen_anhang_dieses_kanals() {
+    let app = app();
+    let a = mit_token(&app).await;
+    let b = zweiter_nutzer(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &a).await;
+
+    let (status, nachricht) = post_multipart(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/messages"),
+        &a,
+        vec![Teil::Datei("files", "bild.png", png())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{nachricht}");
+    let key = nachricht["attachments"][0]["file_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // `b` ist nicht im Server. Kein `403`: ein unterscheidbarer Fehler
+    // saete die Auskunft, dass es den Kanal gibt.
+    let (status, problem) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/attachments/{key}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+
+    // `b` hat einen eigenen Server mit einem eigenen Kanal. Der Schluessel
+    // ist derselbe — er koennte dasselbe Bild haben —, der Anhang haengt
+    // dort aber nicht.
+    let (status, gilde) =
+        post_mit_token(&app, "/api/v1/guilds", &b, json!({"name": "Dohlen"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{gilde}");
+    let fremde_gilde = gilde["id"].as_str().unwrap().to_owned();
+    let (status, kanal) = post_mit_token(
+        &app,
+        &format!("/api/v1/guilds/{fremde_gilde}/channels"),
+        &b,
+        json!({"name": "allgemein"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{kanal}");
+    let fremder_kanal = kanal["id"].as_str().unwrap().to_owned();
+
+    let (status, problem) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{fremder_kanal}/attachments/{key}"),
+        &format!("Bearer {b}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+}
+
+/// Ein unbrauchbarer Schluessel gibt `404` und nicht `400`.
+///
+/// Dieselbe Entscheidung wie an der Auslieferungsroute: ein `400` saete
+/// die Auskunft, dass die Zeichenkette die richtige Form hatte.
+#[tokio::test]
+async fn ein_unbrauchbarer_schluessel_gibt_404_und_nicht_400() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (_, kanal_id) = gilde_mit_kanal(&app, &token).await;
+
+    let (status, problem) = get_mit_token(
+        &app,
+        &format!("/api/v1/channels/{kanal_id}/attachments/keinschluessel"),
+        &format!("Bearer {token}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
 }

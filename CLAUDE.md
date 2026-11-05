@@ -122,11 +122,10 @@ nacherzählt. Deutsch. Keine Emoji.
 
 ## Was es noch nicht gibt
 
-Bearbeiten und Löschen von Nachrichten, Reaktionen, Anhänge an
-Nachrichten, Suche, Ungelesen-Zähler, Anwesenheit, Passkeys,
-E-Mail-Bestätigung, Ratelimits, Sprache und Video. Wer eines dieser Themen
-anfasst, prüft zuerst `rookery-docs/docs/09-roadmap.md` — die Reihenfolge
-dort ist begründet.
+Bearbeiten und Löschen von Nachrichten, Reaktionen, Suche,
+Ungelesen-Zähler, Anwesenheit, Passkeys, E-Mail-Bestätigung, Ratelimits,
+Sprache und Video. Wer eines dieser Themen anfasst, prüft zuerst
+`rookery-docs/docs/09-roadmap.md` — die Reihenfolge dort ist begründet.
 
 ## Serververwaltung
 
@@ -231,3 +230,38 @@ niemand daneben etwas Zweites baut:
   Lücke in der Prüfung nicht die Auslieferung mitreißt.
 - Noch nicht da: Aufräumen unreferenzierter Bytes, Kontingent, Ratelimit,
   Virenprüfung, Thumbnails.
+
+## Anhänge an Nachrichten
+
+Es **gibt** sie, und sie sind der erste **private** Dateizweck. Was daran
+anders ist als am Serverlogo, steht hier, damit niemand den Logo-Weg
+kopiert:
+
+- **Eine Anfrage, nicht zwei.** `POST /channels/{id}/messages` nimmt
+  zusätzlich `multipart/form-data`; der JSON-Pfad bleibt unberührt und
+  läuft durch keinen Parser. Erst hochladen und dann die Schlüssel nennen
+  wäre ein zweiter Umlauf — und für jede abgebrochene Nachricht lägen
+  Bytes ohne Verweis in `files`, die niemand aufräumt.
+- **Ein Anhang wird nicht öffentlich ausgeliefert, er wird signiert.**
+  `FilePurpose::Attachment` sagt `public_delivery() == false`, also gibt
+  `GET /files/{key}` ohne `exp` und `sig` ein 404. Die Adresse stellt
+  `GET /channels/{id}/attachments/{key}` aus, und **dort** steht die ganze
+  Rechteprüfung (`Chat::attachment_access`) — eine signierte Adresse ist
+  weitergebbar, die Auslieferungsroute prüft nur die Signatur.
+- **Keine Adresse im Ereignis.** `rookery.v1.Attachment.url` bleibt leer,
+  ebenso `width`, `height`, `duration_ms`, `blurhash`, `waveform`: eine
+  Adresse wäre beim Lesen aus dem Resume-Puffer abgelaufen, und für die
+  Maße gibt es im Annahmepfad keinen Dekoder. `delivery.rs` schreibt sie
+  darum ausgeschrieben leer, statt sie dem `Default` zu überlassen.
+- **Bewacht von `ATTACH_FILES`**, und nur, wenn die Anfrage überhaupt
+  Anhänge trägt — sonst nähme ein `deny` auf `attach_files` jemandem das
+  Schreiben. Geprüft wird in `verlangt`, nicht daneben.
+- **Text darf leer sein, wenn ein Anhang dabei ist.** Die Prüfung steht in
+  `Chat::send_message` und nicht in `normalize_content`.
+- Grenzen: 25 MiB je Datei, 10 Anhänge je Nachricht, 50 MiB je Anfrage.
+  Die 25 MiB sind nicht großzügig, sondern so klein, wie PostgreSQL es
+  verlangt: es wird nicht gestreamt.
+- Noch nicht da: Kontingent, Ratelimit, Aufräumen (`ON DELETE CASCADE`
+  räumt `message_attachments`, die Zeile in `files` bleibt liegen), ein
+  Sammelweg für mehrere Adressen auf einmal, Vorschaubilder und eine
+  Bildbeschreibung.

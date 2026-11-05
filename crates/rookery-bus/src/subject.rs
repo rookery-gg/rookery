@@ -199,6 +199,7 @@ mod tests {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         };
         let s = subject(&Envelope::to_guild(id(3), Event::MessageCreate(m)));
         assert_eq!(s, format!("guild.{}.channel.{}", id(3), id(2)));
@@ -354,6 +355,7 @@ mod tests {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         };
         let s = subject(&Envelope::to_user(id(7), Event::MessageCreate(m)));
         assert_eq!(s, format!("user.{}", id(7)));

@@ -513,7 +513,10 @@ async fn ein_timeout_nimmt_das_schreiben_und_zwar_auf_dem_schreibpfad() {
     let (a, b, gilde) = server_mit_zwei(&chat, &events).await;
     let k = kanal(&chat, gilde.id, a).await;
     while events.next().is_some() {}
-    assert!(chat.send_message(k, b, "hallo", "").await.is_ok());
+    assert!(chat
+        .send_message(k, b, "hallo", "", Vec::new())
+        .await
+        .is_ok());
 
     let weit = auszeit_bis();
     let member = chat.timeout_member(gilde.id, a, b, weit).await.unwrap();
@@ -525,7 +528,10 @@ async fn ein_timeout_nimmt_das_schreiben_und_zwar_auf_dem_schreibpfad() {
         }
     }
 
-    let err = chat.send_message(k, b, "trotzdem", "").await.unwrap_err();
+    let err = chat
+        .send_message(k, b, "trotzdem", "", Vec::new())
+        .await
+        .unwrap_err();
     assert_eq!(err.status().as_u16(), 403, "{err}");
 
     // Lesen bleibt: ein Timeout ist keine Verbannung, und wer nichts mehr
@@ -544,7 +550,10 @@ async fn ein_timeout_nimmt_das_schreiben_und_zwar_auf_dem_schreibpfad() {
     assert_eq!(err.status().as_u16(), 400, "{err}");
     let frei = chat.clear_timeout(gilde.id, a, b).await.unwrap();
     assert_eq!(frei.timeout_until_ms, None);
-    assert!(chat.send_message(k, b, "wieder da", "").await.is_ok());
+    assert!(chat
+        .send_message(k, b, "wieder da", "", Vec::new())
+        .await
+        .is_ok());
 
     // Und aufheben, wo keiner laeuft, ist kein Fehler.
     assert!(chat.clear_timeout(gilde.id, a, b).await.is_ok());

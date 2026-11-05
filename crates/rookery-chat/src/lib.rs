@@ -50,7 +50,17 @@
 //!   einer Einladung vorbei. Was der Verwaltung ausdruecklich fehlt (ein
 //!   Audit-Log, ein IP-Ban, ein Praesenzregister, eine Fassung am
 //!   Regelwerk), steht an [`Chat`].
-//! - **Bearbeiten, Loeschen, Antworten, Anhaenge, Reaktionen,
+//! - **Anhaenge sind da.** Eine Nachricht kann Dateien tragen
+//!   ([`NewAttachment`] hinein, [`Attachment`] heraus); hochgeladen wird
+//!   im selben Zug, in dem die Nachricht entsteht, und bewacht wird das
+//!   von `ATTACH_FILES` -- dem ersten Recht ausserhalb der fuenf, die es
+//!   bisher gab. Die Adresse der Bytes steht **nicht** an der Nachricht:
+//!   ein Anhang ist privat und wird nur unter einer kurzlebig signierten
+//!   Adresse ausgeliefert, die [`Chat::attachment_access`] freigibt. Was
+//!   dabei ausdruecklich fehlt (Kontingent, Ratelimit, Aufraeumen, Masse
+//!   und Vorschaubilder), steht an [`Chat::send_message`] und an der
+//!   REST-Route.
+//! - **Bearbeiten, Loeschen, Antworten, Reaktionen,
 //!   Ungelesen-Zaehler.** Jedes davon ist ein eigener Schritt mit eigener
 //!   Drahtform; `rookery.v1.Message` hat die Felder schon.
 //! - **Pins, Erwaehnungen und Stummschalten** sind da, und alle drei fuer
@@ -103,8 +113,8 @@ mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{
-    mentions_in, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember,
-    Invite, Message, Overwrite, OverwriteKind, Page, Role, RolePatch,
+    mentions_in, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild,
+    GuildMember, Invite, Message, NewAttachment, Overwrite, OverwriteKind, Page, Role, RolePatch,
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 pub use relationship::{Relationship, RelationshipState};

@@ -190,6 +190,51 @@ export interface Message {
   mentions: Snowflake[];
   /** Ob die Nachricht angepinnt ist. */
   pinned: boolean;
+  /**
+   * Die Anhaenge, in der Reihenfolge, in der sie hochgeladen wurden.
+   *
+   * Immer da, leer ist leer -- wie `mentions` und aus demselben Grund: ein
+   * fehlendes Feld waere hier `Attachment[] | undefined`, und jede
+   * Lesestelle traege ein `?? []`.
+   */
+  attachments: Attachment[];
+}
+
+/**
+ * Ein Anhang an einer Nachricht.
+ *
+ * `file_key` und **keine fertige Adresse**: die baut {@link Rest.dateiUrl},
+ * wie beim Serverlogo. Bei einem Anhang kommt ein Grund dazu, der dort
+ * fehlt -- ein Anhang ist privat und wird nur unter einer kurzlebig
+ * signierten Adresse ausgeliefert. Eine Adresse im Nachrichtenkoerper waere
+ * abgelaufen, sobald der Client die Nachricht aus seinem Zwischenspeicher
+ * wieder anzeigt, und im Gateway-Ereignis erst recht: der Resume-Puffer
+ * haelt Ereignisse laenger, als eine Signatur gilt.
+ *
+ * Was hier **fehlt**: `width`, `height`, `duration_ms`, `blurhash`,
+ * `waveform`. Die Felder stehen in `rookery.v1.Attachment`, und der Server
+ * fuellt sie nicht -- jedes davon braeuchte einen Dekoder im Annahmepfad,
+ * und den gibt es nicht. Darum zeigt die Oberflaeche einen Anhang, dessen
+ * Masse sie nicht kennt, als Datei und nicht als Kachel in erfundener
+ * Groesse.
+ */
+export interface Attachment {
+  id: Snowflake;
+  /** Der SHA-256 des Inhalts, hexadezimal und klein. */
+  file_key: string;
+  /** Der Name, den der Hochladende mitgeschickt hat. */
+  filename: string;
+  /** Die vom Server **erkannte** Art, nie die behauptete. */
+  content_type: string;
+  /**
+   * Die Groesse in Bytes.
+   *
+   * Eine Zahl und kein Dezimalstring, anders als jede ID: die Grenze liegt
+   * bei 25 MiB, und das passt mit grossem Abstand in die 2^53 einer
+   * JavaScript-Zahl. Die Regel "IDs sind Strings" gilt fuer IDs, weil die
+   * bis 2^64 gehen.
+   */
+  size: number;
 }
 
 /**
@@ -318,6 +363,28 @@ export const MAX_ICON_BYTES = 2 * 1024 * 1024;
 
 /** Die Grenze fuer ein Serverbanner, gleich der des Servers. */
 export const MAX_BANNER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Die Grenze fuer **einen** Anhang, gleich der des Servers.
+ *
+ * Sie ist hoeher als die eines Banners und trotzdem nicht grosszuegig: die
+ * Bytes liegen serverseitig in PostgreSQL und werden nicht gestreamt. Der
+ * Weg nach oben ist ein Objektspeicher hinter derselben Naht, und der ist
+ * noch nicht gebaut.
+ */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
+/** Wie viele Anhaenge eine Nachricht hoechstens traegt, gleich dem Server. */
+export const MAX_ATTACHMENTS = 10;
+
+/**
+ * Wie viel alle Anhaenge **einer Nachricht** zusammen hoechstens wiegen.
+ *
+ * Nicht zehnmal {@link MAX_ATTACHMENT_BYTES}: der Server liest den ganzen
+ * Koerper in den Arbeitsspeicher, und zehn Dateien mit je 25 MiB waeren
+ * 250 MiB je gleichzeitiger Anfrage.
+ */
+export const MAX_ATTACHMENTS_BYTES = 50 * 1024 * 1024;
 
 // Rollen und Rechte.
 //
@@ -745,6 +812,94 @@ export class Rest {
       content,
       nonce,
     });
+  }
+
+  /**
+   * Schickt eine Nachricht **mit** Anhaengen.
+   *
+   * Eine eigene Methode und kein optionaler vierter Parameter an
+   * {@link Rest.sendMessage}: die beiden gehen verschiedene Wege hinaus --
+   * JSON und `multipart/form-data` --, und das soll am Aufrufort stehen.
+   * Eine Methode, die je nach Argument die Form der Anfrage wechselt, ist
+   * die Stelle, an der jemand ein leeres Array uebergibt und sich fragt,
+   * warum ein Parser laeuft.
+   *
+   * Beides in **einer** Anfrage, nicht erst hochladen und dann die
+   * Schluessel nennen. Die Begruendung steht an der Route des Servers;
+   * kurz: zwei Umlaeufe, und fuer jede abgebrochene Nachricht blieben Bytes
+   * ohne Verweis liegen, die niemand aufraeumt.
+   *
+   * Der `content` darf leer sein, wenn mindestens eine Datei dabei ist --
+   * ein Bild ohne Begleittext ist eine gueltige Nachricht.
+   */
+  async sendMessageWithFiles(
+    channelId: Snowflake,
+    content: string,
+    dateien: readonly File[],
+    nonce: string = neueNonce(),
+  ): Promise<Message> {
+    pruefeAnhaenge(dateien);
+
+    const form = new FormData();
+    form.append("content", content);
+    form.append("nonce", nonce);
+    for (const datei of dateien) {
+      // Immer derselbe Feldname, und die Reihenfolge der Teile ist die
+      // Reihenfolge der Anhaenge. Der Server erkennt einen Anhang daran,
+      // dass ein Teil einen Dateinamen traegt, und nicht am Feldnamen --
+      // eine Nummerierung (`files[0]`) waere eine zweite Quelle fuer die
+      // Reihenfolge.
+      form.append("files", datei, datei.name);
+    }
+
+    // **Kein** `content-type` von Hand: die Begrenzung (`boundary`) steht
+    // darin, und die kennt nur `fetch`. Wer ihn hier setzt, schickt einen
+    // Koerper, den niemand zerlegen kann.
+    return this.#schicken("POST", `/channels/${channelId}/messages`, {
+      daten: form,
+    });
+  }
+
+  /**
+   * Holt die kurzlebig signierte Adresse eines Anhangs.
+   *
+   * Warum das ein Weg zum Server ist und nicht eine Zeichenkette, die der
+   * Client selbst baut: ein Anhang ist **privat**. Die Adresse traegt eine
+   * Signatur, und die kann nur der Server bilden -- er hat das Geheimnis.
+   * Bei einem Serverlogo geht es ohne, weil ein Logo oeffentlich
+   * ausgeliefert wird; `dateiUrl` ist darum fuer Logos richtig und fuer
+   * Anhaenge falsch.
+   *
+   * `url` ist **relativ** zur Wurzel der API, weil der Server seinen von
+   * aussen sichtbaren Namen nicht verlaesslich kennt. Wer sie in ein
+   * `<img src>` schreibt, nimmt {@link Rest.attachmentUrl} -- das haengt
+   * die Basis dieses Clients davor.
+   *
+   * Die Adresse laeuft nach wenigen Minuten ab; `expiresAtMs` sagt, wann.
+   * Wer ein Bild laenger zeigt, als sie gilt, holt sie neu.
+   */
+  async attachmentUrlInfo(
+    channelId: Snowflake,
+    fileKey: string,
+  ): Promise<{ url: string; expiresAtMs: number }> {
+    const body = await this.#ruf<{ url: string; expires_at_ms: number }>(
+      "GET",
+      `/channels/${channelId}/attachments/${encodeURIComponent(fileKey)}`,
+    );
+    return { url: body.url, expiresAtMs: body.expires_at_ms };
+  }
+
+  /**
+   * Wie {@link Rest.attachmentUrlInfo}, gibt aber die fertige, absolute
+   * Adresse zurueck.
+   *
+   * Der Normalfall der Oberflaeche: sie will ein `src`. Wer den Ablauf
+   * braucht -- etwa um die Adresse zwischenzuspeichern --, nimmt
+   * {@link Rest.attachmentUrlInfo}.
+   */
+  async attachmentUrl(channelId: Snowflake, fileKey: string): Promise<string> {
+    const { url } = await this.attachmentUrlInfo(channelId, fileKey);
+    return `${this.#basis}${url}`;
   }
 
   // --- Rollen, Rechte, Ueberschreibungen ---------------------------------
@@ -1257,6 +1412,39 @@ function pruefeGroesse(datei: Blob, grenze: number, was: string): void {
   throw new ClientError(
     `${was} darf höchstens ${alsMiB(grenze)} groß sein, diese Datei hat ${alsMiB(datei.size)}.`,
   );
+}
+
+/**
+ * Prueft Zahl und Groesse der Anhaenge, bevor etwas hinausgeht.
+ *
+ * Dieselbe Begruendung wie bei {@link pruefeGroesse}, und hier wiegt sie
+ * mehr: ein Koerper ueber der Routengrenze wird von axum abgewiesen, und
+ * diese Ablehnung ist **kein** `problem+json` -- die Oberflaeche saehe
+ * "HTTP 413" statt eines Satzes. Dazu erspart die Pruefung hier den Upload,
+ * der ohnehin abgewiesen wird, und bei 50 MiB ueber eine Mobilverbindung ist
+ * das keine Kleinigkeit.
+ *
+ * Sie ersetzt die serverseitige nicht und soll es nicht: wer diesen Client
+ * nicht benutzt, trifft dieselben Grenzen trotzdem.
+ */
+function pruefeAnhaenge(dateien: readonly File[]): void {
+  if (dateien.length === 0) {
+    throw new ClientError("Ohne Datei ist das keine Nachricht mit Anhang.");
+  }
+  if (dateien.length > MAX_ATTACHMENTS) {
+    throw new ClientError(
+      `Höchstens ${MAX_ATTACHMENTS} Anhänge je Nachricht, hier sind es ${dateien.length}.`,
+    );
+  }
+  for (const datei of dateien) {
+    pruefeGroesse(datei, MAX_ATTACHMENT_BYTES, `Die Datei „${datei.name}“`);
+  }
+  const summe = dateien.reduce((n, d) => n + d.size, 0);
+  if (summe > MAX_ATTACHMENTS_BYTES) {
+    throw new ClientError(
+      `Alle Anhänge zusammen dürfen höchstens ${alsMiB(MAX_ATTACHMENTS_BYTES)} groß sein, diese sind ${alsMiB(summe)}.`,
+    );
+  }
 }
 
 function alsMiB(bytes: number): string {

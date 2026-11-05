@@ -15,6 +15,7 @@ import { alsText } from "./rechte";
 import {
   ersterKanal,
   Rest,
+  type Attachment,
   type Channel,
   type CreateGuild,
   type Member,
@@ -30,6 +31,7 @@ import {
 import { erzeugeSpeicher, type Speicher } from "./speicher";
 import {
   OverwriteKind,
+  type Attachment as DrahtAnhang,
   type Channel as DrahtKanal,
   type Dispatch,
   type GuildMember as DrahtMitglied,
@@ -158,17 +160,29 @@ export class Sitzung {
   }
 
   /**
-   * Schickt eine Nachricht in den offenen Kanal.
+   * Schickt eine Nachricht in den offenen Kanal, mit oder ohne Anhaenge.
    *
    * Die Antwort wird eingetragen, obwohl dasselbe gleich als `DISPATCH`
    * kommt. Das ist kein Versehen: ist das Gateway gerade getrennt,
    * waere die eigene Nachricht sonst nicht zu sehen. Entdoppelt wird
    * ueber die ID im Speicher.
+   *
+   * `dateien` ist hier ein optionaler Parameter, obwohl `Rest` zwei
+   * getrennte Methoden hat. Der Unterschied dort ist die **Form der
+   * Anfrage** -- JSON gegen `multipart` --, und die soll am Aufrufort
+   * sichtbar sein. Hier ist der Unterschied keiner mehr: eine Oberflaeche
+   * hat ein Eingabefeld, an dem Dateien haengen koennen oder nicht, und
+   * zwei Methoden zu haben hiesse, jede Aufrufstelle um ein `if` zu
+   * erweitern, das nur die Form der Anfrage betrifft. Die Weiche steht
+   * darum hier und nur hier.
    */
-  async senden(text: string): Promise<void> {
+  async senden(text: string, dateien: readonly File[] = []): Promise<void> {
     const kanal = this.speicher.getState().offen.kanal;
     if (kanal === null) throw new Error("kein Kanal offen");
-    const nachricht = await this.rest.sendMessage(kanal, text);
+    const nachricht =
+      dateien.length > 0
+        ? await this.rest.sendMessageWithFiles(kanal, text, dateien)
+        : await this.rest.sendMessage(kanal, text);
     this.speicher.getState().nachrichtDazu(nachricht);
   }
 
@@ -1172,6 +1186,35 @@ function ausDraht(m: DrahtNachricht): Message {
     // im Zustand waere die Einladung, es an jeder Abfragestelle neu zu
     // zerlegen, und ein `& 1`, das irgendwo `& 2` heissen muesste.
     pinned: (m.flags & FLAG_ANGEPINNT) !== 0,
+    attachments: m.attachments.map(anhangAusDraht),
+  };
+}
+
+/**
+ * Ein Anhang aus der Drahtform.
+ *
+ * `size` wird von `bigint` zu `number`, und das ist hier sicher: die
+ * Grenze liegt bei 25 MiB, also weit unter den 2^53, ab denen eine
+ * JavaScript-Zahl still rundet. Die Regel „IDs sind Zeichenketten" gilt
+ * fuer IDs, weil die bis 2^64 gehen -- `id` geht darum durch
+ * `alsSnowflake`.
+ *
+ * `url` wird **nicht** gelesen, obwohl das Feld auf dem Draht steht: der
+ * Server laesst es leer, weil eine Adresse kurzlebig signiert ist und im
+ * Resume-Puffer altern wuerde. Die Oberflaeche holt sie ueber
+ * `Rest.attachmentUrl`, wenn sie das Bild zeigen will. Dasselbe fuer
+ * `width`, `height`, `durationMs`, `blurhash` und `waveform`: alle 0 bzw.
+ * leer, weil es im Annahmepfad keinen Dekoder gibt. Sie hier zu uebernehmen
+ * hiesse, eine 0 in den Zustand zu schreiben, auf die irgendwann ein
+ * Layout baut.
+ */
+function anhangAusDraht(a: DrahtAnhang): Attachment {
+  return {
+    id: alsSnowflake(a.id),
+    file_key: a.fileKey,
+    filename: a.filename,
+    content_type: a.contentType,
+    size: Number(a.size),
   };
 }
 

@@ -35,14 +35,36 @@ message Attachment {
   string filename = 2;
   string content_type = 3;
   uint64 size = 4;
+  // **Bleiben 0.** Jedes dieser Felder braeuchte einen Dekoder im
+  // Annahmepfad, und der Server hat keinen: er prueft die magischen Bytes
+  // und sonst nichts. Ein Dekoder ist historisch genau die Stelle, an der
+  // die Luecken sassen, und die Begruendung dafuer steht in
+  // rookery-docs/docs/11-datei-uploads.md §11.4. Darum fuellt
+  // `rookery-bus/src/delivery.rs` sie ausgeschrieben mit 0 statt sie dem
+  // Default zu ueberlassen -- ein Feld, das heute leer bliebe, ist sonst
+  // eine Zusage, die niemand einloest.
   uint32 width = 5;
   uint32 height = 6;
   uint32 duration_ms = 7;
-  // Platzhalter fuer progressives Laden.
+  // Platzhalter fuer progressives Laden. Bleibt leer, siehe width.
   string blurhash = 8;
   // Normalisierte Huellkurve einer Sprachnachricht, 0 bis 255 je Stuetzstelle.
+  // Bleibt leer, siehe width.
   bytes waveform = 9;
+  // **Bleibt leer**, und das ist eine Entscheidung und kein Vergessen: seit
+  // Schritt 4.3 ist die Adresse einer privaten Datei kurzlebig signiert
+  // (`exp`, `sig`), und ein Anhang ist privat. Eine in ein Ereignis
+  // gebackene Adresse waere beim Lesen aus dem Resume-Puffer schon
+  // abgelaufen -- der Puffer haelt Ereignisse laenger, als eine Signatur
+  // gilt. Der Client baut die Adresse aus `file_key`, wie er es beim
+  // Serverlogo tut.
   string url = 10;
+  // Der Dateischluessel: der SHA-256 des Inhalts, hexadezimal und klein.
+  //
+  // Das ist, was der Client braucht, um an die Bytes zu kommen -- und
+  // zugleich alles, was wir ihm geben koennen, ohne eine Adresse zu
+  // versprechen, die abgelaufen ist, bevor er sie liest. Siehe `url`.
+  string file_key = 11;
 }
 
 message Embed {
@@ -123,6 +145,10 @@ message Message {
   // Schritt mit den Rollen und Rechten. Ein Feld, das der Dienst heute
   // fuellen wuerde, waere eine Zusage ohne Deckung.
   repeated fixed64 mention_roles = 13;
+  // Die Anhaenge, **in der Reihenfolge, in der sie hochgeladen wurden**.
+  // Die Reihenfolge ist Teil der Zusage: sie steht in
+  // `message_attachments.position` und nicht in der Hoffnung, dass eine
+  // Abfrage ohne ORDER BY schon richtig liefert.
   repeated Attachment attachments = 14;
   repeated Embed embeds = 15;
   repeated Reaction reactions = 16;

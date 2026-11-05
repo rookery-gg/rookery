@@ -10,6 +10,7 @@
 import { entstanden, type Message } from "@rookery/client-core";
 import { useEffect, useRef } from "react";
 
+import { Anhaenge } from "./anhaenge";
 import { mitErwaehnungen, nameVon, useTat } from "./gemeinsam";
 import { sitzung, useSpeicher } from "./sitzung";
 
@@ -98,7 +99,12 @@ export function Nachrichten() {
             >
               {m.pinned ? "lösen" : "anpinnen"}
             </button>
-            <p>{mitErwaehnungen(m.content, leute)}</p>
+            {/* Der Text kann leer sein, wenn Anhaenge dabei sind -- ein
+                Bild ohne Begleittext ist eine gueltige Nachricht. Dann
+                faellt der Absatz weg, statt eine leere Zeile zu
+                hinterlassen. */}
+            {m.content.length > 0 ? <p>{mitErwaehnungen(m.content, leute)}</p> : null}
+            <Anhaenge kanal={kanal} anhaenge={m.attachments} />
           </article>
         );
       })}

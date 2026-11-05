@@ -54,6 +54,44 @@ pub const GROUP_DM_OTHERS_MIN: usize = 2;
 pub const CONTENT_MAX: usize = 4000;
 /// Laengste erlaubte Client-Kennung einer Nachricht.
 pub const NONCE_MAX: usize = 64;
+
+/// Wie viele Anhaenge eine Nachricht hoechstens traegt.
+///
+/// Zehn, und die Grenze ist hier neu: Logo und Banner kommen je einzeln,
+/// eine Nachricht kann beliebig viele Dateien mitbringen. Ohne Deckel waere
+/// eine Anfrage mit tausend winzigen Teilen tausend Zeilen in
+/// `message_attachments` und tausend Hash-Rechnungen, und die
+/// Groessengrenze je Datei faengt das nicht — sie gilt je Datei.
+///
+/// Die Zahl steht im Modell und nicht als Literal im Dienst oder in der
+/// Route: die REST-Schicht nennt sie in ihrer Fehlermeldung, und ein
+/// zweiter Ort fuer dieselbe Zahl ist der Weg, auf dem die beiden
+/// auseinanderlaufen. Dieselbe Begruendung wie bei
+/// [`GROUP_DM_RECIPIENTS_MAX`].
+pub const ATTACHMENTS_MAX: usize = 10;
+
+/// Wie viel alle Anhaenge **einer Anfrage** zusammen hoechstens wiegen.
+///
+/// 50 MiB, also nicht zehnmal die Grenze einer einzelnen Datei
+/// (`FilePurpose::Attachment.max_bytes()`, 25 MiB). Das ist Absicht: die
+/// Bytes liegen beim Annehmen vollstaendig im Arbeitsspeicher des
+/// API-Prozesses, und zehn Dateien mit je 25 MiB waeren 250 MiB je
+/// gleichzeitiger Anfrage. Zwei grosse Dateien oder zehn mittlere sind
+/// das, was diese Anfrage traegt.
+///
+/// Die Grenze gilt **zweimal**, wie bei jeder Hochlade-Route: die Route
+/// setzt sie als `DefaultBodyLimit`, damit ein zu grosser Koerper gar nicht
+/// gelesen wird, und [`crate::Chat::send_message`] prueft die Summe noch
+/// einmal gegen die wirklichen Laengen — ein Aufrufer ohne Router darf
+/// daran nicht vorbeikommen.
+pub const ATTACHMENTS_REQUEST_MAX_BYTES: usize = 50 * 1024 * 1024;
+
+/// Laengster erlaubter Dateiname eines Anhangs, in Zeichen.
+///
+/// 255, weil das die Grenze ist, die jedes gaengige Dateisystem einem
+/// Namen setzt — und der Name ist genau dafuer da: der Client schreibt ihn
+/// in ein `download`-Attribut, und der Browser legt ihn auf die Platte.
+pub const ATTACHMENT_FILENAME_MAX: usize = 255;
 /// Kuerzester erlaubter Rollenname.
 pub const ROLE_NAME_MIN: usize = 1;
 /// Laengster erlaubter Rollenname.
@@ -679,6 +717,78 @@ pub struct RolePatch {
     pub position: Option<i32>,
 }
 
+/// Eine hochzuladende Datei, so wie sie an der Route ankommt.
+///
+/// Der Eingabetyp zu [`Attachment`], und absichtlich ein eigener: hier
+/// stehen die Bytes und ein Name, den der Hochladende bestimmt, und sonst
+/// nichts. Weder ID noch Schluessel noch Medientyp — die entstehen erst in
+/// [`crate::Chat::send_message`], die ID aus dem Generator und die anderen
+/// zwei aus dem Inhalt. Ein gemeinsamer Typ mit [`Attachment`] haette
+/// Felder, die der Aufrufer fuellen *darf*, und damit die Gelegenheit, dem
+/// Server den Medientyp einer Datei zu diktieren — geprueft wird er aber an
+/// den magischen Bytes, nie an einer Behauptung.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAttachment {
+    /// Der Name, den der Hochladende mitschickt. Geht durch
+    /// [`normalize_filename`].
+    pub filename: String,
+    /// Der Inhalt.
+    pub bytes: Vec<u8>,
+}
+
+/// Ein Anhang an einer Nachricht.
+///
+/// Der Verweis geht von hier zur Datei und nicht umgekehrt, wie bei jedem
+/// Upload dieses Projekts: die Bytes liegen unter ihrem SHA-256 in `files`,
+/// und diese Zeile sagt, dass eine Nachricht sie zeigt.
+///
+/// `filename` und `content_type` stehen **hier** und nicht in `files`, und
+/// das ist die Entscheidung dieser Struktur: der Name gehoert dem Anhang und
+/// nicht dem Inhalt. Zwei Nachrichten mit derselben Datei unter
+/// verschiedenen Namen sind eine Zeile in `files` und zwei hier. Der
+/// Medientyp steht aus demselben Grund dabei, obwohl `files` ihn auch
+/// kennt — so kommt eine Anhangliste ohne einen Verbund (JOIN) ueber den
+/// Bytespeicher aus, und ein Lesepfad fuer Anhaenge liest nie die Bytes.
+///
+/// Was hier **fehlt** und in `rookery.v1.Attachment` schon Feldnummern hat:
+/// `width`, `height`, `duration_ms`, `blurhash`, `waveform`. Jedes davon
+/// braeuchte einen Dekoder im Annahmepfad, und den verweigert
+/// `11-datei-uploads.md` §11.4 mit Begruendung — ein Dekoder ist historisch
+/// genau die Stelle, an der die Luecken sassen. Ein Feld, das der Dienst
+/// heute mit 0 fuellen wuerde, waere eine Zusage, die niemand einloest; die
+/// Oberflaeche zeigt darum einen Anhang ohne bekannte Masse als Datei und
+/// nicht als Kachel in erfundener Groesse.
+///
+/// Und es fehlt die **Adresse**. `rookery.v1.Attachment.url` bleibt leer,
+/// weil die Adresse einer privaten Datei kurzlebig signiert ist und ein
+/// Ereignis aus dem Resume-Puffer sie abgelaufen ausliefern wuerde. Der
+/// Client baut sie aus [`Attachment::file_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    /// Eigene Snowflake.
+    ///
+    /// Eine eigene und nicht der Dateischluessel als Kennung: auf dem Draht
+    /// ist `rookery.v1.Attachment.id` eine `fixed64`, und derselbe Inhalt
+    /// darf zweimal in derselben Nachricht haengen (zwei Namen, eine Zeile
+    /// in `files`). Der Schluessel waere dann kein Schluessel.
+    pub id: Snowflake,
+    /// Wo die Bytes liegen: der SHA-256 ihres Inhalts.
+    pub file_key: FileKey,
+    /// Der Name, den der Hochladende mitgeschickt hat.
+    pub filename: String,
+    /// Der **erkannte** Medientyp, aus `rookery_files::sniff` und nie aus
+    /// einer Behauptung des Clients.
+    pub content_type: String,
+    /// Die Groesse in Bytes.
+    ///
+    /// Gespeichert und nicht aus den Bytes gerechnet: eine Anhangliste soll
+    /// „1,2 MiB" sagen koennen, ohne die Datei zu laden. Dass derselbe
+    /// Inhalt in `files` dieselbe Laenge hat, ist dabei kein Widerspruch,
+    /// sondern der Grund, warum die Zahl hier nie falsch werden kann — die
+    /// Bytes unter einem Schluessel aendern sich nicht.
+    pub size: u64,
+}
+
 /// Eine Nachricht in einem Kanal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -723,6 +833,17 @@ pub struct Message {
     /// damit niemand, und niemand fragt danach: die Pin-Liste eines Kanals
     /// kommt wie jede Seite neueste zuerst, also nach der ID der Nachricht.
     pub pinned: bool,
+    /// Die Anhaenge, **in der Reihenfolge, in der sie hochgeladen wurden**.
+    ///
+    /// Leer heisst: keine. Darum `Vec` und nicht `Option<Vec<..>>`, mit
+    /// derselben Begruendung wie bei [`Message::mentions`] — eine leere
+    /// Liste und „keine Liste" wuerden dasselbe bedeuten.
+    ///
+    /// Die Reihenfolge ist eine Zusage und keine Nebenwirkung: sie steht in
+    /// `message_attachments.position`, und der Lesepfad sortiert danach.
+    /// Ohne sie haengte die Abfolge an der Rueckgabeordnung einer Abfrage
+    /// ohne `ORDER BY`, und die ist in PostgreSQL ausdruecklich keine.
+    pub attachments: Vec<Attachment>,
 }
 
 impl Message {
@@ -1301,17 +1422,20 @@ fn normalize_name(raw: &str, min: usize, max: usize) -> Result<String, Error> {
 /// verbindet Emoji-Sequenzen; wer es im Text verbietet, zerlegt jede Familie
 /// in Einzelpersonen.
 ///
+/// **Leer ist erlaubt**, und das war es nicht immer. Hier stand die Pruefung
+/// „darf nicht leer sein" samt dem Hinweis, dass sie wandert, sobald es
+/// Anhaenge gibt. Jetzt gibt es sie: eine Nachricht braucht Text **oder**
+/// mindestens einen Anhang, und diese Funktion sieht nur den Text. Geprueft
+/// wird es darum in [`crate::Chat::send_message`], wo beides zusammen
+/// bekannt ist. Ein `if content.is_empty()` hier **und** dort waeren zwei
+/// Pruefungen fuer eine Regel, und die zweite entscheidet irgendwann
+/// anders.
+///
 /// # Fehler
 ///
 /// [`Error::InvalidArgument`] mit dem Feld `content`.
 pub fn normalize_content(raw: &str) -> Result<String, Error> {
     let content = raw.trim();
-    if content.is_empty() {
-        // Anhaenge und Embeds gibt es noch nicht; sobald es sie gibt, ist
-        // eine Nachricht ohne Text mit Bild erlaubt und diese Pruefung
-        // wandert dorthin, wo beides zusammen bekannt ist.
-        return Err(Error::invalid("content", "darf nicht leer sein"));
-    }
     if content.chars().count() > CONTENT_MAX {
         return Err(Error::invalid(
             "content",
@@ -1319,6 +1443,58 @@ pub fn normalize_content(raw: &str) -> Result<String, Error> {
         ));
     }
     Ok(content.to_owned())
+}
+
+/// Prueft und normalisiert den Dateinamen eines Anhangs.
+///
+/// Der Name kommt vom Hochladenden und wird **nicht** erfunden: ein Anhang
+/// ohne Namen wird abgelehnt und bekommt nicht seinen Dateischluessel als
+/// Beschriftung. Ein 64-Zeichen-Hexwort an einer Datei saehe aus wie ein
+/// Name und waere keiner.
+///
+/// Was geprueft wird und warum:
+///
+/// * **Leer nicht.** Siehe oben.
+/// * **Hoechstens [`ATTACHMENT_FILENAME_MAX`] Zeichen**, in Zeichen und
+///   nicht in Bytes — dieselbe Begruendung wie bei [`normalize_content`].
+/// * **Keine Steuer- und Richtungszeichen.** U+202E dreht die Anzeige des
+///   Namens um; damit sieht `gpj.exe` wie `exe.jpg` aus. Das ist der
+///   klassische Weg, eine Datei als etwas anderes auszugeben, und er faellt
+///   hier und nicht in jeder Oberflaeche einzeln.
+/// * **Kein `/`, kein `\`, kein `..` als ganzer Name.** Der Name ist
+///   **kein** Pfad und wird nirgends einer: die Bytes liegen unter ihrem
+///   Hash, und ausgeliefert wird nach [`Attachment::file_key`]. Die
+///   Pruefung steht trotzdem, weil der Client den Namen in ein
+///   `download`-Attribut schreibt und ein Browser daraus einen Pfad auf der
+///   Platte des Lesers macht. Verworfen: Verzeichnisanteile abschneiden
+///   (`basename`). Das waere stillschweigend ein anderer Name als der
+///   geschickte, und wer `a/b.png` hochlaedt, bekaeme `b.png` ohne zu
+///   erfahren, dass etwas passiert ist.
+///
+/// # Fehler
+///
+/// [`Error::InvalidArgument`] mit dem Feld `filename`.
+pub fn normalize_filename(raw: &str) -> Result<String, Error> {
+    let name = raw.trim();
+    let unbrauchbar = |msg: String| Error::invalid("filename", msg);
+
+    if name.is_empty() {
+        return Err(unbrauchbar("darf nicht leer sein".to_owned()));
+    }
+    if name.chars().count() > ATTACHMENT_FILENAME_MAX {
+        return Err(unbrauchbar(format!(
+            "hoechstens {ATTACHMENT_FILENAME_MAX} Zeichen"
+        )));
+    }
+    if rookery_core::text::has_invisible(name) {
+        return Err(unbrauchbar(
+            "keine Steuer- oder Richtungszeichen".to_owned(),
+        ));
+    }
+    if name.contains('/') || name.contains('\\') || name == ".." || name == "." {
+        return Err(unbrauchbar("ein Dateiname und kein Pfad".to_owned()));
+    }
+    Ok(name.to_owned())
 }
 
 /// Prueft die Client-Kennung einer Nachricht.

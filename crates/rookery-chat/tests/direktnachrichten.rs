@@ -248,7 +248,10 @@ async fn eine_nachricht_im_dm_geht_an_jeden_teilnehmer_und_nie_an_eine_gilde() {
         .unwrap();
     while events.next().is_some() {}
 
-    let m = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     assert_eq!(m.guild_id, None, "eine Nachricht im DM hat keinen Server");
 
     let gesehen = ereignisse(&events, 3);
@@ -272,7 +275,7 @@ async fn eine_nachricht_im_dm_geht_an_jeden_teilnehmer_und_nie_an_eine_gilde() {
     // Und derselbe Kreis, wenn ein anderer schreibt — nicht nur fuer den,
     // der den Kanal angelegt hat.
     let m2 = chat
-        .send_message(kanal.id, b, "auch hallo", "")
+        .send_message(kanal.id, b, "auch hallo", "", Vec::new())
         .await
         .unwrap();
     let gesehen = ereignisse(&events, 3);
@@ -299,7 +302,7 @@ async fn ein_nichtteilnehmer_schreibt_und_liest_im_dm_nicht() {
     while events.next().is_some() {}
 
     for status in [
-        chat.send_message(kanal.id, fremd, "hallo", "")
+        chat.send_message(kanal.id, fremd, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status(),
@@ -573,7 +576,7 @@ async fn verlassen_nimmt_den_teilnehmer_heraus_und_sperrt_ihn_aus() {
     // Fremde auch.
     for status in [
         chat.channel_by_id(kanal.id, c).await.unwrap_err().status(),
-        chat.send_message(kanal.id, c, "hallo", "")
+        chat.send_message(kanal.id, c, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status(),
@@ -602,7 +605,9 @@ async fn der_letzte_der_geht_nimmt_den_kanal_mit() {
         .create_group_dm(a, &[b, c], "Die Kraehen")
         .await
         .unwrap();
-    chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
+    chat.send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     while events.next().is_some() {}
 
     chat.leave_dm(kanal.id, b).await.unwrap();
@@ -759,7 +764,10 @@ async fn eine_nachricht_in_einer_gilde_geht_weiter_an_die_gilde() {
     let kanal = chat.channels(gilde.id, a).await.unwrap()[0].id;
     while events.next().is_some() {}
 
-    let m = chat.send_message(kanal, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     let gesehen = ereignisse(&events, 1);
     assert_eq!(gesehen[0].audience, Audience::Guild(gilde.id));
     assert_eq!(gesehen[0].event, Event::MessageCreate(m));

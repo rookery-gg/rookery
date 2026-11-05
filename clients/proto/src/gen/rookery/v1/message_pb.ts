@@ -10,7 +10,7 @@ import type { Message as Message$1 } from "@bufbuild/protobuf";
  * Describes the file rookery/v1/message.proto.
  */
 export const file_rookery_v1_message: GenFile = /*@__PURE__*/
-  fileDesc("Chhyb29rZXJ5L3YxL21lc3NhZ2UucHJvdG8SCnJvb2tlcnkudjEiswEKCkF0dGFjaG1lbnQSCgoCaWQYASABKAYSEAoIZmlsZW5hbWUYAiABKAkSFAoMY29udGVudF90eXBlGAMgASgJEgwKBHNpemUYBCABKAQSDQoFd2lkdGgYBSABKA0SDgoGaGVpZ2h0GAYgASgNEhMKC2R1cmF0aW9uX21zGAcgASgNEhAKCGJsdXJoYXNoGAggASgJEhAKCHdhdmVmb3JtGAkgASgMEgsKA3VybBgKIAEoCSJ8CgVFbWJlZBIMCgRraW5kGAEgASgJEgsKA3VybBgCIAEoCRINCgV0aXRsZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRINCgVjb2xvchgFIAEoDRIOCgZhdXRob3IYBiABKAkSFQoNdGh1bWJuYWlsX3VybBgHIAEoCSI0CghSZWFjdGlvbhINCgVlbW9qaRgBIAEoCRINCgVjb3VudBgCIAEoDRIKCgJtZRgDIAEoCCJKChBNZXNzYWdlUGluVXBkYXRlEhIKCm1lc3NhZ2VfaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIOCgZwaW5uZWQYAyABKAgilQMKB01lc3NhZ2USCgoCaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIQCghndWlsZF9pZBgDIAEoBhIRCglhdXRob3JfaWQYBCABKAYSJQoEa2luZBgFIAEoDjIXLnJvb2tlcnkudjEuTWVzc2FnZUtpbmQSDwoHY29udGVudBgGIAEoCRINCgVmbGFncxgHIAEoDRIUCgxlZGl0ZWRfYXRfbXMYCCABKAQSEAoIcmVwbHlfdG8YCSABKAYSEQoJdGhyZWFkX2lkGAogASgGEhIKCndlYmhvb2tfaWQYCyABKAYSEAoIbWVudGlvbnMYDCADKAYSFQoNbWVudGlvbl9yb2xlcxgNIAMoBhIrCgthdHRhY2htZW50cxgOIAMoCzIWLnJvb2tlcnkudjEuQXR0YWNobWVudBIhCgZlbWJlZHMYDyADKAsyES5yb29rZXJ5LnYxLkVtYmVkEicKCXJlYWN0aW9ucxgQIAMoCzIULnJvb2tlcnkudjEuUmVhY3Rpb24SDQoFbm9uY2UYESABKAkqqgEKC01lc3NhZ2VLaW5kEhwKGE1FU1NBR0VfS0lORF9VTlNQRUNJRklFRBAAEhgKFE1FU1NBR0VfS0lORF9ERUZBVUxUEAESHAoYTUVTU0FHRV9LSU5EX01FTUJFUl9KT0lOEAISFAoQTUVTU0FHRV9LSU5EX1BJThADEhUKEU1FU1NBR0VfS0lORF9DQUxMEAQSGAoUTUVTU0FHRV9LSU5EX0JSSURHRUQQBSqxAQoLTWVzc2FnZUZsYWcSHAoYTUVTU0FHRV9GTEFHX1VOU1BFQ0lGSUVEEAASFwoTTUVTU0FHRV9GTEFHX1BJTk5FRBABEiAKHE1FU1NBR0VfRkxBR19TVVBQUkVTU19FTUJFRFMQAhIUChBNRVNTQUdFX0ZMQUdfVFRTEAQSFwoTTUVTU0FHRV9GTEFHX0VESVRFRBAIEhoKFk1FU1NBR0VfRkxBR19FUEhFTUVSQUwQEEJnCg5jb20ucm9va2VyeS52MUIMTWVzc2FnZVByb3RvUAGiAgNSWFiqAgpSb29rZXJ5LlYxygIKUm9va2VyeVxWMeICFlJvb2tlcnlcVjFcR1BCTWV0YWRhdGHqAgtSb29rZXJ5OjpWMWIGcHJvdG8z");
+  fileDesc("Chhyb29rZXJ5L3YxL21lc3NhZ2UucHJvdG8SCnJvb2tlcnkudjEixQEKCkF0dGFjaG1lbnQSCgoCaWQYASABKAYSEAoIZmlsZW5hbWUYAiABKAkSFAoMY29udGVudF90eXBlGAMgASgJEgwKBHNpemUYBCABKAQSDQoFd2lkdGgYBSABKA0SDgoGaGVpZ2h0GAYgASgNEhMKC2R1cmF0aW9uX21zGAcgASgNEhAKCGJsdXJoYXNoGAggASgJEhAKCHdhdmVmb3JtGAkgASgMEgsKA3VybBgKIAEoCRIQCghmaWxlX2tleRgLIAEoCSJ8CgVFbWJlZBIMCgRraW5kGAEgASgJEgsKA3VybBgCIAEoCRINCgV0aXRsZRgDIAEoCRITCgtkZXNjcmlwdGlvbhgEIAEoCRINCgVjb2xvchgFIAEoDRIOCgZhdXRob3IYBiABKAkSFQoNdGh1bWJuYWlsX3VybBgHIAEoCSI0CghSZWFjdGlvbhINCgVlbW9qaRgBIAEoCRINCgVjb3VudBgCIAEoDRIKCgJtZRgDIAEoCCJKChBNZXNzYWdlUGluVXBkYXRlEhIKCm1lc3NhZ2VfaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIOCgZwaW5uZWQYAyABKAgilQMKB01lc3NhZ2USCgoCaWQYASABKAYSEgoKY2hhbm5lbF9pZBgCIAEoBhIQCghndWlsZF9pZBgDIAEoBhIRCglhdXRob3JfaWQYBCABKAYSJQoEa2luZBgFIAEoDjIXLnJvb2tlcnkudjEuTWVzc2FnZUtpbmQSDwoHY29udGVudBgGIAEoCRINCgVmbGFncxgHIAEoDRIUCgxlZGl0ZWRfYXRfbXMYCCABKAQSEAoIcmVwbHlfdG8YCSABKAYSEQoJdGhyZWFkX2lkGAogASgGEhIKCndlYmhvb2tfaWQYCyABKAYSEAoIbWVudGlvbnMYDCADKAYSFQoNbWVudGlvbl9yb2xlcxgNIAMoBhIrCgthdHRhY2htZW50cxgOIAMoCzIWLnJvb2tlcnkudjEuQXR0YWNobWVudBIhCgZlbWJlZHMYDyADKAsyES5yb29rZXJ5LnYxLkVtYmVkEicKCXJlYWN0aW9ucxgQIAMoCzIULnJvb2tlcnkudjEuUmVhY3Rpb24SDQoFbm9uY2UYESABKAkqqgEKC01lc3NhZ2VLaW5kEhwKGE1FU1NBR0VfS0lORF9VTlNQRUNJRklFRBAAEhgKFE1FU1NBR0VfS0lORF9ERUZBVUxUEAESHAoYTUVTU0FHRV9LSU5EX01FTUJFUl9KT0lOEAISFAoQTUVTU0FHRV9LSU5EX1BJThADEhUKEU1FU1NBR0VfS0lORF9DQUxMEAQSGAoUTUVTU0FHRV9LSU5EX0JSSURHRUQQBSqxAQoLTWVzc2FnZUZsYWcSHAoYTUVTU0FHRV9GTEFHX1VOU1BFQ0lGSUVEEAASFwoTTUVTU0FHRV9GTEFHX1BJTk5FRBABEiAKHE1FU1NBR0VfRkxBR19TVVBQUkVTU19FTUJFRFMQAhIUChBNRVNTQUdFX0ZMQUdfVFRTEAQSFwoTTUVTU0FHRV9GTEFHX0VESVRFRBAIEhoKFk1FU1NBR0VfRkxBR19FUEhFTUVSQUwQEEJnCg5jb20ucm9va2VyeS52MUIMTWVzc2FnZVByb3RvUAGiAgNSWFiqAgpSb29rZXJ5LlYxygIKUm9va2VyeVxWMeICFlJvb2tlcnlcVjFcR1BCTWV0YWRhdGHqAgtSb29rZXJ5OjpWMWIGcHJvdG8z");
 
 /**
  * @generated from message rookery.v1.Attachment
@@ -37,6 +37,15 @@ export type Attachment = Message$1<"rookery.v1.Attachment"> & {
   size: bigint;
 
   /**
+   * **Bleiben 0.** Jedes dieser Felder braeuchte einen Dekoder im
+   * Annahmepfad, und der Server hat keinen: er prueft die magischen Bytes
+   * und sonst nichts. Ein Dekoder ist historisch genau die Stelle, an der
+   * die Luecken sassen, und die Begruendung dafuer steht in
+   * rookery-docs/docs/11-datei-uploads.md §11.4. Darum fuellt
+   * `rookery-bus/src/delivery.rs` sie ausgeschrieben mit 0 statt sie dem
+   * Default zu ueberlassen -- ein Feld, das heute leer bliebe, ist sonst
+   * eine Zusage, die niemand einloest.
+   *
    * @generated from field: uint32 width = 5;
    */
   width: number;
@@ -52,7 +61,7 @@ export type Attachment = Message$1<"rookery.v1.Attachment"> & {
   durationMs: number;
 
   /**
-   * Platzhalter fuer progressives Laden.
+   * Platzhalter fuer progressives Laden. Bleibt leer, siehe width.
    *
    * @generated from field: string blurhash = 8;
    */
@@ -60,15 +69,35 @@ export type Attachment = Message$1<"rookery.v1.Attachment"> & {
 
   /**
    * Normalisierte Huellkurve einer Sprachnachricht, 0 bis 255 je Stuetzstelle.
+   * Bleibt leer, siehe width.
    *
    * @generated from field: bytes waveform = 9;
    */
   waveform: Uint8Array;
 
   /**
+   * **Bleibt leer**, und das ist eine Entscheidung und kein Vergessen: seit
+   * Schritt 4.3 ist die Adresse einer privaten Datei kurzlebig signiert
+   * (`exp`, `sig`), und ein Anhang ist privat. Eine in ein Ereignis
+   * gebackene Adresse waere beim Lesen aus dem Resume-Puffer schon
+   * abgelaufen -- der Puffer haelt Ereignisse laenger, als eine Signatur
+   * gilt. Der Client baut die Adresse aus `file_key`, wie er es beim
+   * Serverlogo tut.
+   *
    * @generated from field: string url = 10;
    */
   url: string;
+
+  /**
+   * Der Dateischluessel: der SHA-256 des Inhalts, hexadezimal und klein.
+   *
+   * Das ist, was der Client braucht, um an die Bytes zu kommen -- und
+   * zugleich alles, was wir ihm geben koennen, ohne eine Adresse zu
+   * versprechen, die abgelaufen ist, bevor er sie liest. Siehe `url`.
+   *
+   * @generated from field: string file_key = 11;
+   */
+  fileKey: string;
 };
 
 /**
@@ -301,6 +330,11 @@ export type Message = Message$1<"rookery.v1.Message"> & {
   mentionRoles: bigint[];
 
   /**
+   * Die Anhaenge, **in der Reihenfolge, in der sie hochgeladen wurden**.
+   * Die Reihenfolge ist Teil der Zusage: sie steht in
+   * `message_attachments.position` und nicht in der Hoffnung, dass eine
+   * Abfrage ohne ORDER BY schon richtig liefert.
+   *
    * @generated from field: repeated rookery.v1.Attachment attachments = 14;
    */
   attachments: Attachment[];

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use rookery_chat::model::normalize_channel_name;
 use rookery_chat::model::{
-    Page, RolePatch, CONTENT_MAX, GUILD_NAME_MAX, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
+    NewAttachment, Page, RolePatch, ATTACHMENTS_MAX, CONTENT_MAX, GUILD_NAME_MAX,
+    PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
 };
 use rookery_chat::store::{
     BanStore as _, ChannelStore as _, GuildStore as _, MemoryBanStore, MemoryChannelStore,
@@ -253,7 +254,7 @@ async fn ohne_mitgliedschaft_sieht_man_die_gilde_nicht_einmal() {
             .await
             .unwrap_err()
             .status(),
-        chat.send_message(kanal.id, fremd, "hallo", "")
+        chat.send_message(kanal.id, fremd, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status(),
@@ -372,7 +373,7 @@ async fn nachricht_schreiben_und_wiederfinden() {
         .unwrap();
 
     let m = chat
-        .send_message(kanal.id, a, "  hallo Welt  ", "n-1")
+        .send_message(kanal.id, a, "  hallo Welt  ", "n-1", Vec::new())
         .await
         .unwrap();
     assert_eq!(m.content, "hallo Welt");
@@ -402,18 +403,24 @@ async fn dieselbe_kennung_ergibt_keine_zweite_nachricht() {
         .unwrap();
 
     let erst = chat
-        .send_message(kanal.id, a, "hallo", "n-1")
+        .send_message(kanal.id, a, "hallo", "n-1", Vec::new())
         .await
         .unwrap();
     let nochmal = chat
-        .send_message(kanal.id, a, "hallo", "n-1")
+        .send_message(kanal.id, a, "hallo", "n-1", Vec::new())
         .await
         .unwrap();
     assert_eq!(erst.id, nochmal.id);
 
     // Ohne Kennung ist jede Nachricht eine neue, auch bei gleichem Text.
-    let x = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
-    let y = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
+    let x = chat
+        .send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
+    let y = chat
+        .send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
     assert_ne!(x.id, y.id);
 
     assert_eq!(
@@ -436,7 +443,10 @@ async fn unbrauchbarer_text_wird_abgelehnt() {
         .unwrap();
 
     for text in ["", "   ", "\n\t "] {
-        let err = chat.send_message(kanal.id, a, text, "").await.unwrap_err();
+        let err = chat
+            .send_message(kanal.id, a, text, "", Vec::new())
+            .await
+            .unwrap_err();
         assert_eq!(
             err.to_problem().field.as_deref(),
             Some("content"),
@@ -447,10 +457,13 @@ async fn unbrauchbarer_text_wird_abgelehnt() {
     // Gezaehlt werden Zeichen, nicht Bytes: wer kyrillisch schreibt, darf
     // genauso viel schreiben.
     let grenze = "ж".repeat(CONTENT_MAX);
-    assert!(chat.send_message(kanal.id, a, &grenze, "").await.is_ok());
+    assert!(chat
+        .send_message(kanal.id, a, &grenze, "", Vec::new())
+        .await
+        .is_ok());
     let zu_lang = "ж".repeat(CONTENT_MAX + 1);
     assert_eq!(
-        chat.send_message(kanal.id, a, &zu_lang, "")
+        chat.send_message(kanal.id, a, &zu_lang, "", Vec::new())
             .await
             .unwrap_err()
             .to_problem()
@@ -476,7 +489,10 @@ async fn unbrauchbarer_text_wird_abgelehnt() {
         "\u{0023}\u{fe0f}\u{20e3}",                    // Rautezeichen als Keycap
         "\u{1f1e9}\u{1f1ea}",                          // Flagge aus zwei Indikatoren
     ] {
-        let m = chat.send_message(kanal.id, a, folge, "").await.unwrap();
+        let m = chat
+            .send_message(kanal.id, a, folge, "", Vec::new())
+            .await
+            .unwrap();
         assert_eq!(m.content, folge, "{folge:?}");
     }
 }
@@ -494,7 +510,7 @@ async fn blaettern_vorwaerts_und_rueckwaerts() {
     let mut alle = Vec::new();
     for i in 0..10 {
         alle.push(
-            chat.send_message(kanal.id, a, &format!("Nr. {i}"), "")
+            chat.send_message(kanal.id, a, &format!("Nr. {i}"), "", Vec::new())
                 .await
                 .unwrap(),
         );
@@ -597,7 +613,7 @@ async fn null_als_grenze_heisst_der_standard() {
         .await
         .unwrap();
     for i in 0..(PAGE_LIMIT_DEFAULT + 5) {
-        chat.send_message(kanal.id, a, &format!("Nr. {i}"), "")
+        chat.send_message(kanal.id, a, &format!("Nr. {i}"), "", Vec::new())
             .await
             .unwrap();
     }
@@ -618,7 +634,10 @@ async fn jeder_schreibvorgang_erzeugt_sein_ereignis() {
         .await
         .unwrap();
     let mitgliedschaft = chat.join_guild(gilde.id, b, false).await.unwrap();
-    let m = chat.send_message(kanal.id, a, "hallo", "").await.unwrap();
+    let m = chat
+        .send_message(kanal.id, a, "hallo", "", Vec::new())
+        .await
+        .unwrap();
 
     // Eine neue Gilde geht an ihren Besitzer; er hat zu diesem Zeitpunkt
     // noch keine Verbindung, die sie kennt.
@@ -799,7 +818,7 @@ async fn ein_kanal_ohne_view_channel_fehlt_in_der_liste_und_gibt_404() {
             .await
             .unwrap_err()
             .status(),
-        chat.send_message(geheim.id, b, "hallo", "")
+        chat.send_message(geheim.id, b, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status(),
@@ -882,7 +901,7 @@ async fn ohne_send_messages_gibt_es_403_und_nicht_404() {
     .unwrap();
 
     let err = chat
-        .send_message(kanal.id, b, "hallo", "")
+        .send_message(kanal.id, b, "hallo", "", Vec::new())
         .await
         .unwrap_err();
     assert_eq!(err.status().as_u16(), 403, "{err}");
@@ -900,7 +919,10 @@ async fn ohne_send_messages_gibt_es_403_und_nicht_404() {
     )
     .await
     .unwrap();
-    assert!(chat.send_message(kanal.id, b, "hallo", "").await.is_ok());
+    assert!(chat
+        .send_message(kanal.id, b, "hallo", "", Vec::new())
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -1602,7 +1624,7 @@ async fn ein_nichtteilnehmer_sieht_einen_kanal_ohne_server_nicht_einmal() {
             .await
             .unwrap_err()
             .status(),
-        chat.send_message(kanal, fremd, "hallo", "")
+        chat.send_message(kanal, fremd, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status(),
@@ -1632,6 +1654,7 @@ async fn ein_teilnehmer_kommt_an_den_kanal_und_an_seine_nachrichten() {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -2336,7 +2359,10 @@ async fn eine_auszeit_wirkt_auf_dem_schreibpfad_und_nicht_nur_in_der_anzeige() {
         .await
         .unwrap();
     chat.join_guild(gilde.id, b, false).await.unwrap();
-    assert!(chat.send_message(kanal.id, b, "hallo", "").await.is_ok());
+    assert!(chat
+        .send_message(kanal.id, b, "hallo", "", Vec::new())
+        .await
+        .is_ok());
 
     // Die Uhr des Dienstes ist die Systemuhr; damit die Auszeit laeuft,
     // reicht ein Zeitpunkt weit in der Zukunft. Gesetzt wird direkt im
@@ -2346,7 +2372,7 @@ async fn eine_auszeit_wirkt_auf_dem_schreibpfad_und_nicht_nur_in_der_anzeige() {
     guilds.set_timeout(gilde.id, b, Some(weit)).await.unwrap();
 
     let err = chat
-        .send_message(kanal.id, b, "trotzdem", "")
+        .send_message(kanal.id, b, "trotzdem", "", Vec::new())
         .await
         .unwrap_err();
     assert_eq!(err.status().as_u16(), 403, "{err}");
@@ -2372,7 +2398,7 @@ async fn eine_auszeit_wirkt_auf_dem_schreibpfad_und_nicht_nur_in_der_anzeige() {
     // ein Hintergrundlauf zuruecksetzen muesste.
     guilds.set_timeout(gilde.id, b, Some(1)).await.unwrap();
     assert!(chat
-        .send_message(kanal.id, b, "wieder da", "")
+        .send_message(kanal.id, b, "wieder da", "", Vec::new())
         .await
         .is_ok());
 
@@ -2381,7 +2407,7 @@ async fn eine_auszeit_wirkt_auf_dem_schreibpfad_und_nicht_nur_in_der_anzeige() {
     // sich nicht selbst.
     guilds.set_timeout(gilde.id, a, Some(weit)).await.unwrap();
     assert!(chat
-        .send_message(kanal.id, a, "als Inhaber", "")
+        .send_message(kanal.id, a, "als Inhaber", "", Vec::new())
         .await
         .is_ok());
 }
@@ -2421,4 +2447,454 @@ async fn wer_geht_wird_an_die_gilde_und_an_sich_selbst_verteilt() {
     let err = chat.leave_guild(gilde.id, a).await.unwrap_err();
     assert_eq!(err.status().as_u16(), 404, "{err}");
     assert!(events.is_empty());
+}
+
+// ── Anhaenge ─────────────────────────────────────────────────────────────
+
+/// Ein Anhang mit diesem Namen und einem gueltigen PNG dahinter.
+fn anhang(name: &str) -> NewAttachment {
+    NewAttachment {
+        filename: name.to_owned(),
+        bytes: png(),
+    }
+}
+
+/// Gilde, Kanal und ein zweiter Nutzer darin — der Aufbau, den jeder
+/// Rechtetest der Anhaenge braucht.
+async fn gilde_mit_zweitem(chat: &Chat, a: Snowflake, b: Snowflake) -> (Guild, Channel) {
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap();
+    (gilde, kanal)
+}
+
+/// Gilde und Textkanal eines einzelnen Nutzers.
+async fn eigener_kanal(chat: &Chat, a: Snowflake) -> Channel {
+    let gilde = chat.create_guild(a, "Die Kraehen", "", None).await.unwrap();
+    chat.create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ein_anhang_traegt_schluessel_art_und_groesse() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    let m = chat
+        .send_message(kanal.id, a, "seht mal", "", vec![anhang("  bild.png  ")])
+        .await
+        .unwrap();
+
+    assert_eq!(m.attachments.len(), 1);
+    let an = &m.attachments[0];
+    assert_eq!(an.file_key, FileKey::from_content(&png()));
+    assert_eq!(an.filename, "bild.png", "der Rand wird abgeschnitten");
+    // Der Medientyp kommt aus der **Erkennung** und nicht aus einer
+    // Behauptung: `NewAttachment` hat gar kein Feld dafuer, und das ist der
+    // Grund, warum es keines hat.
+    assert_eq!(an.content_type, "image/png");
+    assert_eq!(an.size, png().len() as u64);
+    // Eine eigene Snowflake und nicht die der Nachricht.
+    assert_ne!(an.id, m.id);
+
+    // Und wiedergelesen steht dasselbe da.
+    let seite = chat.messages(kanal.id, a, Page::newest(10)).await.unwrap();
+    assert_eq!(seite, vec![m]);
+}
+
+#[tokio::test]
+async fn die_reihenfolge_der_anhaenge_bleibt() {
+    // Sie ist eine Zusage und keine Nebenwirkung: der Client zeigt die
+    // Bilder in dieser Folge, und wer zwei hochlaedt, meint oft das erste
+    // als das wichtige.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    let namen = ["eins.png", "zwei.png", "drei.png"];
+    let m = chat
+        .send_message(
+            kanal.id,
+            a,
+            "",
+            "",
+            namen.iter().map(|n| anhang(n)).collect(),
+        )
+        .await
+        .unwrap();
+
+    let gelesen: Vec<&str> = m.attachments.iter().map(|a| a.filename.as_str()).collect();
+    assert_eq!(gelesen, namen);
+
+    // Dreimal dieselben Bytes, dreimal derselbe Schluessel — und trotzdem
+    // drei Anhaenge. Genau darum ist die ID eine eigene und nicht der
+    // Schluessel.
+    assert!(m
+        .attachments
+        .iter()
+        .all(|an| an.file_key == FileKey::from_content(&png())));
+}
+
+#[tokio::test]
+async fn ohne_attach_files_gibt_es_403_und_nur_fuer_anhaenge() {
+    // Die Handlung, die `ATTACH_FILES` bewacht. Bis zu diesem Schritt war
+    // das Bit definiert und wurde von niemandem geprueft.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let (gilde, kanal) = gilde_mit_zweitem(&chat, a, b).await;
+
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::ATTACH_FILES,
+    )
+    .await
+    .unwrap();
+
+    let err = chat
+        .send_message(kanal.id, b, "seht mal", "", vec![anhang("bild.png")])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+    assert!(err.to_string().contains("attach_files"), "{err}");
+
+    // **Der Kern der Sache:** derselbe Nutzer schreibt weiter, solange er
+    // nichts anhaengt. Stuende `ATTACH_FILES` immer in der verlangten
+    // Menge, naehme dieses `deny` ihm das Schreiben ueberhaupt — und die
+    // Fehlermeldung nannte dann ein Recht, das mit seiner Nachricht nichts
+    // zu tun hat.
+    assert!(chat
+        .send_message(kanal.id, b, "nur Text", "", Vec::new())
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn ohne_view_channel_bleibt_es_404_auch_mit_anhang() {
+    // Die Reihenfolge in `verlangt` entscheidet: wer den Kanal nicht sehen
+    // darf, bekommt `404` und nicht `403` auf `attach_files`. Sonst saehe
+    // er am Fehler, dass der Kanal existiert — genau die Auskunft, gegen
+    // die die Regel „404 statt 403" gebaut ist.
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let (gilde, kanal) = gilde_mit_zweitem(&chat, a, b).await;
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::VIEW_CHANNEL.union(Permissions::ATTACH_FILES),
+    )
+    .await
+    .unwrap();
+
+    let err = chat
+        .send_message(kanal.id, b, "seht mal", "", vec![anhang("bild.png")])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+}
+
+#[tokio::test]
+async fn eine_abgewiesene_anfrage_legt_keine_datei_ab() {
+    // Erst pruefen, dann annehmen — dieselbe Reihenfolge wie beim
+    // Serverlogo und aus demselben Grund: umgekehrt koennte ein Fremder die
+    // Tabelle `files` fuellen, obwohl er in diesen Kanal nie schreiben
+    // darf, und aufgeraeumt wird nichts.
+    let ((chat, _), dateien) = chat_mit_dateien();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let (gilde, kanal) = gilde_mit_zweitem(&chat, a, b).await;
+    chat.set_overwrite(
+        kanal.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::ATTACH_FILES,
+    )
+    .await
+    .unwrap();
+
+    chat.send_message(kanal.id, b, "", "", vec![anhang("bild.png")])
+        .await
+        .unwrap_err();
+    assert!(
+        dateien
+            .by_key(&FileKey::from_content(&png()))
+            .await
+            .unwrap()
+            .is_none(),
+        "die Bytes duerfen nicht liegen bleiben"
+    );
+
+    // Und auch nicht die ersten zehn, wenn die elfte die Anfrage ablehnt:
+    // die Zahl wird vor dem Ablegen geprueft.
+    let viele: Vec<NewAttachment> = (0..=ATTACHMENTS_MAX)
+        .map(|i| NewAttachment {
+            filename: format!("bild{i}.png"),
+            bytes: png_mit_groesse(16 + i),
+        })
+        .collect();
+    chat.send_message(kanal.id, a, "", "", viele.clone())
+        .await
+        .unwrap_err();
+    for neu in &viele {
+        assert!(
+            dateien
+                .by_key(&FileKey::from_content(&neu.bytes))
+                .await
+                .unwrap()
+                .is_none(),
+            "{}",
+            neu.filename
+        );
+    }
+}
+
+#[tokio::test]
+async fn leerer_text_braucht_einen_anhang() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    // Mit Anhang: erlaubt. Ein Bild ohne Begleittext ist eine gueltige
+    // Nachricht, und bis zu diesem Schritt war sie es nicht — die Pruefung
+    // stand in `normalize_content`, wo nur der Text bekannt ist.
+    let m = chat
+        .send_message(kanal.id, a, "   ", "", vec![anhang("bild.png")])
+        .await
+        .unwrap();
+    assert_eq!(m.content, "");
+    assert_eq!(m.attachments.len(), 1);
+
+    // Ohne beides: 400, und das Feld ist `content`.
+    for text in ["", "   ", "\n\t "] {
+        let err = chat
+            .send_message(kanal.id, a, text, "", Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{text:?}");
+        assert_eq!(
+            err.to_problem().field.as_deref(),
+            Some("content"),
+            "{text:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mehr_als_zehn_anhaenge_werden_abgelehnt() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    let bauen = |n: usize| -> Vec<NewAttachment> {
+        (0..n)
+            .map(|i| NewAttachment {
+                filename: format!("bild{i}.png"),
+                // Verschiedene Groessen, also verschiedene Schluessel: mit
+                // identischen Bytes waeren es zehn Anhaenge auf einer Zeile
+                // in `files`, und der Test saehe nicht, ob die Zahl der
+                // Anhaenge oder die der Dateien begrenzt wird.
+                bytes: png_mit_groesse(16 + i),
+            })
+            .collect()
+    };
+
+    // Genau an der Grenze geht es noch.
+    let m = chat
+        .send_message(kanal.id, a, "", "", bauen(ATTACHMENTS_MAX))
+        .await
+        .unwrap();
+    assert_eq!(m.attachments.len(), ATTACHMENTS_MAX);
+
+    let err = chat
+        .send_message(kanal.id, a, "", "", bauen(ATTACHMENTS_MAX + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(err.to_problem().field.as_deref(), Some("attachments"));
+}
+
+#[tokio::test]
+async fn ein_unbrauchbarer_dateiname_wird_abgelehnt() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    for name in [
+        // Leer: ein Anhang ohne Namen bekommt **nicht** seinen
+        // Dateischluessel als Beschriftung. Ein 64-Zeichen-Hexwort saehe
+        // wie ein Name aus und waere keiner.
+        "",
+        "   ",
+        // Ein Pfad ist kein Name. Der Client schreibt ihn in ein
+        // `download`-Attribut, und daraus macht ein Browser einen Pfad auf
+        // der Platte des Lesers.
+        "../etc/passwd",
+        "ordner\\bild.png",
+        "..",
+        // U+202E dreht die Anzeige um: damit sieht `gpj.exe` wie `exe.jpg`
+        // aus.
+        "harmlos\u{202E}gpj.exe",
+    ] {
+        let err = chat
+            .send_message(
+                kanal.id,
+                a,
+                "hallo",
+                "",
+                vec![NewAttachment {
+                    filename: name.to_owned(),
+                    bytes: png(),
+                }],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status().as_u16(), 400, "{name:?}");
+        assert_eq!(
+            err.to_problem().field.as_deref(),
+            Some("filename"),
+            "{name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn eine_zu_grosse_datei_und_eine_zu_grosse_anfrage_sind_413() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let kanal = eigener_kanal(&chat, a).await;
+
+    // Je Datei: die Grenze des Zwecks.
+    let grenze = FilePurpose::Attachment.max_bytes();
+    let err = chat
+        .send_message(
+            kanal.id,
+            a,
+            "",
+            "",
+            vec![NewAttachment {
+                filename: "riesig.png".to_owned(),
+                bytes: png_mit_groesse(grenze + 1),
+            }],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 413, "{err}");
+
+    // Je Anfrage: die Summe. Drei Dateien, jede unter ihrer eigenen Grenze,
+    // zusammen darueber — das ist der Fall, den die Grenze je Datei nicht
+    // faengt. Geprueft wird sie **vor** dem Ablegen, also kostet dieser
+    // Test keine drei Hashes ueber 20 MiB.
+    let summe: Vec<NewAttachment> = (0..3)
+        .map(|i| NewAttachment {
+            filename: format!("gross{i}.png"),
+            bytes: png_mit_groesse(20 * 1024 * 1024 + i),
+        })
+        .collect();
+    assert!(
+        summe.iter().all(|an| an.bytes.len() <= grenze),
+        "jede einzelne bleibt unter der Grenze je Datei"
+    );
+    let err = chat
+        .send_message(kanal.id, a, "", "", summe)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 413, "{err}");
+}
+
+#[tokio::test]
+async fn in_einer_direktnachricht_darf_jeder_teilnehmer_anhaengen() {
+    // `Permissions::OHNE_SERVER` traegt `ATTACH_FILES`, und das ist eine
+    // Entscheidung: ein Kanal ohne Server hat keine Rollen, an denen eine
+    // Rechnung ansetzen koennte, also gibt es dort nichts, was einem
+    // Teilnehmer das Anhaengen nehmen koennte. Wer zu zweit schreibt, darf
+    // ein Bild schicken.
+    assert!(Permissions::OHNE_SERVER.contains(Permissions::ATTACH_FILES));
+
+    let (chat, _, kanaele, _, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let kanal = dm(nutzer(900), &[a, b]);
+    kanaele.insert(kanal.clone()).await.unwrap();
+
+    let m = chat
+        .send_message(kanal.id, b, "", "", vec![anhang("bild.png")])
+        .await
+        .unwrap();
+    assert_eq!(m.attachments.len(), 1);
+    assert_eq!(m.guild_id, None);
+
+    // Und beide Teilnehmer kommen an die Adresse. Dass das hier mitgeprueft
+    // wird, hat einen Grund: `attachment_access` geht durch `kanalzugang`,
+    // und der beantwortet fuer einen Kanal ohne Server eine **andere**
+    // Frage als fuer einen Server-Kanal — Teilnahme statt Mitgliedschaft
+    // samt Rollen.
+    let key = &m.attachments[0].file_key;
+    chat.attachment_access(kanal.id, key, a).await.unwrap();
+    chat.attachment_access(kanal.id, key, b).await.unwrap();
+
+    // Ein Dritter nicht, und zwar mit 404: dass es diesen Kanal gibt, ist
+    // selbst die Auskunft, die zurueckgehalten wird.
+    let fehler = chat
+        .attachment_access(kanal.id, key, nutzer(3))
+        .await
+        .unwrap_err();
+    assert_eq!(fehler.status().as_u16(), 404, "{fehler}");
+}
+
+#[tokio::test]
+async fn eine_adresse_gibt_es_nur_fuer_einen_anhang_dieses_kanals() {
+    // Die Pruefung, die verhindert, dass die Route zu jedem beliebigen
+    // Dateischluessel eine Adresse ausstellt. Weil der Schluessel der
+    // Inhalt ist, kann sich jeder den Schluessel eines Bildes bilden, das
+    // er anderswo gesehen hat.
+    let (chat, _) = chat();
+    let inhaber = nutzer(1);
+    let gilde = chat
+        .create_guild(inhaber, "Die Kraehen", "", None)
+        .await
+        .unwrap();
+    let kanal = chat
+        .create_channel(gilde.id, inhaber, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap();
+    let zweiter = chat
+        .create_channel(gilde.id, inhaber, ChannelKind::Text, &attrs("bilder", 1))
+        .await
+        .unwrap();
+
+    let m = chat
+        .send_message(kanal.id, inhaber, "", "", vec![anhang("bild.png")])
+        .await
+        .unwrap();
+    let key = &m.attachments[0].file_key;
+
+    chat.attachment_access(kanal.id, key, inhaber)
+        .await
+        .unwrap();
+
+    // Derselbe Schluessel, derselbe Nutzer, ein Kanal, den er sehen darf —
+    // und trotzdem 404, weil der Anhang dort nicht haengt.
+    let fehler = chat
+        .attachment_access(zweiter.id, key, inhaber)
+        .await
+        .unwrap_err();
+    assert_eq!(fehler.status().as_u16(), 404, "{fehler}");
 }

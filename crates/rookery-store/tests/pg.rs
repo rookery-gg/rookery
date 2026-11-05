@@ -23,7 +23,7 @@ use rookery_chat::store::{
     OverwriteStore as _, RelationshipStore as _, RoleStore as _,
 };
 use rookery_chat::{
-    Ban, Channel, ChannelAttrs, ChannelKind, Chat, Guild, Invite, Message, Overwrite,
+    Attachment, Ban, Channel, ChannelAttrs, ChannelKind, Chat, Guild, Invite, Message, Overwrite,
     OverwriteKind, Permissions, RecordedEvents, RelationshipState, Role, Stores,
 };
 use rookery_files::model::{FileKey, FileKind, StoredFile};
@@ -831,6 +831,7 @@ async fn nachricht_ueberlebt_den_weg_durch_die_datenbank() {
         nonce: "n-1".to_owned(),
         mentions: Vec::new(),
         pinned: false,
+        attachments: Vec::new(),
     };
     assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
     assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
@@ -901,6 +902,7 @@ async fn dieselbe_kennung_ergibt_in_postgres_keine_zweite_nachricht() {
         nonce: "n-1".to_owned(),
         mentions: Vec::new(),
         pinned: false,
+        attachments: Vec::new(),
     };
     let erst = messages.insert(vorlage.clone()).await.unwrap();
 
@@ -1012,6 +1014,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         };
         messages.insert(m.clone()).await.unwrap();
         alle.push(m);
@@ -1027,6 +1030,7 @@ async fn blaettern_laeuft_ueber_den_index_in_beide_richtungen() {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1138,6 +1142,7 @@ async fn eine_geloeschte_gilde_nimmt_kanaele_und_nachrichten_mit() {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -1184,7 +1189,7 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
 
     // Wer nicht Mitglied ist, sieht den Kanal nicht einmal.
     assert_eq!(
-        chat.send_message(kanal.id, b, "hallo", "")
+        chat.send_message(kanal.id, b, "hallo", "", Vec::new())
             .await
             .unwrap_err()
             .status()
@@ -1196,11 +1201,11 @@ async fn der_ganze_weg_einer_nachricht_gegen_postgres() {
     assert_eq!(chat.guilds_of(b).await.unwrap(), vec![gilde.id]);
 
     let von_a = chat
-        .send_message(kanal.id, a, "hallo?", "a-1")
+        .send_message(kanal.id, a, "hallo?", "a-1", Vec::new())
         .await
         .unwrap();
     let von_b = chat
-        .send_message(kanal.id, b, "ja, da!", "b-1")
+        .send_message(kanal.id, b, "ja, da!", "b-1", Vec::new())
         .await
         .unwrap();
 
@@ -1637,6 +1642,7 @@ async fn ein_kanal_ohne_server_und_seine_teilnehmer() {
             nonce: String::new(),
             mentions: Vec::new(),
             pinned: false,
+            attachments: Vec::new(),
         })
         .await
         .unwrap();
@@ -2144,6 +2150,7 @@ async fn erwaehnungen_und_der_pin_ueberleben_den_weg_durch_die_datenbank() {
         // faellt es hier auf.
         mentions: vec![erwaehnt_b, erwaehnt_a],
         pinned: false,
+        attachments: Vec::new(),
     };
     assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
     assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
@@ -3196,6 +3203,254 @@ async fn einladungen_in_postgres() {
     // es nicht mehr gibt, waere ein Code, der ins Leere fuehrt.
     guilds.delete(gilde_id).await.unwrap();
     assert!(invites.for_guild(gilde_id).await.unwrap().is_empty());
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn anhaenge_gehen_mit_der_nachricht_und_bleiben_in_ihrer_reihenfolge() {
+    let db = db!("anhaenge");
+    let g = ids();
+    let autor = db.nutzer_anlegen(&g, "kraehe").await;
+    let gilde_id = g.next_id();
+    db.guilds()
+        .insert(Guild {
+            id: gilde_id,
+            name: "Die Kraehen".to_owned(),
+            owner_id: autor,
+            description: String::new(),
+            icon: None,
+            banner: None,
+            rules: String::new(),
+        })
+        .await
+        .unwrap();
+    let kanal_id = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: kanal_id,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "allgemein".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    // Die Bytes zuerst: `message_attachments.file_key` verweist auf
+    // `files(key)`, und ohne die Zeile dort scheitert der Fremdschluessel.
+    // Das ist die Richtung des Verweises, und dieser Test haelt sie fest.
+    let dateien = db.files();
+    let mut schluessel = Vec::new();
+    for i in 0..3_u8 {
+        let bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, i];
+        let key = FileKey::from_content(&bytes);
+        dateien
+            .put(StoredFile {
+                key: key.clone(),
+                kind: FileKind::Png,
+                bytes,
+                public_delivery: false,
+            })
+            .await
+            .unwrap();
+        schluessel.push(key);
+    }
+
+    let messages = db.messages();
+    let anhaenge: Vec<Attachment> = schluessel
+        .iter()
+        .enumerate()
+        .map(|(i, key)| Attachment {
+            id: g.next_id(),
+            file_key: key.clone(),
+            // Verschiedene Namen auf verschiedenen Dateien — und weiter
+            // unten derselbe Name auf derselben Datei zweimal, weil genau
+            // das der Grund ist, warum `filename` hier und nicht in `files`
+            // steht.
+            filename: format!("bild{i}.png"),
+            content_type: "image/png".to_owned(),
+            size: 9,
+        })
+        .collect();
+
+    let m = Message {
+        id: g.next_id(),
+        channel_id: kanal_id,
+        guild_id: Some(gilde_id),
+        author_id: autor,
+        // Leer, und das ist der Fall, den es ohne Anhaenge nicht gab: eine
+        // Nachricht ohne Text ist gueltig, wenn ein Anhang dabei ist.
+        content: String::new(),
+        nonce: "n-1".to_owned(),
+        mentions: Vec::new(),
+        pinned: false,
+        attachments: anhaenge.clone(),
+    };
+    assert_eq!(messages.insert(m.clone()).await.unwrap(), m);
+
+    // Jeder Lesepfad traegt sie, und zwar vollstaendig: `by_id`, die Seite
+    // und — weiter unten — die Pin-Liste und das `RETURNING` des Pinnens.
+    assert_eq!(messages.by_id(m.id).await.unwrap(), Some(m.clone()));
+    assert_eq!(
+        messages.page(kanal_id, Page::newest(10)).await.unwrap(),
+        vec![m.clone()],
+    );
+    let gepinnt = messages.set_pinned(m.id, true).await.unwrap();
+    assert_eq!(gepinnt.attachments, anhaenge, "auch nach dem RETURNING");
+    assert_eq!(
+        messages.pins(kanal_id).await.unwrap()[0].attachments,
+        anhaenge,
+    );
+
+    // Die Spalte `position` traegt die Reihenfolge, und zwar von 0 an.
+    let positionen: Vec<(i64, i16)> = sqlx::query_as(
+        "SELECT id, position FROM message_attachments
+         WHERE message_id = $1 ORDER BY position",
+    )
+    .bind(rookery_store::to_db(m.id))
+    .fetch_all(db.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        positionen.iter().map(|(_, p)| *p).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+    );
+
+    // Und jetzt der eigentliche Punkt: die Reihenfolge kommt aus
+    // `position` und **nicht** daraus, in welcher Folge die Zeilen
+    // geschrieben wurden. Umgedreht in der Spalte, muss sie umgedreht
+    // herauskommen — ohne das `ORDER BY` waere der Test hier gruen, weil
+    // PostgreSQL die Zeilen meist in Schreibfolge liefert, und die Zusage
+    // von `Message::attachments` haette keine Deckung.
+    for (i, (id, _)) in positionen.iter().enumerate() {
+        sqlx::query("UPDATE message_attachments SET position = $2 WHERE id = $1")
+            .bind(id)
+            .bind(2_i16 - i as i16)
+            .execute(db.store.pool())
+            .await
+            .unwrap();
+    }
+    let gedreht = messages.by_id(m.id).await.unwrap().unwrap();
+    let namen: Vec<&str> = gedreht
+        .attachments
+        .iter()
+        .map(|a| a.filename.as_str())
+        .collect();
+    assert_eq!(namen, vec!["bild2.png", "bild1.png", "bild0.png"]);
+
+    // Dieselbe Datei zweimal an derselben Nachricht, unter zwei Namen: eine
+    // Zeile in `files`, zwei hier. Genau darum traegt `message_attachments`
+    // den Namen und `files` nicht, und genau darum ist die ID des Anhangs
+    // eine eigene Snowflake und nicht der Dateischluessel.
+    let doppelt = Message {
+        id: g.next_id(),
+        nonce: String::new(),
+        attachments: vec![
+            Attachment {
+                id: g.next_id(),
+                file_key: schluessel[0].clone(),
+                filename: "urlaub.png".to_owned(),
+                content_type: "image/png".to_owned(),
+                size: 9,
+            },
+            Attachment {
+                id: g.next_id(),
+                file_key: schluessel[0].clone(),
+                filename: "dasselbe-bild.png".to_owned(),
+                content_type: "image/png".to_owned(),
+                size: 9,
+            },
+        ],
+        ..m.clone()
+    };
+    let gelesen = messages.insert(doppelt.clone()).await.unwrap();
+    assert_eq!(gelesen, doppelt);
+    assert_eq!(
+        messages.by_id(doppelt.id).await.unwrap(),
+        Some(doppelt.clone())
+    );
+
+    // Eine Nachricht **ohne** Anhang bekommt die leere Liste und nicht
+    // irgendetwas: die Abfrage findet fuer sie keine Zeile.
+    let ohne = Message {
+        id: g.next_id(),
+        nonce: String::new(),
+        content: "nur Text".to_owned(),
+        attachments: Vec::new(),
+        ..m.clone()
+    };
+    messages.insert(ohne.clone()).await.unwrap();
+    assert!(messages
+        .by_id(ohne.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .attachments
+        .is_empty());
+
+    // Die Frage, die vor dem Ausstellen einer signierten Adresse steht:
+    // haengt diese Datei in diesem Kanal? Hier und nicht nur im
+    // Speicher-Attrappentest, weil der Verbund ueber `messages` geht und
+    // ein falsch geschriebener JOIN ohne Datenbank gruen bliebe.
+    let zweiter_kanal = g.next_id();
+    db.channels()
+        .insert(Channel {
+            id: zweiter_kanal,
+            guild_id: Some(gilde_id),
+            kind: ChannelKind::Text,
+            name: "bilder".to_owned(),
+            topic: String::new(),
+            parent_id: None,
+            position: 1,
+            recipients: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(messages
+        .attachment_in_channel(kanal_id, &schluessel[0])
+        .await
+        .unwrap());
+    // Derselbe Schluessel, ein anderer Kanal: nein. Das ist die Pruefung,
+    // ohne die die Route zu jedem Dateischluessel eine Adresse ausstellte.
+    assert!(!messages
+        .attachment_in_channel(zweiter_kanal, &schluessel[0])
+        .await
+        .unwrap());
+    // Eine Datei, die niemand angehaengt hat: ebenfalls nein, und zwar
+    // ohne dass es die Zeile in `files` braucht.
+    let fremd = FileKey::from_content(b"kein Anhang");
+    assert!(!messages
+        .attachment_in_channel(kanal_id, &fremd)
+        .await
+        .unwrap());
+
+    // ── CASCADE ──
+    //
+    // Geht die Nachricht, gehen ihre Anhaenge. Die Zeile in `files`
+    // **bleibt** liegen, und das ist kein Versehen: weil der Schluessel der
+    // Inhalt ist, koennen dieselben Bytes in einer anderen Nachricht
+    // haengen — sie hier mitzuloeschen waere die Gelegenheit, einem Fremden
+    // sein Bild wegzunehmen. Aufgeraeumt wird darum nichts, und dieser Test
+    // ist die Stelle, an der das benannt steht.
+    let geloescht = messages.delete_for_channel(kanal_id).await.unwrap();
+    assert_eq!(geloescht, 3);
+    let (reste,): (i64,) = sqlx::query_as("SELECT count(*) FROM message_attachments")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(reste, 0, "ON DELETE CASCADE raeumt die Verweise");
+    let (bytes_da,): (i64,) = sqlx::query_as("SELECT count(*) FROM files")
+        .fetch_one(db.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        bytes_da, 3,
+        "die Bytes bleiben liegen — es gibt kein Aufraeumen"
+    );
 
     db.aufraeumen().await;
 }

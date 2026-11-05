@@ -505,6 +505,79 @@ impl From<&rookery_chat::Channel> for ChannelBody {
     }
 }
 
+/// Ein Anhang an einer Nachricht, wie ihn die API zeigt.
+///
+/// **Keine fertige Adresse**, sondern der Dateischluessel — genau wie
+/// [`GuildBody::icon`] und aus einem Grund mehr: ein Anhang ist privat und
+/// wird nur unter einer kurzlebig signierten Adresse ausgeliefert. Eine
+/// Adresse in dieser Antwort waere abgelaufen, sobald der Client die
+/// Nachricht aus seinem Zwischenspeicher wieder anzeigt. Der Client baut sie
+/// aus dem Schluessel, wie er es beim Serverlogo tut.
+///
+/// Was hier **fehlt** und in `rookery.v1.Attachment` Feldnummern hat:
+/// `width`, `height`, `duration_ms`, `blurhash`, `waveform`. Jedes davon
+/// braeuchte einen Dekoder im Annahmepfad, und den gibt es nicht; die
+/// Begruendung steht an `rookery_chat::Attachment`. Ein Feld, das die API
+/// mit 0 fuellen wuerde, waere eine Zusage, die niemand einloest — und eine
+/// Oberflaeche, die darauf ein Layout baut, zeichnet dann jedes Bild in der
+/// falschen Groesse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentBody {
+    /// Snowflake, als Dezimalstring.
+    pub id: Snowflake,
+    /// Der Dateischluessel: der SHA-256 des Inhalts, hexadezimal und klein.
+    pub file_key: String,
+    /// Der Name, den der Hochladende mitgeschickt hat.
+    pub filename: String,
+    /// Der **erkannte** Medientyp, nie der behauptete.
+    pub content_type: String,
+    /// Die Groesse in Bytes.
+    ///
+    /// Als Zahl und nicht als Dezimalstring, anders als eine Snowflake: die
+    /// Grenze liegt bei 25 MiB, und das passt mit grossem Abstand in die
+    /// 2^53 einer JavaScript-Zahl. Die Regel „IDs sind Strings" gilt fuer
+    /// IDs, weil die bis 2^64 gehen.
+    pub size: u64,
+}
+
+impl From<&rookery_chat::Attachment> for AttachmentBody {
+    fn from(a: &rookery_chat::Attachment) -> Self {
+        Self {
+            id: a.id,
+            file_key: a.file_key.as_str().to_owned(),
+            filename: a.filename.clone(),
+            content_type: a.content_type.clone(),
+            size: a.size,
+        }
+    }
+}
+
+/// Die kurzlebig signierte Adresse eines Anhangs.
+///
+/// Zwei Felder und nicht nur die Adresse: der Client muss wissen, **wann**
+/// sie ablaeuft, ohne `exp` aus der Zeichenkette zu zerlegen. Tut er das
+/// selbst, steht das Format der Adresse an zwei Stellen, und eine davon
+/// stimmt nach der ersten Aenderung nicht mehr.
+///
+/// Der Ablauf als Zahl und nicht als Dezimalstring: es ist eine Zeit in
+/// Millisekunden, keine Snowflake — die Regel „IDs sind Strings" gilt fuer
+/// IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentUrlBody {
+    /// Die vollstaendige Adresse samt `exp` und `sig`, relativ zur Wurzel
+    /// der API (`/api/v1/files/…`).
+    ///
+    /// Relativ und nicht absolut: der Server kennt seinen von aussen
+    /// sichtbaren Namen nicht verlaesslich — hinter einem Lastverteiler
+    /// steht im `Host`-Kopf, was der Client geschickt hat, und das darauf
+    /// zu bauen hiesse, eine Adresse aus einer Nutzereingabe zu bilden. Der
+    /// Client haengt seine Basis davor, wie er es bei jedem anderen Weg
+    /// tut.
+    pub url: String,
+    /// Wann die Adresse ablaeuft, in Millisekunden seit der Unix-Epoche.
+    pub expires_at_ms: u64,
+}
+
 /// Eine Nachricht, wie sie die API zeigt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageBody {
@@ -563,6 +636,14 @@ pub struct MessageBody {
     /// Name.
     #[serde(default)]
     pub pinned: bool,
+    /// Die Anhaenge, in der Reihenfolge, in der sie hochgeladen wurden.
+    ///
+    /// **Immer da, notfalls leer**, aus demselben Grund wie bei
+    /// [`MessageBody::mentions`]: ein weggelassenes Feld waere im erzeugten
+    /// TypeScript-Typ `AttachmentBody[] | undefined`, und jede Lesestelle
+    /// traege ein `?? []`.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentBody>,
 }
 
 impl From<&rookery_chat::Message> for MessageBody {
@@ -577,6 +658,7 @@ impl From<&rookery_chat::Message> for MessageBody {
             nonce: (!m.nonce.is_empty()).then(|| m.nonce.clone()),
             mentions: m.mentions.clone(),
             pinned: m.pinned,
+            attachments: m.attachments.iter().map(AttachmentBody::from).collect(),
         }
     }
 }
