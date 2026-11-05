@@ -19,8 +19,8 @@ use rookery_files::FileKey;
 use rookery_id::Snowflake;
 
 use crate::model::{
-    Ban, Channel, ChannelSettings, Guild, GuildMember, Invite, Message, Overwrite, OverwriteKind,
-    Page, Role,
+    Ban, Channel, ChannelPosition, ChannelSettings, Guild, GuildMember, Invite, Message, Overwrite,
+    OverwriteKind, Page, Role,
 };
 use crate::relationship::{Relationship, RelationshipState};
 
@@ -239,6 +239,37 @@ pub trait ChannelStore: Send + Sync + 'static {
         position: i32,
         parent_id: Option<Snowflake>,
     ) -> Result<Channel, Error>;
+
+    /// Setzt Stelle und Kategorie mehrerer Kanaele in einem Zug.
+    ///
+    /// In einem Zug, damit kein Zwischenzustand sichtbar wird: eine Folge
+    /// einzelner Verschiebungen laeuft durch Zustaende, in denen zwei
+    /// Kanaele dieselbe Stelle beanspruchen — und wer dazwischen liest,
+    /// sieht eine Liste, die niemand so gemeint hat. Dieselbe Begruendung
+    /// wie bei [`RoleStore::set_positions`], und darum derselbe Zuschnitt.
+    ///
+    /// Die Kategorie geht mit, weil ein Kanal in eine Kategorie zu ziehen
+    /// dieselbe Handlung ist wie ihn zu verschieben: sie aendert die
+    /// Stellen seiner neuen Nachbarn mit. Getrennt geschrieben waere genau
+    /// der Zwischenzustand da, den dieser eine Schreibvorgang vermeidet.
+    ///
+    /// Kanaele, die es nicht gibt oder die zu einem anderen Server
+    /// gehoeren, werden uebergangen. Dass es sie gibt, hat der Dienst schon
+    /// geprueft — er muss dafuer ohnehin jeden Kanal laden, um die Rechte
+    /// darin zu rechnen.
+    ///
+    /// Geprueft wird hier **nicht**, ob `parent_id` auf eine Kategorie
+    /// zeigt: das tut `Chat::pruefe_eltern` fuer jeden Eintrag, und eine
+    /// zweite Pruefung waere eine, die irgendwann anders entscheidet.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::Internal`] bei Speicherfehlern.
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[ChannelPosition],
+    ) -> Result<(), Error>;
 
     /// Loescht einen Kanal.
     ///
@@ -1067,6 +1098,14 @@ impl<T: ChannelStore> ChannelStore for std::sync::Arc<T> {
         (**self).update(id, name, topic, position, parent_id).await
     }
 
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[ChannelPosition],
+    ) -> Result<(), Error> {
+        (**self).set_positions(guild_id, positions).await
+    }
+
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {
         (**self).delete(id).await
     }
@@ -1619,6 +1658,32 @@ impl ChannelStore for MemoryChannelStore {
         let kopie = channel.clone();
         drop(channels);
         self.mit_teilnehmern(kopie)
+    }
+
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[ChannelPosition],
+    ) -> Result<(), Error> {
+        // **Eine** Schreibsperre fuer alle Eintraege, nicht eine je
+        // Eintrag: das ist hier dasselbe, was in PostgreSQL die einzige
+        // UPDATE-Anweisung leistet — niemand liest einen Zwischenstand, in
+        // dem die halbe Liste verschoben ist.
+        let mut channels = self.channels.write().map_err(poisoned)?;
+        for eintrag in positions {
+            let Some(channel) = channels.get_mut(&eintrag.id.raw()) else {
+                continue;
+            };
+            // Wie in PostgreSQL das `guild_id` in der Bedingung: eine
+            // fremde Kanal-ID in der Liste traefe sonst einen Kanal in
+            // einem anderen Server.
+            if channel.guild_id != Some(guild_id) {
+                continue;
+            }
+            channel.position = eintrag.position;
+            channel.parent_id = eintrag.parent_id;
+        }
+        Ok(())
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {

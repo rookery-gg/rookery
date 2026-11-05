@@ -47,6 +47,7 @@ export type {
   Ban,
   Channel,
   ChannelPermissions,
+  ChannelPosition,
   ChannelSettings,
   CreateChannel,
   CreateGroupDm,

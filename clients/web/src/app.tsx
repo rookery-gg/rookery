@@ -20,8 +20,10 @@ import {
   istBetretbar,
   istClientFehler,
   KEINE_RECHTE,
+  type Channel,
   type Guild,
   type GuildTemplate,
+  type Snowflake,
 } from "@rookery/client-core";
 import { Permission } from "@rookery/proto";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -401,7 +403,9 @@ function Kanalspalte() {
   const gilde = server === null ? undefined : gilden[server];
   const liste = server === null ? [] : (kanaele[server] ?? []);
 
-  const [neu, setNeu] = useState(false);
+  // Ein Feld fuer beide Namensfelder und nicht zwei Schalter: sie stehen
+  // an derselben Stelle, und zwei offene Felder laegen uebereinander.
+  const [neu, setNeu] = useState<"kanal" | "kategorie" | null>(null);
   const [einstellungen, setEinstellungen] = useState(false);
   const [rollenOffen, setRollenOffen] = useState(false);
 
@@ -466,67 +470,380 @@ function Kanalspalte() {
       {rollenOffen && offen.gilde !== null ? (
         <Rollen gilde={offen.gilde} onZu={() => setRollenOffen(false)} />
       ) : null}
-      <ul>
-        {liste.map((k) =>
-          // Eine Kategorie ist eine Ueberschrift und kein Knopf. Sie stand
-          // hier bis zu den Vorlagen nicht zur Debatte, weil niemand eine
-          // anlegen konnte; seit `gaming` und die drei anderen welche
-          // mitbringen, ist sie der Normalfall. Als Knopf waere sie ein
-          // Eintrag, der sich anklicken laesst und dann eine leere
-          // Nachrichtenliste zeigt -- genau die Zusage ohne Deckung, die
-          // der Server beim Schreiben ablehnt.
-          //
-          // Die Liste bleibt flach und wird nicht nach `parent_id`
-          // verschachtelt: der Server sortiert sie nach `position`, und
-          // die Vorlagen zaehlen so, dass jede Kategorie vor ihren
-          // Kanaelen steht. Eine echte Verschachtelung samt Ein- und
-          // Ausklappen gehoert zum Umsortieren der Kanalliste und ist ein
-          // eigener Schritt.
-          istBetretbar(k) ? (
-            <li key={k.id}>
-              <button
-                className={k.id === offen.kanal ? "offen" : ""}
-                onClick={() => {
-                  // `server` und nicht `k.guild_id`: diese Spalte zeigt die
-                  // Kanaele des offenen Servers, und seit es Kanaele ohne
-                  // Server gibt, darf `k.guild_id` fehlen. Der Abbruch ist
-                  // unerreichbar, solange `liste` nur bei einem offenen
-                  // Server gefuellt ist -- aber er steht hier, damit die
-                  // Verengung im Rueckruf nicht von dieser Annahme lebt.
-                  if (server === null) return;
-                  void sitzung.kanalOeffnen(server, k.id);
-                }}
-              >
-                <span className="raute">#</span>
-                {k.name}
-              </button>
-            </li>
-          ) : (
-            <li key={k.id} className="kategorie">
-              {k.name}
-            </li>
-          ),
-        )}
-      </ul>
+      {server === null ? null : (
+        <Kanalliste
+          gilde={server}
+          liste={liste}
+          offenerKanal={offen.kanal}
+          darfVerwalten={darfKanaele}
+        />
+      )}
       {gilde !== undefined && darfKanaele ? (
-        neu ? (
+        neu !== null ? (
           <NameFeld
-            platzhalter="Name des Kanals"
+            platzhalter={neu === "kanal" ? "Name des Kanals" : "Name der Kategorie"}
             onFertig={async (name) => {
               if (offen.gilde === null) return;
-              await sitzung.kanalAnlegen(offen.gilde, name);
-              setNeu(false);
+              if (neu === "kanal") await sitzung.kanalAnlegen(offen.gilde, name);
+              else await sitzung.kategorieAnlegen(offen.gilde, name);
+              setNeu(null);
             }}
-            onAbbruch={() => setNeu(false)}
+            onAbbruch={() => setNeu(null)}
           />
         ) : (
-          <button className="flach" onClick={() => setNeu(true)}>
-            + Kanal
-          </button>
+          // Zwei Knoepfe nebeneinander, weil es zwei Dinge sind: ein Kanal
+          // hat eine Nachrichtenliste, eine Kategorie ist eine
+          // Ueberschrift. Die Kategorie wird erst **hier** anlegbar, weil
+          // es bis zum Umsortieren nichts gab, womit man einen Kanal
+          // hineinzoege -- eine Ueberschrift, unter die nie etwas kommt,
+          // waere ein Knopf ohne Zweck gewesen.
+          <div className="kanalanlegen">
+            <button className="flach" onClick={() => setNeu("kanal")}>
+              + Kanal
+            </button>
+            <button className="flach" onClick={() => setNeu("kategorie")}>
+              + Kategorie
+            </button>
+          </div>
         )
       ) : null}
       <Spaltenfuss />
     </aside>
+  );
+}
+
+/**
+ * Wo der eingeklappte Zustand einer Kategorie liegt.
+ *
+ * **Im Browser und nirgends sonst.** Es gibt keinen Endpunkt dafuer und
+ * kein Feld im Schema, und das ist eine Entscheidung: ob eine Ueberschrift
+ * zugeklappt ist, ist die Sache des einzelnen Betrachters und nicht des
+ * Servers. Ein Feld dafuer bliebe heute leer, und ein leeres Feld ist eine
+ * Zusage, die niemand einloest.
+ *
+ * **Die benannte Folge:** der Zustand geht nicht zwischen Geraeten mit und
+ * nicht einmal zwischen zwei Browsern auf demselben Rechner. Wer am Laptop
+ * zuklappt, findet am Telefon alles offen. Das ist hinnehmbar — eine
+ * zugeklappte Ueberschrift verliert keine Nachricht —, und es waere nicht
+ * hinnehmbar, dafuer eine Serverschnittstelle zu erfinden, die niemand
+ * verlangt hat.
+ *
+ * Geschluesselt je Server, damit zwei Server sich nicht in die Quere
+ * kommen. Eine Liste der **zugeklappten** und nicht der offenen: eine neue
+ * Kategorie ist dann offen, und das ist die richtige Vorgabe — wer sie
+ * gerade angelegt hat, will sehen, was darin steht.
+ */
+const ZUGEKLAPPT_SCHLUESSEL = "rookery.zugeklappt";
+
+/** Liest die zugeklappten Kategorien eines Servers. */
+function zugeklappteLesen(gilde: Snowflake): Set<Snowflake> {
+  try {
+    const rohe = window.localStorage.getItem(`${ZUGEKLAPPT_SCHLUESSEL}.${gilde}`);
+    if (rohe === null) return new Set();
+    const gelesen: unknown = JSON.parse(rohe);
+    // Geprueft und nicht geglaubt: in `localStorage` steht, was irgendwann
+    // einmal eine aeltere Fassung dieses Clients hineingeschrieben hat.
+    // Ein `as string[]` darauf waere eine Behauptung, und eine kaputte
+    // Ablage riss dann die ganze Kanalliste mit.
+    if (!Array.isArray(gelesen)) return new Set();
+    return new Set(gelesen.filter((e): e is string => typeof e === "string"));
+  } catch {
+    // `localStorage` kann werfen: im privaten Fenster, bei gesperrten
+    // Seitendaten, bei vollem Vorrat. Dann sind eben alle Kategorien
+    // offen -- das ist die Vorgabe und kein Fehler, den der Nutzer sehen
+    // muesste.
+    return new Set();
+  }
+}
+
+/** Schreibt sie zurueck, und schweigt, wenn das nicht geht. */
+function zugeklappteSchreiben(gilde: Snowflake, menge: Set<Snowflake>): void {
+  try {
+    window.localStorage.setItem(
+      `${ZUGEKLAPPT_SCHLUESSEL}.${gilde}`,
+      JSON.stringify([...menge]),
+    );
+  } catch {
+    /* siehe `zugeklappteLesen`: dann klappt es diesmal nicht wieder auf */
+  }
+}
+
+/**
+ * Die Kanalliste eines Servers, nach Kategorien gruppiert.
+ *
+ * **Eine Kategorie ist eine Ueberschrift und kein Kanal** — sie hat keine
+ * Nachrichtenliste, und ein Klick darauf oeffnet keine. Seit dem
+ * Umsortieren ist sie zusaetzlich ein Schalter: er klappt zu und wieder
+ * auf, und mehr tut er nicht. Das ist der Unterschied, der hier den
+ * Ausschlag gab — ein Knopf, der eine leere Nachrichtenliste zeigte, waere
+ * eine Zusage ohne Deckung; einer, der eine Gruppe zuklappt, loest ein,
+ * was er verspricht.
+ *
+ * Gruppiert wird nach `parent_id` und **nicht** nach der Reihenfolge der
+ * flachen Liste. Beides zusammen waere zweimal dieselbe Auskunft: die
+ * Vorlagen zaehlen `position` so, dass jede Kategorie vor ihren Kanaelen
+ * steht, aber nach einer Umsortierung muss das nicht mehr gelten, und dann
+ * entscheidet die Kategorie und nicht die Zaehlung.
+ *
+ * **Ziehen gibt es nicht**, und das ist bewusst weggelassen: ein
+ * Ziehen-und-Ablegen braucht eine Treffer- und eine Einfuegeanzeige, einen
+ * Weg mit der Tastatur und einen Weg auf dem Telefon, und ohne diese drei
+ * waere es eine Bedienung, die nur mit der Maus und nur am Schreibtisch
+ * funktioniert. „höher", „tiefer" und die Auswahl der Kategorie koennen
+ * dasselbe, sind mit der Tastatur erreichbar und lesen sich vor. Wer das
+ * Ziehen nachruestet, baut es daneben und nicht statt dessen.
+ */
+function Kanalliste({
+  gilde,
+  liste,
+  offenerKanal,
+  darfVerwalten,
+}: {
+  gilde: Snowflake;
+  liste: readonly Channel[];
+  offenerKanal: Snowflake | null;
+  darfVerwalten: boolean;
+}) {
+  const [zugeklappt, setZugeklappt] = useState(() => zugeklappteLesen(gilde));
+  // Die Bedienung zum Umsortieren steht nicht dauernd da: sie sind drei
+  // Bedienelemente je Zeile in einer 15rem breiten Spalte, und die
+  // Kanalliste ist der Weg in einen Kanal und nicht die Werkbank. Ein
+  // Schalter kostet einen Klick und haelt die Liste lesbar.
+  const [sortieren, setSortieren] = useState(false);
+
+  // Beim Wechsel des Servers neu lesen, denn der Zustand haengt am Server.
+  // Und das Sortieren zugeklappt lassen: es ist eine Handlung an *diesem*
+  // Server, und offen zu bleiben hiesse, im naechsten gleich wieder
+  // Pfeile vor sich zu haben.
+  useEffect(() => {
+    setZugeklappt(zugeklappteLesen(gilde));
+    setSortieren(false);
+  }, [gilde]);
+
+  // Eine Fehlerzeile fuer die ganze Liste und nicht eine je Eintrag: es
+  // ist immer nur eine Verschiebung unterwegs, und eine Zeile unter dem
+  // Schalter wirft kein Raster um. Verschluckt wird der Fehler
+  // ausdruecklich nicht -- ein Pfeil, der nichts tut und nichts sagt,
+  // laesst den Nutzer nach dem Grund suchen.
+  const [fehler, setFehler] = useState<string | null>(null);
+
+  async function tun(lauf: () => Promise<void>) {
+    setFehler(null);
+    try {
+      await lauf();
+    } catch (e) {
+      setFehler(meldung(e, "nicht verschoben"));
+    }
+  }
+
+  function umklappen(kategorie: Snowflake) {
+    setZugeklappt((vorher) => {
+      const naechste = new Set(vorher);
+      if (!naechste.delete(kategorie)) naechste.add(kategorie);
+      zugeklappteSchreiben(gilde, naechste);
+      return naechste;
+    });
+  }
+
+  const kategorien = liste.filter((k) => !istBetretbar(k));
+  // Die Kanaele ohne Kategorie stehen **vor** den Kategorien, unabhaengig
+  // von ihrer `position`: eine Ueberschrift, unter der nichts steht, und
+  // dahinter wieder lose Kanaele waere eine Liste, in der die Gruppierung
+  // nichts mehr sagt. Die Vorlagen zaehlen ohnehin so.
+  const lose = liste.filter((k) => istBetretbar(k) && k.parent_id === undefined);
+
+  return (
+    <ul className={sortieren ? "kanalliste sortieren" : "kanalliste"}>
+      {darfVerwalten ? (
+        <li className="sortierschalter">
+          <button
+            className="flach"
+            aria-pressed={sortieren}
+            onClick={() => setSortieren(!sortieren)}
+          >
+            {sortieren ? "fertig" : "umsortieren"}
+          </button>
+        </li>
+      ) : null}
+      {fehler !== null ? (
+        <li>
+          <p className="fehler">{fehler}</p>
+        </li>
+      ) : null}
+      {lose.map((k) => (
+        // Ein eigenes `li` je loser Kanal; die Kanaele einer Kategorie
+        // stehen dagegen **im** `li` ihrer Ueberschrift. Ein `div` direkt
+        // in einem `ul` waere kein `ul` mehr, und ein `ul` im `ul` waere
+        // eine zweite Liste fuer dieselbe Sache.
+        <li key={k.id}>
+          <Kanalzeile
+            gilde={gilde}
+            kanal={k}
+            kategorien={kategorien}
+            offen={k.id === offenerKanal}
+            sortieren={sortieren}
+            tun={tun}
+          />
+        </li>
+      ))}
+      {kategorien.map((kategorie) => {
+        const zu = zugeklappt.has(kategorie.id);
+        const darin = liste.filter((k) => k.parent_id === kategorie.id);
+        return (
+          <li key={kategorie.id} className="kategorie">
+            <div className="zeile">
+              <button
+                className="kategorieknopf"
+                aria-expanded={!zu}
+                onClick={() => umklappen(kategorie.id)}
+              >
+                {/* Das Dreieck ist aus Rahmen gebaut und kein Zeichen,
+                    wie im Kopf der Spalte und aus demselben Grund: ein
+                    Glyph wie "▾" ist je nach Schrift mal ein Pfeil, mal
+                    ein Emoji und mal ein Kasten. */}
+                <span className={zu ? "pfeil zu" : "pfeil"} />
+                {kategorie.name}
+              </button>
+              {sortieren ? (
+                <Schieber gilde={gilde} kanal={kategorie} tun={tun} />
+              ) : null}
+            </div>
+            {/* Zugeklappt wird der Inhalt **nicht gezeichnet** und nicht
+                nur verborgen: ein `display: none` liesse die Knoepfe in
+                der Tabulatorfolge stehen, und wer mit der Tastatur geht,
+                landete in einer Gruppe, die er zugeklappt hat.
+
+                Der offene Kanal bleibt sichtbar, auch wenn seine
+                Kategorie zu ist: sonst verschwindet aus der Liste genau
+                der Eintrag, dessen Nachrichten daneben stehen -- und
+                niemand findet zurueck. */}
+            {darin
+              .filter((k) => !zu || k.id === offenerKanal)
+              .map((k) => (
+                <Kanalzeile
+                  key={k.id}
+                  gilde={gilde}
+                  kanal={k}
+                  kategorien={kategorien}
+                  offen={k.id === offenerKanal}
+                  sortieren={sortieren}
+                  tun={tun}
+                  eingeruckt
+                />
+              ))}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * Eine Zeile der Kanalliste: der Weg hinein, und beim Sortieren die
+ * Bedienung dafuer.
+ *
+ * Steckt in der Kategorie-`li` und ist selbst keine: eine Liste in einer
+ * Liste braeuchte ein zweites `ul`, und die Einrueckung macht die
+ * Zugehoerigkeit schon sichtbar. Wer das fuer Screenreader genauer haben
+ * will, braucht ein `role="group"` samt Beschriftung -- das gehoert zu
+ * einem Durchgang ueber die ganze Oberflaeche und nicht hierher.
+ */
+function Kanalzeile({
+  gilde,
+  kanal,
+  kategorien,
+  offen,
+  sortieren,
+  tun,
+  eingeruckt = false,
+}: {
+  gilde: Snowflake;
+  kanal: Channel;
+  kategorien: readonly Channel[];
+  offen: boolean;
+  sortieren: boolean;
+  tun: (lauf: () => Promise<void>) => Promise<void>;
+  eingeruckt?: boolean;
+}) {
+  return (
+    <div className={eingeruckt ? "zeile eingeruckt" : "zeile"}>
+      <button
+        className={offen ? "offen" : ""}
+        onClick={() => void sitzung.kanalOeffnen(gilde, kanal.id)}
+      >
+        <span className="raute">#</span>
+        {kanal.name}
+      </button>
+      {sortieren ? (
+        <>
+          <Schieber gilde={gilde} kanal={kanal} tun={tun} />
+          {/* Die Kategorie als Auswahlliste und nicht als Ziehen: sie
+              nennt die Ziele beim Namen, geht mit der Tastatur und
+              braucht keine Flaeche, die beim Darueberfahren aufgeht. */}
+          <select
+            aria-label={`Kategorie von ${kanal.name}`}
+            value={kanal.parent_id ?? ""}
+            onChange={(e) => {
+              const ziel = e.target.value === "" ? undefined : e.target.value;
+              void tun(() => sitzung.kanalInKategorie(gilde, kanal.id, ziel));
+            }}
+          >
+            <option value="">keine Kategorie</option>
+            {kategorien.map((kat) => (
+              <option key={kat.id} value={kat.id}>
+                {kat.name}
+              </option>
+            ))}
+          </select>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * „höher" und „tiefer" fuer einen Eintrag.
+ *
+ * Ein eigenes Stueck, weil eine Kategorie dieselben zwei Knoepfe braucht
+ * wie ein Kanal — sie wird genauso verschoben, nur unter ihren
+ * Geschwistern. Zweimal ausgeschrieben waere es zweimal dieselbe
+ * Entscheidung.
+ *
+ * Ob der Knopf etwas bewegt, entscheidet `kanalVerschieben`: es findet
+ * keinen Nachbarn und tut nichts. Hier steht darum kein `disabled` am
+ * Rand der Liste -- das waere eine zweite Rechnung darueber, wer wessen
+ * Nachbar ist, und zwei davon laufen auseinander.
+ */
+function Schieber({
+  gilde,
+  kanal,
+  tun,
+}: {
+  gilde: Snowflake;
+  kanal: Channel;
+  tun: (lauf: () => Promise<void>) => Promise<void>;
+}) {
+  return (
+    <>
+      <button
+        className="flach schieber"
+        title="Eine Stelle höher"
+        onClick={() =>
+          void tun(() => sitzung.kanalVerschieben(gilde, kanal.id, "hoch"))
+        }
+      >
+        ↑
+      </button>
+      <button
+        className="flach schieber"
+        title="Eine Stelle tiefer"
+        onClick={() =>
+          void tun(() => sitzung.kanalVerschieben(gilde, kanal.id, "runter"))
+        }
+      >
+        ↓
+      </button>
+    </>
   );
 }
 

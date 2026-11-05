@@ -158,6 +158,34 @@ Ban an der IP (es wird keine gespeichert), ein Online-Status in der
 Mitgliederliste (es gibt kein Präsenzregister), ein Ereignis für das
 Ablaufen eines Timeouts und eine erneute Annahme geänderter Regeln.
 
+Die **Kanalliste wird umsortiert** über `PATCH /api/v1/guilds/{id}/channels`
+— eine ganze Anordnung und nicht eine Folge von Einzeländerungen, genau wie
+bei den Rollen und aus demselben Grund. Vier Sätze dazu:
+
+- **Die Kategorie gehört zur Anordnung.** Ein Kanal in eine Kategorie zu
+  ziehen ändert die Stellen seiner neuen Nachbarn mit; auf zwei Anfragen
+  verteilt stünde dazwischen der Zustand, den diese Route vermeidet.
+  `PATCH /channels/{id}` bleibt der Weg für **einen** Kanal und ist kein
+  zweiter Weg zur Ordnung.
+- **`parent_id` muss in jedem Eintrag dastehen** und darf `null` sein.
+  „Fehlt" ist keine Aussage darüber, in welcher Kategorie ein Kanal steht —
+  sonst zöge ein Client, der nur `position` schickt, seine Kanäle still aus
+  ihren Kategorien.
+- **`manage_channels` wird je Kanal verlangt**, nicht einmal auf
+  Serverebene: sonst wäre die Sammelroute der Weg um eine Überschreibung
+  herum, die das Recht in einem Kanal entzieht. Geprüft wird in `verlangt`,
+  über `Chat::gildenkanal`.
+- **Kein neues Ereignis.** Eine Umsortierung schickt je geändertem Kanal ein
+  `channel_update` (Feld 12); es trägt `position` und `parent_id` schon.
+
+Nicht zugesagt: dass danach keine zwei Kanäle desselben Servers dieselbe
+Stelle haben — geprüft wird nur der Körper gegen sich selbst. Ein neu
+angelegter Kanal kommt auf die Stelle, die der Aufrufer nennt, und die
+Oberfläche nennt 0. Die Liste bricht davon nicht: sortiert wird nach Stelle
+**und dann** nach ID. Ob eine Kategorie eingeklappt ist, hält der Webclient
+in `localStorage` — es gibt dafür keinen Endpunkt und kein Feld, und der
+Zustand geht darum nicht zwischen Geräten mit.
+
 Rollen und Rechte **gibt es**. Gerechnet wird an genau einer Stelle:
 `effective` in `crates/rookery-chat/src/permissions.rs`, Reihenfolge
 Eigentümer → `@everyone` → Rollen → Kanal-Überschreibung je Rolle →

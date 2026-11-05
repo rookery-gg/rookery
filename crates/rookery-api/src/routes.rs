@@ -14,8 +14,8 @@ use rookery_auth::clock::Clock;
 use rookery_auth::store::{SessionStore, UserStore};
 use rookery_auth::{Register, Session, User};
 use rookery_chat::model::{
-    ChannelAttrs, ChannelKind, NewAttachment, OverwriteKind, Page, RolePatch, ATTACHMENTS_MAX,
-    ATTACHMENTS_REQUEST_MAX_BYTES,
+    ChannelAttrs, ChannelKind, ChannelPosition, NewAttachment, OverwriteKind, Page, RolePatch,
+    ATTACHMENTS_MAX, ATTACHMENTS_REQUEST_MAX_BYTES,
 };
 use rookery_chat::Permissions;
 use rookery_core::{ApiError, Error};
@@ -25,14 +25,14 @@ use serde_json::{json, Value};
 
 use crate::dto::OverwriteBody;
 use crate::dto::{
-    AttachmentUrlBody, BanBody, ChannelBody, ChannelPermissionsBody, ChannelSettingsBody,
-    CreateBanBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody, CreateInviteBody,
-    CreateMessageBody, CreateRelationshipBody, CreateRoleBody, DisplayNameBody, GuildBody,
-    GuildRulesBody, GuildTemplateBody, InviteBody, InvitePreviewBody, LoginBody, LoginResponse,
-    MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody, PatchRoleBody,
-    PermissionsBody, PutOverwriteBody, RedeemInviteBody, RegisterBody, RelationshipBody, RoleBody,
-    RolePositionBody, RoleViewBody, SessionBody, TimeoutBody, TransferOwnershipBody,
-    UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody, UserBody,
+    AttachmentUrlBody, BanBody, ChannelBody, ChannelPermissionsBody, ChannelPositionBody,
+    ChannelSettingsBody, CreateBanBody, CreateChannelBody, CreateDmChannelBody, CreateGuildBody,
+    CreateInviteBody, CreateMessageBody, CreateRelationshipBody, CreateRoleBody, DisplayNameBody,
+    GuildBody, GuildRulesBody, GuildTemplateBody, InviteBody, InvitePreviewBody, LoginBody,
+    LoginResponse, MemberBody, MessageBody, OverwriteKindQuery, PageQuery, PasswordBody,
+    PatchRoleBody, PermissionsBody, PutOverwriteBody, RedeemInviteBody, RegisterBody,
+    RelationshipBody, RoleBody, RolePositionBody, RoleViewBody, SessionBody, TimeoutBody,
+    TransferOwnershipBody, UpdateChannelBody, UpdateChannelSettingsBody, UpdateGuildBody, UserBody,
 };
 use crate::state::AppState;
 
@@ -220,10 +220,26 @@ where
                 .delete(clear_guild_banner::<U, S, C>)
                 .route_layer(DefaultBodyLimit::max(FilePurpose::Banner.max_bytes())),
         )
-        // Kanaele
+        // Kanaele. Die Umsortierung ist ein `PATCH` auf die Sammlung und
+        // nicht eine Reihe von `PATCH /channels/{id}`: einzeln waere es eine
+        // Folge von Zustaenden, in denen zwei Kanaele dieselbe Stelle
+        // beanspruchen — dasselbe Muster wie bei den Rollen weiter unten,
+        // und aus demselben Grund.
+        //
+        // Sie setzt **auch** `parent_id`, obwohl `PATCH /channels/{id}` das
+        // kann: einen Kanal in eine Kategorie zu ziehen ist fuer den Nutzer
+        // dieselbe Handlung wie ihn zu verschieben, und sie aendert die
+        // Stellen seiner neuen Nachbarn mit. Auf zwei Anfragen verteilt
+        // stuende zwischen ihnen genau der Zustand, den diese Route
+        // vermeidet. Dass es die Felder weiter an beiden Stellen gibt, ist
+        // kein zweiter Weg zur Ordnung: hier die Anordnung mehrerer, dort
+        // die Eigenschaften eines einzelnen, und beide gehen durch dieselbe
+        // Pruefung im Dienst.
         .route(
             "/guilds/{guild_id}/channels",
-            get(channels::<U, S, C>).post(create_channel::<U, S, C>),
+            get(channels::<U, S, C>)
+                .post(create_channel::<U, S, C>)
+                .patch(reorder_channels::<U, S, C>),
         )
         .route(
             "/channels/{channel_id}",
@@ -1156,6 +1172,39 @@ where
 {
     let (user, _) = authenticate(&state, &headers).await?;
     let channels = state.chat.channels(guild_id, user.id).await?;
+    Ok(Json(channels.iter().map(ChannelBody::from).collect()))
+}
+
+/// Sortiert die Kanalliste eines Servers um.
+///
+/// Antwortet mit der ganzen Liste, auf die der Aufrufer sehen darf, und
+/// nicht nur mit den verschobenen Kanaelen: wer umsortiert, zeichnet danach
+/// die Liste neu, und zwei Teilantworten zusammenzufuehren waere eine
+/// Rechnung im Client, die der Server schon gemacht hat.
+async fn reorder_channels<U, S, C>(
+    State(state): State<AppState<U, S, C>>,
+    headers: HeaderMap,
+    Path(guild_id): Path<Snowflake>,
+    Json(body): Json<Vec<ChannelPositionBody>>,
+) -> Result<Json<Vec<ChannelBody>>, ApiError>
+where
+    U: UserStore,
+    S: SessionStore,
+    C: Clock,
+{
+    let (user, _) = authenticate(&state, &headers).await?;
+    let positionen: Vec<ChannelPosition> = body
+        .iter()
+        .map(|p| ChannelPosition {
+            id: p.id,
+            position: p.position,
+            parent_id: p.parent_id,
+        })
+        .collect();
+    let channels = state
+        .chat
+        .reorder_channels(guild_id, user.id, &positionen)
+        .await?;
     Ok(Json(channels.iter().map(ChannelBody::from).collect()))
 }
 

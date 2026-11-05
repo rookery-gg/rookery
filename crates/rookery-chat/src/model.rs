@@ -539,6 +539,29 @@ pub struct ChannelAttrs<'a> {
     pub parent_id: Option<Snowflake>,
 }
 
+/// Ein Eintrag einer Umsortierung der Kanalliste.
+///
+/// Die **vollstaendige** Aussage ueber einen Kanal in der neuen Ordnung:
+/// wohin er gehoert und an welche Stelle. `parent_id: None` heisst „in
+/// keiner Kategorie" und nicht „unveraendert" — eine Umsortierung ist eine
+/// Aussage ueber die Anordnung, und ein Eintrag, der die Kategorie
+/// offenlaesst, machte aus „schiebe ihn nach oben" und „zieh ihn aus der
+/// Kategorie" dieselbe Anfrage.
+///
+/// Ein eigener Typ und nicht ein Tripel wie `(Snowflake, i32,
+/// Option<Snowflake>)` bei [`crate::Chat::reorder_roles`]: dort sind es
+/// zwei Werte verschiedenen Typs, hier drei, und die beiden Snowflakes
+/// darin sind vertauschbar, ohne dass es auffiele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelPosition {
+    /// Welcher Kanal.
+    pub id: Snowflake,
+    /// Seine neue Stelle in der Liste, kleiner zuerst.
+    pub position: i32,
+    /// Seine Kategorie danach; `None` heisst: in keiner.
+    pub parent_id: Option<Snowflake>,
+}
+
 /// Eine Rolle einer Gilde.
 ///
 /// Eine Rolle traegt einen Satz Rechte, eine Farbe und eine Position. Die

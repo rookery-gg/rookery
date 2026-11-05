@@ -23,8 +23,9 @@ use rookery_chat::store::{
     OverwriteStore as _, RelationshipStore as _, RoleStore as _,
 };
 use rookery_chat::{
-    Attachment, Ban, Channel, ChannelAttrs, ChannelKind, Chat, Guild, Invite, Message, Overwrite,
-    OverwriteKind, Permissions, RecordedEvents, RelationshipState, Role, Stores,
+    Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelPosition, Chat, Guild, Invite,
+    Message, Overwrite, OverwriteKind, Permissions, RecordedEvents, RelationshipState, Role,
+    Stores,
 };
 use rookery_files::model::{FileKey, FileKind, StoredFile};
 use rookery_files::store::FileStore as _;
@@ -782,6 +783,100 @@ async fn die_kanalart_uebersteht_die_smallint_spalte() {
     .unwrap();
     let err = db.channels().by_id(kaputt).await.unwrap_err();
     assert_eq!(err.status().as_u16(), 500, "{err}");
+
+    db.aufraeumen().await;
+}
+
+#[tokio::test]
+async fn kanalstellen_setzen_nimmt_die_kategorie_mit() {
+    // Hier geht es um die **eine** Anweisung: `unnest` ueber drei Felder,
+    // mit NULL im Elternfeld fuer „in keiner Kategorie". Dass eine Schleife
+    // dasselbe Ergebnis haette, ist nicht der Punkt — sie liesse einen
+    // Zwischenzustand lesbar werden.
+    let db = db!("kanalstellen");
+    let g = ids();
+    let (gilde_id, _) = mit_gilde(&db, &g, "kraehe").await;
+    // Ein zweiter Server mit eigenem Inhaber: `users.username` ist
+    // eindeutig, also braucht er einen anderen Namen.
+    let (andere_id, _) = mit_gilde(&db, &g, "dohle").await;
+    let channels = db.channels();
+
+    let kategorie = kanal(g.next_id(), gilde_id, ChannelKind::Category, "Dach", 0);
+    let a = kanal(g.next_id(), gilde_id, ChannelKind::Text, "a", 1);
+    let b = kanal(g.next_id(), gilde_id, ChannelKind::Text, "b", 2);
+    let fremd = kanal(g.next_id(), andere_id, ChannelKind::Text, "a", 7);
+    for k in [&kategorie, &a, &b, &fremd] {
+        channels.insert(k.clone()).await.unwrap();
+    }
+
+    let unbekannt = g.next_id();
+    channels
+        .set_positions(
+            gilde_id,
+            &[
+                ChannelPosition {
+                    id: b.id,
+                    position: 1,
+                    parent_id: Some(kategorie.id),
+                },
+                ChannelPosition {
+                    id: a.id,
+                    position: 2,
+                    parent_id: Some(kategorie.id),
+                },
+                // Ein Kanal aus einem anderen Server und eine ID, die es
+                // nicht gibt: `guild_id` in der Bedingung uebergeht beide.
+                ChannelPosition {
+                    id: fremd.id,
+                    position: 99,
+                    parent_id: None,
+                },
+                ChannelPosition {
+                    id: unbekannt,
+                    position: 99,
+                    parent_id: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        channels
+            .for_guild(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|k| (k.id, k.position, k.parent_id))
+            .collect::<Vec<_>>(),
+        vec![
+            (kategorie.id, 0, None),
+            (b.id, 1, Some(kategorie.id)),
+            (a.id, 2, Some(kategorie.id)),
+        ],
+    );
+    assert_eq!(channels.by_id(fremd.id).await.unwrap().unwrap().position, 7);
+    assert!(channels.by_id(unbekannt).await.unwrap().is_none());
+
+    // Und wieder heraus. Das ist die Zeile, an der ein `Vec<Option<i64>>`
+    // haengt: `None` muss als NULL in der Spalte landen und nicht als 0 —
+    // eine 0 in `parent_id` saehe wie eine Kategorie aus, die es nicht
+    // gibt.
+    channels
+        .set_positions(
+            gilde_id,
+            &[ChannelPosition {
+                id: b.id,
+                position: 3,
+                parent_id: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(channels.by_id(b.id).await.unwrap().unwrap().parent_id, None);
+
+    // Eine leere Liste ist kein Fehler und keine Anweisung.
+    channels.set_positions(gilde_id, &[]).await.unwrap();
 
     db.aufraeumen().await;
 }
@@ -2381,6 +2476,26 @@ async fn mit_gilde(db: &Db, g: &Generator, nutzername: &str) -> (Snowflake, Snow
     db.guilds().add_member(gilde_id, besitzer).await.unwrap();
     db.roles().insert(Role::everyone(gilde_id)).await.unwrap();
     (gilde_id, besitzer)
+}
+
+/// Ein Server-Kanal mit allem, was die Liste eines Servers braucht.
+fn kanal(
+    id: Snowflake,
+    guild_id: Snowflake,
+    kind: ChannelKind,
+    name: &str,
+    position: i32,
+) -> Channel {
+    Channel {
+        id,
+        guild_id: Some(guild_id),
+        kind,
+        name: name.to_owned(),
+        topic: String::new(),
+        parent_id: None,
+        position,
+        recipients: Vec::new(),
+    }
 }
 
 /// Eine Rolle mit allem, was die Spalten hergeben.

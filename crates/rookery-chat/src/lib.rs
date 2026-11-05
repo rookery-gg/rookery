@@ -113,8 +113,9 @@ mod service;
 
 pub use events::{Audience, Envelope, Event, EventSink, RecordedEvents};
 pub use model::{
-    mentions_in, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild,
-    GuildMember, Invite, Message, NewAttachment, Overwrite, OverwriteKind, Page, Role, RolePatch,
+    mentions_in, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelPosition,
+    ChannelSettings, Guild, GuildMember, Invite, Message, NewAttachment, Overwrite, OverwriteKind,
+    Page, Role, RolePatch,
 };
 pub use permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 pub use relationship::{Relationship, RelationshipState};
