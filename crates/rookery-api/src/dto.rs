@@ -970,6 +970,54 @@ pub struct UpdateChannelBody {
     pub parent_id: Option<Snowflake>,
 }
 
+/// Ein Eintrag im Koerper von `PATCH /api/v1/guilds/{id}/channels`.
+///
+/// Die Umsortierung kommt als ganze Liste und nicht als einzelne
+/// Verschiebung, genau wie bei [`RolePositionBody`]: einzeln waere es eine
+/// Folge von Zustaenden, in denen zwei Kanaele dieselbe Stelle
+/// beanspruchen.
+///
+/// **`parent_id` muss dastehen und darf `null` sein.** Das ist der
+/// Unterschied zwischen einer Aenderung und einer Anordnung: ein Eintrag
+/// dieser Liste sagt vollstaendig, wo der Kanal danach steht. Duerfte das
+/// Feld fehlen, hiesse „fehlt" dasselbe wie `null`, und ein Client, der nur
+/// `position` schickt, zoege seine Kanaele aus ihren Kategorien heraus,
+/// ohne dass es an der Anfrage zu sehen waere.
+///
+/// Das Pflichtfeld kostet die Umschreibung [`pflicht_option`]: serde
+/// behandelt ein `Option<T>` von sich aus als auslassbar, auch ohne
+/// `#[serde(default)]`, und genau diese Bequemlichkeit ist hier die Falle.
+///
+/// Der dritte Weg — `Option<Option<Snowflake>>`, um „weggelassen" von
+/// `null` zu unterscheiden — ist verworfen: er fuehrt drei Zustaende ein,
+/// die eine Anordnung nicht hat.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelPositionBody {
+    /// Welcher Kanal.
+    pub id: Snowflake,
+    /// Seine neue Stelle in der Liste, kleiner zuerst.
+    pub position: i32,
+    /// Seine Kategorie danach. `null` heisst: in keiner.
+    #[serde(deserialize_with = "pflicht_option")]
+    pub parent_id: Option<Snowflake>,
+}
+
+/// Liest ein `Option<Snowflake>`, das **dastehen** muss.
+///
+/// serde macht aus einem `Option<T>` im Ableiten von sich aus ein
+/// auslassbares Feld. Das ist fast immer bequem und an
+/// [`ChannelPositionBody::parent_id`] falsch: dort ist „fehlt" keine
+/// Aussage, und sie stillschweigend als `null` zu lesen hiesse, einen Kanal
+/// aus seiner Kategorie zu ziehen, weil ein Feld vergessen wurde. Ein
+/// eigenes `deserialize_with` hebt die Vorgabe auf — ohne `default` daneben
+/// verlangt serde das Feld.
+fn pflicht_option<'de, D>(d: D) -> Result<Option<Snowflake>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Snowflake>::deserialize(d)
+}
+
 /// Anfragekoerper von `POST /api/v1/guilds/{id}/channels`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateChannelBody {

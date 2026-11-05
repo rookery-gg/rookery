@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use rookery_chat::model::{
-    Attachment, Ban, Channel, ChannelKind, ChannelSettings, Guild, GuildMember, Invite, Message,
-    Overwrite, OverwriteKind, Page, Role,
+    Attachment, Ban, Channel, ChannelKind, ChannelPosition, ChannelSettings, Guild, GuildMember,
+    Invite, Message, Overwrite, OverwriteKind, Page, Role,
 };
 use rookery_chat::permissions::Permissions;
 use rookery_chat::relationship::{Relationship, RelationshipState};
@@ -753,6 +753,62 @@ impl ChannelStore for PgChannelStore {
         self.by_id(id)
             .await?
             .ok_or_else(|| Error::not_found("Kanal"))
+    }
+
+    async fn set_positions(
+        &self,
+        guild_id: Snowflake,
+        positions: &[ChannelPosition],
+    ) -> Result<(), Error> {
+        if positions.is_empty() {
+            return Ok(());
+        }
+
+        let ids: Vec<i64> = positions.iter().map(|p| to_db(p.id)).collect();
+        let stellen: Vec<i32> = positions.iter().map(|p| p.position).collect();
+        // `Vec<Option<i64>>` und nicht zwei Anweisungen fuer „mit" und
+        // „ohne Kategorie": `unnest` auf ein `bigint[]` mit NULL darin gibt
+        // NULL in der Zeile, und NULL ist in `channels.parent_id` genau
+        // „in keiner Kategorie". Die Umrechnung von `None` nach NULL
+        // passiert damit hier und nicht in einem Zweig daneben.
+        let eltern: Vec<Option<i64>> = positions.iter().map(|p| p.parent_id.map(to_db)).collect();
+
+        // Eine einzige Anweisung ueber drei entpackte Felder statt einer
+        // Schleife in einer Transaktion, genau wie `RoleStore::set_positions`
+        // und aus demselben Grund: eine Anweisung ist atomar, ohne dass
+        // dieser Speicher eine Transaktion aufmachen und wieder zumachen
+        // muesste — und niemand kann einen Zwischenzustand lesen, in dem
+        // zwei Kanaele dieselbe Stelle beanspruchen.
+        //
+        // `guild_id` in der Bedingung ist die Absicherung: eine fremde
+        // Kanal-ID in der Liste traefe sonst einen Kanal in einem anderen
+        // Server. Sie schliesst auch jeden Kanal **ohne** Server aus, denn
+        // dessen `guild_id` ist NULL und NULL ist nie gleich.
+        //
+        // `pos` und `eltern` statt `position` und `parent_id`: POSITION ist
+        // in PostgreSQL ein Schluesselwort (die Funktion `position(x in
+        // y)`), und ob es als Spaltenname einer Alias-Liste durchgeht,
+        // haengt an der Grammatik-Kategorie. Dieselbe Vorsicht wie bei den
+        // Rollen.
+        sqlx::query(
+            "UPDATE channels SET position = v.pos, parent_id = v.eltern
+             FROM unnest($2::bigint[], $3::int[], $4::bigint[]) AS v(id, pos, eltern)
+             WHERE channels.id = v.id AND channels.guild_id = $1",
+        )
+        .bind(to_db(guild_id))
+        .bind(&ids)
+        .bind(&stellen)
+        .bind(&eltern)
+        .execute(&self.pool)
+        .await
+        // `internal` und nicht `db_error`: `channels.parent_id` traegt
+        // bewusst keinen Fremdschluessel (die Begruendung steht in
+        // `0004_guild_description.sql`), also kommt von hier kein Fehler,
+        // den ein Aufrufer beheben koennte. Dass die Kategorie existiert
+        // und eine ist, prueft `Chat::pruefe_eltern` vorher — hier noch
+        // einmal nachzusehen waere die zweite Stelle fuer dieselbe Regel.
+        .map_err(|e| Error::internal(format!("postgres: {e}")))?;
+        Ok(())
     }
 
     async fn delete(&self, id: Snowflake) -> Result<Channel, Error> {

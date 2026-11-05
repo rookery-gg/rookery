@@ -17,8 +17,8 @@ use rookery_chat::store::{
     MemoryRelationshipStore, MemoryRoleStore, MessageStore as _,
 };
 use rookery_chat::{
-    guild_templates, Audience, Ban, Channel, ChannelAttrs, ChannelKind, Chat, Envelope, Event,
-    Guild, Message, OverwriteKind, Permissions, RecordedEvents, Role, Stores,
+    guild_templates, Audience, Ban, Channel, ChannelAttrs, ChannelKind, ChannelPosition, Chat,
+    Envelope, Event, Guild, Message, OverwriteKind, Permissions, RecordedEvents, Role, Stores,
 };
 use rookery_files::{FileKey, FilePurpose, FileStore, Files, MemoryFileStore};
 use rookery_id::{Generator, Snowflake};
@@ -1851,6 +1851,310 @@ async fn vorlagenkanaele_haengen_unter_ihrer_kategorie() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn umsortieren_setzt_stelle_und_kategorie_in_einem_zug() {
+    let (chat, events) = chat();
+    let a = nutzer(1);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
+    let kategorie = chat
+        .create_channel(gilde.id, a, ChannelKind::Category, &attrs("Dach", 0))
+        .await
+        .unwrap();
+    let eins = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 1))
+        .await
+        .unwrap();
+    let zwei = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("plaudern", 2))
+        .await
+        .unwrap();
+    while events.next().is_some() {}
+
+    // Tauschen und gleichzeitig in die Kategorie ziehen: fuer den Nutzer
+    // eine Handlung, also eine Anfrage. In zwei Anfragen zerlegt stuende
+    // zwischen ihnen ein Zustand, in dem beide dieselbe Stelle
+    // beanspruchen.
+    let liste = chat
+        .reorder_channels(
+            gilde.id,
+            a,
+            &[
+                ChannelPosition {
+                    id: zwei.id,
+                    position: 1,
+                    parent_id: Some(kategorie.id),
+                },
+                ChannelPosition {
+                    id: eins.id,
+                    position: 2,
+                    parent_id: Some(kategorie.id),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        liste
+            .iter()
+            .map(|c| (c.id, c.position, c.parent_id))
+            .collect::<Vec<_>>(),
+        vec![
+            (kategorie.id, 0, None),
+            (zwei.id, 1, Some(kategorie.id)),
+            (eins.id, 2, Some(kategorie.id)),
+        ],
+        "die Antwort ist die ganze sichtbare Liste, aufsteigend nach Stelle",
+    );
+
+    // Ein `ChannelUpdate` je verschobenem Kanal und keines mehr: das
+    // Ereignis traegt `position` und `parent_id` schon, also braucht eine
+    // Umsortierung keine eigene Feldnummer.
+    let mut gesehen = Vec::new();
+    while let Some(e) = events.next() {
+        assert_eq!(e.audience, Audience::Guild(gilde.id), "{e:?}");
+        match e.event {
+            Event::ChannelUpdate(c) => gesehen.push((c.id, c.position, c.parent_id)),
+            other => panic!("unerwartet: {other:?}"),
+        }
+    }
+    assert_eq!(
+        gesehen,
+        vec![
+            (zwei.id, 1, Some(kategorie.id)),
+            (eins.id, 2, Some(kategorie.id)),
+        ],
+    );
+
+    // Und wieder heraus: `parent_id: None` heisst „in keiner Kategorie"
+    // und nicht „unveraendert" -- ein Eintrag der Liste ist die
+    // vollstaendige Aussage ueber einen Kanal.
+    let liste = chat
+        .reorder_channels(
+            gilde.id,
+            a,
+            &[ChannelPosition {
+                id: eins.id,
+                position: 3,
+                parent_id: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        liste.iter().find(|c| c.id == eins.id).unwrap().parent_id,
+        None,
+    );
+}
+
+#[tokio::test]
+async fn umsortieren_weist_widerspruch_und_fremden_kanal_ab() {
+    let (chat, _, channels, _, _) = chat_mit_speichern();
+    let a = nutzer(1);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
+    let andere = chat
+        .create_guild(a, "Die Dohlen", "", Some("leer"))
+        .await
+        .unwrap();
+    let kategorie = chat
+        .create_channel(gilde.id, a, ChannelKind::Category, &attrs("Dach", 0))
+        .await
+        .unwrap();
+    let text = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 1))
+        .await
+        .unwrap();
+    let fremd = chat
+        .create_channel(andere.id, a, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap();
+
+    let stelle = |id, position, parent_id| ChannelPosition {
+        id,
+        position,
+        parent_id,
+    };
+
+    // Derselbe Kanal zweimal: ein Widerspruch im Koerper, und der eine
+    // Schreibvorgang darunter koennte beide Werte anwenden.
+    let err = chat
+        .reorder_channels(
+            gilde.id,
+            a,
+            &[stelle(text.id, 1, None), stelle(text.id, 2, None)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 400, "{err}");
+    assert_eq!(err.to_problem().field.as_deref(), Some("id"), "{err}");
+
+    // Zwei Kanaele auf derselben Stelle derselben Kategorie: der Aufrufer
+    // sagt zweimal, was vorn steht.
+    let err = chat
+        .reorder_channels(
+            gilde.id,
+            a,
+            &[stelle(text.id, 1, None), stelle(kategorie.id, 1, None)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_problem().field.as_deref(), Some("position"), "{err}");
+
+    // Dieselbe Stelle in **verschiedenen** Kategorien ist kein
+    // Gleichstand: die Stelle gilt innerhalb ihrer Kategorie.
+    assert!(chat
+        .reorder_channels(
+            gilde.id,
+            a,
+            &[
+                stelle(text.id, 1, Some(kategorie.id)),
+                stelle(kategorie.id, 1, None),
+            ],
+        )
+        .await
+        .is_ok());
+
+    // Eine Kategorie in eine Kategorie: dieselbe Ablehnung wie beim
+    // Anlegen, und sie steht nur in `pruefe_eltern`.
+    let err = chat
+        .reorder_channels(gilde.id, a, &[stelle(kategorie.id, 1, Some(kategorie.id))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_problem().field.as_deref(),
+        Some("parent_id"),
+        "{err}"
+    );
+
+    // Und Eltern, die keine Kategorie sind, auch nicht.
+    let err = chat
+        .reorder_channels(gilde.id, a, &[stelle(kategorie.id, 1, Some(text.id))])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_problem().field.as_deref(),
+        Some("parent_id"),
+        "{err}"
+    );
+
+    // Ein Kanal eines anderen Servers: 404 auf den Kanal und nicht 400.
+    // Wer eine Server-Route nennt, soll aus der Antwort nicht ablesen, ob
+    // es den Kanal irgendwo gibt.
+    let err = chat
+        .reorder_channels(gilde.id, a, &[stelle(fremd.id, 1, None)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+
+    // Ein Kanal **ohne** Server genauso, und ohne dass der Dienst dazu
+    // etwas Eigenes sagt: `gildenkanal` vergleicht `channel.guild_id`, und
+    // `None` ist nie `Some(guild_id)`.
+    let dmkanal = nutzer(50);
+    channels.insert(dm(dmkanal, &[a, nutzer(2)])).await.unwrap();
+    let err = chat
+        .reorder_channels(gilde.id, a, &[stelle(dmkanal, 1, None)])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
+
+    // Nichts davon hat geschrieben: der eine abgewiesene Eintrag haette
+    // sonst die Eintraege vor ihm mitgenommen.
+    let liste = chat.channels(gilde.id, a).await.unwrap();
+    assert_eq!(
+        liste
+            .iter()
+            .map(|c| (c.id, c.position, c.parent_id))
+            .collect::<Vec<_>>(),
+        vec![(kategorie.id, 1, None), (text.id, 1, Some(kategorie.id)),],
+        "es gilt der Stand der einen gelungenen Umsortierung",
+    );
+}
+
+#[tokio::test]
+async fn umsortieren_braucht_manage_channels_in_jedem_kanal() {
+    let (chat, _) = chat();
+    let a = nutzer(1);
+    let b = nutzer(2);
+    let gilde = chat
+        .create_guild(a, "Die Kraehen", "", Some("leer"))
+        .await
+        .unwrap();
+    chat.join_guild(gilde.id, b, false).await.unwrap();
+    let offen = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("allgemein", 0))
+        .await
+        .unwrap();
+    let gesperrt = chat
+        .create_channel(gilde.id, a, ChannelKind::Text, &attrs("rat", 1))
+        .await
+        .unwrap();
+    rolle_fuer(
+        &chat,
+        gilde.id,
+        a,
+        Some(b),
+        "Baumeister",
+        Permissions::MANAGE_CHANNELS,
+        3,
+    )
+    .await;
+
+    // Auf Serverebene darf b umsortieren.
+    assert!(chat
+        .reorder_channels(
+            gilde.id,
+            b,
+            &[ChannelPosition {
+                id: offen.id,
+                position: 1,
+                parent_id: None,
+            }],
+        )
+        .await
+        .is_ok());
+
+    // Eine Ueberschreibung nimmt ihm das Recht in **einem** Kanal. Nur auf
+    // Serverebene geprueft waere diese Sammelroute der Weg daran vorbei --
+    // darum verlangt sie das Recht je Kanal.
+    chat.set_overwrite(
+        gesperrt.id,
+        a,
+        OverwriteKind::Role,
+        gilde.id,
+        Permissions::NONE,
+        Permissions::MANAGE_CHANNELS,
+    )
+    .await
+    .unwrap();
+    let err = chat
+        .reorder_channels(
+            gilde.id,
+            b,
+            &[ChannelPosition {
+                id: gesperrt.id,
+                position: 0,
+                parent_id: None,
+            }],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 403, "{err}");
+
+    // Und wer die Gilde ueberhaupt nicht bewohnt, bekommt 404 -- auch bei
+    // leerem Koerper, denn sonst antwortete die Route einem Fremden mit
+    // einer leeren Kanalliste statt mit „gibt es nicht".
+    let err = chat
+        .reorder_channels(gilde.id, nutzer(9), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(err.status().as_u16(), 404, "{err}");
 }
 
 #[tokio::test]

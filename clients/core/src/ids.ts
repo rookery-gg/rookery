@@ -26,6 +26,24 @@ export function alsBigint(wert: Snowflake): bigint {
 }
 
 /**
+ * Vergleicht zwei IDs der Groesse nach, fuer `Array.prototype.sort`.
+ *
+ * Nicht `a < b` auf den Zeichenketten: die Dezimalform sortierte dort
+ * `"10"` vor `"9"`, und zwei Snowflakes aus verschiedenen Epochen haben
+ * verschiedene Laengen. Und nicht `Number(a) - Number(b)`: ab 2^53 rundet
+ * das, und dann sind zwei verschiedene IDs gleich gross.
+ *
+ * Steht hier, weil es eine Rechnung mit IDs ist -- die gehoeren in diese
+ * Datei und in keine andere.
+ */
+export function vergleicheIds(a: Snowflake, b: Snowflake): number {
+  const links = BigInt(a);
+  const rechts = BigInt(b);
+  if (links === rechts) return 0;
+  return links < rechts ? -1 : 1;
+}
+
+/**
  * Der Erstellzeitpunkt, der in der ID selbst steckt.
  *
  * Deshalb traegt eine Nachricht auf dem Draht kein eigenes Feld dafuer:

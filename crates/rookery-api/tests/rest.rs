@@ -665,6 +665,117 @@ async fn eine_art_die_es_nicht_gibt_nennt_das_feld() {
 }
 
 #[tokio::test]
+async fn die_kanalliste_wird_in_einem_zug_umsortiert() {
+    let app = app();
+    let token = mit_token(&app).await;
+    let (gilde_id, kanal_id) = gilde_mit_kanal(&app, &token).await;
+    let pfad = format!("/api/v1/guilds/{gilde_id}/channels");
+
+    let (_, kategorie) = post_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!({"name": "Dach", "kind": "category", "position": 2}),
+    )
+    .await;
+    let kategorie_id = kategorie["id"].as_str().unwrap().to_owned();
+
+    // Ohne Token gar nichts, und zwar bevor der Koerper etwas bewirkt.
+    let (status, _) = anfrage(
+        &app,
+        Request::builder()
+            .method("PATCH")
+            .uri(&pfad)
+            .header("content-type", "application/json")
+            .body(Body::from(json!([]).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // `parent_id` ist Pflicht und keine Vorgabe: ein Eintrag dieser Liste
+    // ist die vollstaendige Aussage ueber einen Kanal, und ein
+    // weggelassenes Feld duerfte nicht stillschweigend „keine Kategorie"
+    // heissen. Der JSON-Extraktor lehnt den Koerper ab, bevor der Dienst
+    // ihn sieht -- darum 422 und kein `problem+json`.
+    let (status, _) = patch_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!([{"id": kanal_id, "position": 1}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Verschieben und in die Kategorie ziehen, in einer Anfrage: zwei
+    // Anfragen haetten dazwischen einen Zustand, in dem zwei Kanaele
+    // dieselbe Stelle beanspruchen.
+    let (status, liste) = patch_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!([{"id": kanal_id, "position": 3, "parent_id": kategorie_id}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    let verschoben = liste
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == kanal_id.as_str())
+        .unwrap();
+    assert_eq!(verschoben["position"], 3);
+    // Die ID steht als Dezimalstring in der Antwort, wie ueberall in dieser
+    // API: ab 2^53 rundet JavaScript eine Zahl still.
+    assert_eq!(verschoben["parent_id"], kategorie_id.as_str());
+    // Und die Antwort ist die ganze Liste, aufsteigend nach Stelle -- nicht
+    // nur der verschobene Kanal.
+    assert_eq!(
+        liste
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["position"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![0, 2, 3],
+    );
+
+    // Und wieder heraus: `null` heisst „in keiner Kategorie".
+    let (status, liste) = patch_mit_token(
+        &app,
+        &pfad,
+        &token,
+        json!([{"id": kanal_id, "position": 1, "parent_id": null}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{liste}");
+    let verschoben = liste
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == kanal_id.as_str())
+        .unwrap();
+    // Das Feld **fehlt**, statt `null` zu tragen: dieselbe Entscheidung wie
+    // bei `guild_id` eines Kanals ohne Server, und mit derselben Wirkung —
+    // TypeScript muss den Fall unterscheiden.
+    assert!(verschoben.get("parent_id").is_none(), "{verschoben}");
+
+    // Wer nicht verwalten darf, bekommt 403 und nicht etwa eine stille
+    // Ablehnung: dass es den Server gibt, weiss ein Mitglied schon.
+    let b = zweiter_nutzer(&app).await;
+    beitreten(&app, &gilde_id, &token, &b).await;
+    let (status, body) = patch_mit_token(
+        &app,
+        &pfad,
+        &b,
+        json!([{"id": kanal_id, "position": 0, "parent_id": null}]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["type"], "urn:rookery:error:forbidden");
+}
+
+#[tokio::test]
 async fn zwei_nutzer_unterhalten_sich_ueber_rest() {
     let app = app();
     let a = mit_token(&app).await;

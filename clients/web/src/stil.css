@@ -373,18 +373,142 @@ button:focus-visible {
   margin-right: 0.35rem;
 }
 
-/* Eine Kategorie: Ueberschrift und kein Knopf. Kein `:hover` und kein
-   Zeiger -- sie soll nicht anklickbar aussehen, weil sie es nicht ist.
-   Die Einrueckung der Kanaele darunter spart sich die Liste: der Server
-   sortiert flach nach `position`, und eine Einrueckung waere eine
-   Verschachtelung behauptet, die die Liste nicht kennt. */
+/* Eine Zeile der Kanalliste: der Knopf nimmt den Platz, und was beim
+   Sortieren dazukommt, steht rechts daneben. Ein Raster und kein
+   `float`: die Zahl der Bedienelemente wechselt mit dem Schalter. */
+.kanalliste .zeile {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+/* Die Kanaele einer Kategorie stehen eingerueckt. Das ist die
+   Verschachtelung, die die flache Liste bis zum Umsortieren nicht hatte:
+   gruppiert wird jetzt nach `parent_id`, also darf die Einrueckung sie
+   auch behaupten. */
+.kanalliste .zeile.eingeruckt {
+  padding-left: 0.6rem;
+}
+
+/* `flex-basis: 0` und nicht `auto`: `auto` naehme die Breite 100% aus
+   `.spalte li button`, und in einer umbrechenden Zeile schoebe das die
+   Pfeile daneben auf die naechste. Umbrechen soll nur die Auswahl. */
+.kanalliste .zeile > button:first-child {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Eine Kategorie: Ueberschrift **und** Schalter. Bis zum Umsortieren war
+   sie nur das erste davon und ausdruecklich nicht anklickbar -- jetzt
+   klappt sie zu und wieder auf, und damit loest der Zeiger darauf etwas
+   ein. Sie oeffnet weiter keinen Kanal: sie hat keine Nachrichtenliste. */
 .spalte li.kategorie {
-  padding: 0.6rem 0.4rem 0.2rem;
+  padding-top: 0.5rem;
+}
+
+.kanalliste .kategorieknopf {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+  padding: 0.25rem 0.4rem;
   font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-leise);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kanalliste .kategorieknopf:hover {
+  background: var(--grund-3);
+  color: var(--text);
+}
+
+/* Das Dreieck ist aus Rahmen gebaut und kein Zeichen, wie im Kopf der
+   Spalte: ein Glyph wie "▾" ist je nach Schrift mal ein Pfeil, mal ein
+   Emoji und mal ein Kasten. Zugeklappt zeigt es nach rechts. */
+.kanalliste .pfeil {
+  flex: 0 0 auto;
+  border: 0.28rem solid transparent;
+  border-top-color: currentColor;
+  margin-top: 0.28rem;
+}
+
+.kanalliste .pfeil.zu {
+  border-top-color: transparent;
+  border-left-color: currentColor;
+  margin-top: 0;
+  margin-left: 0.14rem;
+}
+
+/* Der Schalter steht oben in der Liste und nicht im Kopf der Spalte: er
+   gehoert zur Liste, und der Kopf ist voll. Rechts, damit er die
+   Kanalnamen nicht einrueckt. */
+.kanalliste .sortierschalter {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 0.8rem;
+}
+
+.kanalliste .sortierschalter button {
+  width: auto;
+}
+
+/* `width: auto` ausgeschrieben gegen `.spalte li button { width: 100% }`:
+   dort ist der Kanalname gemeint, der die Zeile fuellt. Ein Pfeil, der
+   das tut, schiebt alles andere hinaus. */
+.kanalliste .schieber {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0.1rem 0.25rem;
+  line-height: 1;
+  text-align: center;
+}
+
+/* Die Auswahl der Kategorie bricht auf eine eigene Zeile um und steht
+   nicht neben den Pfeilen: in einer 15rem breiten Spalte blieben vom
+   Kanalnamen sonst vier Zeichen uebrig. Eine Zeile mehr gibt es nur,
+   solange der Schalter steht. */
+.kanalliste .zeile {
+  flex-wrap: wrap;
+}
+
+.kanalliste select {
+  flex: 1 0 100%;
+  margin: 0.15rem 0 0.35rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: inherit;
+  background: var(--grund);
+  border: 1px solid var(--linie);
+  border-radius: 6px;
+  padding: 0.15rem;
+}
+
+/* Die zwei Knoepfe zum Anlegen teilen sich die Zeile. Nicht `.anlegen`:
+   das ist die aufklappende Flaeche der Gildenleiste, und sie ist
+   `position: absolute` -- derselbe Name haette diese Knoepfe quer ueber
+   die Oberflaeche gelegt. */
+.spalte .kanalanlegen {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.spalte .kanalanlegen button {
+  flex: 1 1 0;
+  text-align: center;
 }
 
 .spalte > footer {

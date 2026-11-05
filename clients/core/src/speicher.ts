@@ -14,6 +14,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { immer } from "zustand/middleware/immer";
 
 import type { GatewayStatus } from "./gateway";
+import { vergleicheIds } from "./ids";
 import type {
   Channel,
   Guild,
@@ -68,7 +69,7 @@ export interface SpeicherZustand {
    *
    * Nur Kanaele **mit** Server. Ein Kanal ohne Server hat keinen Schluessel,
    * unter dem er hier stehen koennte, und `"0"` oder `"undefined"` waere ein
-   * Server, den es nicht gibt; siehe `kanalDazu`.
+   * Server, den es nicht gibt; siehe `kanalSetzen`.
    */
   kanaele: Record<Snowflake, Channel[]>;
   /**
@@ -162,7 +163,8 @@ export interface SpeicherZustand {
   gildeDazu: (gilde: Guild) => void;
   gildeAendern: (id: Snowflake, aenderung: GildeAenderung) => void;
   setKanaele: (guildId: Snowflake, kanaele: Channel[]) => void;
-  kanalDazu: (kanal: Channel) => void;
+  /** Legt einen Kanal **mit** Server an oder ersetzt ihn. */
+  kanalSetzen: (kanal: Channel) => void;
   setDmKanaele: (kanaele: Channel[]) => void;
   /** Legt einen Kanal ohne Server an oder ersetzt ihn. */
   dmKanalDazu: (kanal: Channel) => void;
@@ -235,7 +237,7 @@ const LEER = {
   | "gildeDazu"
   | "gildeAendern"
   | "setKanaele"
-  | "kanalDazu"
+  | "kanalSetzen"
   | "setDmKanaele"
   | "dmKanalDazu"
   | "dmKanalWeg"
@@ -340,17 +342,36 @@ export function erzeugeSpeicher(): Speicher {
       // geschluesselt, und ein Kanal ohne Server hat keinen. Er gehoert
       // nach `dmKanaele`, und dorthin bringt ihn `dmKanalDazu`.
       //
-      // Hier wird er weggelassen und nicht umgeleitet. Ein `kanalDazu`,
+      // Hier wird er weggelassen und nicht umgeleitet. Ein `kanalSetzen`,
       // das je nach Feld in die eine oder andere Ablage schreibt, waere
       // bequem und genau die Stelle, an der ein Aufrufer nicht mehr weiss,
       // was er eigentlich eintraegt. Die beiden Wege sind getrennt, weil
       // die beiden Arten von Kanal getrennt sind.
-      kanalDazu: (kanal) =>
+      //
+      // Anlegen **und** ersetzen in einem Setzer, und danach sortiert:
+      // „dieser Kanal ist jetzt so" ist eine Aussage, und zwei Setzer
+      // dafuer waeren zwei Ablagen derselben Liste, von denen eine
+      // irgendwann eine Aenderung verschluckt. Bis zum Umsortieren stand
+      // hier ein reines `kanalDazu`, das einen vorhandenen Kanal liegen
+      // liess -- ein `CHANNEL_UPDATE` haette damit nichts getan.
+      //
+      // Sortiert wird nach Stelle und **dann** nach ID, genau wie
+      // `ChannelStore::for_guild` auf dem Server: so ist die Ordnung auch
+      // bei Gleichstand eindeutig, und eine Umsortierung landet ohne
+      // Nachfrage an der richtigen Stelle der Liste.
+      kanalSetzen: (kanal) =>
         set((z) => {
           const server = kanal.guild_id;
           if (server === undefined) return;
           const liste = (z.kanaele[server] ??= []);
-          if (!liste.some((k) => k.id === kanal.id)) liste.push(kanal);
+          const stelle = liste.findIndex((k) => k.id === kanal.id);
+          if (stelle === -1) liste.push(kanal);
+          else liste[stelle] = kanal;
+          liste.sort((a, b) =>
+            a.position !== b.position
+              ? a.position - b.position
+              : vergleicheIds(a.id, b.id),
+          );
         }),
 
       setDmKanaele: (kanaele) =>

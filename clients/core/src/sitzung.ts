@@ -21,6 +21,7 @@ import {
   type Member,
   type Message,
   type Overwrite,
+  type ChannelPosition,
   type PatchRole,
   type PutOverwrite,
   type RelationshipState,
@@ -220,8 +221,118 @@ export class Sitzung {
   /** Legt einen Kanal an und oeffnet ihn, aus demselben Grund. */
   async kanalAnlegen(guildId: Snowflake, name: string): Promise<void> {
     const kanal = await this.rest.createChannel(guildId, { name });
-    this.speicher.getState().kanalDazu(kanal);
+    this.speicher.getState().kanalSetzen(kanal);
     await this.kanalOeffnen(guildId, kanal.id);
+  }
+
+  /** Legt eine Kategorie an. Sie gruppiert nur, man geht nicht hinein. */
+  async kategorieAnlegen(guildId: Snowflake, name: string): Promise<void> {
+    const kanal = await this.rest.createChannel(guildId, {
+      name,
+      kind: "category",
+    });
+    this.speicher.getState().kanalSetzen(kanal);
+  }
+
+  /**
+   * Schiebt einen Kanal um einen Platz **innerhalb seiner Kategorie**.
+   *
+   * Getauscht wird mit dem Nachbarn in derselben Kategorie, und beide
+   * Stellen gehen in einem Zug hinaus -- dieselbe Form wie
+   * `rolleVerschieben` und aus demselben Grund: einzeln verschoben gaebe
+   * es einen Zwischenzustand, in dem zwei Kanaele dieselbe Stelle
+   * beanspruchen.
+   *
+   * „Innerhalb seiner Kategorie" ist die Entscheidung dieser Methode und
+   * nicht die der Route: der Server nimmt jede Anordnung. Hier soll ein
+   * Klick auf „höher" aber nicht einen Kanal aus seiner Kategorie
+   * schieben, weil ueber ihm zufaellig die naechste Ueberschrift steht --
+   * das waere eine Bewegung, die der Nutzer nicht verlangt hat. Eine
+   * Kategorie tauscht mit der naechsten Kategorie, wieder aus demselben
+   * Grund.
+   *
+   * Hinein und hinaus geht es ueber {@link Sitzung.kanalInKategorie}.
+   */
+  async kanalVerschieben(
+    guildId: Snowflake,
+    channelId: Snowflake,
+    richtung: "hoch" | "runter",
+  ): Promise<void> {
+    const alle = this.speicher.getState().kanaele[guildId] ?? [];
+    const selbst = alle.find((k) => k.id === channelId);
+    if (selbst === undefined) return;
+
+    // Die Geschwister sind die mit derselben Kategorie; bei einer
+    // Kategorie sind es die anderen Kategorien. Ein Textkanal ohne
+    // Kategorie und eine Kategorie haben beide `parent_id === undefined`
+    // und sind trotzdem keine Nachbarn -- eine Ueberschrift tauscht mit
+    // einer Ueberschrift.
+    const istKategorie = selbst.kind === "category";
+    const geschwister = alle.filter(
+      (k) =>
+        k.parent_id === selbst.parent_id &&
+        (k.kind === "category") === istKategorie,
+    );
+    const stelle = geschwister.findIndex((k) => k.id === channelId);
+    const nachbar = geschwister[richtung === "hoch" ? stelle - 1 : stelle + 1];
+    if (nachbar === undefined) return;
+
+    let positionen: ChannelPosition[] = [
+      { id: selbst.id, position: nachbar.position, parent_id: selbst.parent_id },
+      { id: nachbar.id, position: selbst.position, parent_id: nachbar.parent_id },
+    ];
+    if (nachbar.position === selbst.position) {
+      // Gleichstand: ein Tausch bewegt nichts, und der Server lehnte
+      // zwei gleiche Stellen in derselben Kategorie ohnehin ab. Dann wird
+      // nur der eigene Kanal um eins versetzt; das loest den Gleichstand
+      // in die gewuenschte Richtung auf. Gleichstaende gibt es wirklich:
+      // ein neu angelegter Kanal kommt auf Stelle 0.
+      //
+      // Dabei wird **nicht** bei 0 abgefangen, anders als bei den Rollen:
+      // dort ist 0 die Stelle von `@everyone`, hier ist 0 eine Stelle wie
+      // jede andere. Eine negative sortiert einfach davor, und sie
+      // abzufangen hiesse, dass ein Klick auf „höher" ganz oben nichts
+      // tut, obwohl darueber noch ein Kanal steht.
+      positionen = [
+        {
+          id: selbst.id,
+          position: selbst.position + (richtung === "hoch" ? -1 : 1),
+          parent_id: selbst.parent_id,
+        },
+      ];
+    }
+    const aktuell = await this.rest.reorderChannels(guildId, positionen);
+    this.#kanaeleSetzen(guildId, aktuell);
+  }
+
+  /**
+   * Zieht einen Kanal in eine Kategorie oder aus allen heraus.
+   *
+   * Dieselbe Route wie das Verschieben, und das ist der Punkt: in eine
+   * Kategorie ziehen aendert die Stellen seiner neuen Nachbarn mit. Er
+   * landet **hinter** dem letzten dort -- „an den Anfang" waere eine
+   * zweite Entscheidung, die niemand getroffen hat, und sie liesse sich
+   * mit „höher" nachholen.
+   */
+  async kanalInKategorie(
+    guildId: Snowflake,
+    channelId: Snowflake,
+    parentId: Snowflake | undefined,
+  ): Promise<void> {
+    const alle = this.speicher.getState().kanaele[guildId] ?? [];
+    const selbst = alle.find((k) => k.id === channelId);
+    // Eine Kategorie steht nicht in einer Kategorie -- der Server lehnt es
+    // ab, und ein Aufruf, der dort ins 400 laeuft, ist ein Fehler im
+    // Aufrufer und keine Eingabe des Nutzers.
+    if (selbst === undefined || selbst.kind === "category") return;
+    if (selbst.parent_id === parentId) return;
+
+    const dort = alle.filter((k) => k.parent_id === parentId && k.kind !== "category");
+    const hinten = dort.reduce((max, k) => Math.max(max, k.position), -1);
+    const aktuell = await this.rest.reorderChannels(guildId, [
+      { id: channelId, position: hinten + 1, parent_id: parentId },
+    ]);
+    this.#kanaeleSetzen(guildId, aktuell);
   }
 
   /**
@@ -1079,8 +1190,36 @@ export class Sitzung {
         return;
       }
       case "channelCreate":
-        z.kanalDazu(kanalAusDraht(ereignis.event.value));
+        z.kanalSetzen(kanalAusDraht(ereignis.event.value));
         return;
+      case "channelUpdate": {
+        // Dass dieser Fall bis zum Umsortieren **gar nicht** behandelt war,
+        // ist eine vorhandene Luecke und wird hier geschlossen, weil ohne
+        // sie eine Umsortierung in jedem anderen Fenster unsichtbar bliebe
+        // -- auch im eigenen zweiten.
+        //
+        // `ChannelUpdate` traegt nicht `recipient_ids`: es gibt sie bei
+        // einem Server-Kanal nicht, und nur ein Server-Kanal kommt hier an
+        // (ein Kanal ohne Server hat sein eigenes `dmChannelUpdate`). Die
+        // vorhandene Liste bleibt darum nicht stehen, sondern ist leer --
+        // genau wie der Server sie liefert.
+        const c = ereignis.event.value;
+        const id = alsSnowflake(c.id);
+        z.kanalSetzen({
+          id,
+          // Wie in `kanalAusDraht`: 0 heisst auf dem Draht „nichts". Hier
+          // trifft es beide IDs -- `guild_id` 0 kann es in diesem Ereignis
+          // nicht geben, `parent_id` 0 heisst „in keiner Kategorie".
+          ...(c.guildId === 0n ? {} : { guild_id: alsSnowflake(c.guildId) }),
+          ...(c.parentId === 0n ? {} : { parent_id: alsSnowflake(c.parentId) }),
+          kind: kanalart(c.kind),
+          name: c.name,
+          position: c.position,
+          recipient_ids: [],
+          created_at_ms: entstanden(id),
+        });
+        return;
+      }
       default:
         // Typing, Presence, Reaktionen, Sprachzustaende: das Protokoll
         // kennt sie, der Server schickt sie noch nicht, und die
@@ -1244,6 +1383,11 @@ function kanalAusDraht(k: DrahtKanal): Channel {
   return {
     id,
     ...(k.guildId === 0n ? {} : { guild_id: alsSnowflake(k.guildId) }),
+    // Dieselbe Umrechnung fuer `parent_id`, und sie ist noetig, seit die
+    // Oberflaeche nach Kategorien gruppiert: eine 0 landete sonst als
+    // Elternkanal "0" im Zustand, und die Gruppierung legte jeden Kanal
+    // ohne Kategorie unter eine Ueberschrift, die es nicht gibt.
+    ...(k.parentId === 0n ? {} : { parent_id: alsSnowflake(k.parentId) }),
     kind: kanalart(k.kind),
     name: k.name,
     position: k.position,

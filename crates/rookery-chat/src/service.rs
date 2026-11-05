@@ -11,6 +11,7 @@
 //!
 //! Vorlagen fuer die Erstbelegung einer Gilde mit Kategorien und Kanaelen.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rookery_core::Error;
@@ -19,8 +20,9 @@ use rookery_id::{Generator, Snowflake};
 
 use crate::events::{Envelope, Event, EventSink};
 use crate::model::{
-    self, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelSettings, Guild, GuildMember,
-    Invite, Message, NewAttachment, Overwrite, OverwriteKind, Page, Role, RolePatch,
+    self, Attachment, Ban, Channel, ChannelAttrs, ChannelKind, ChannelPosition, ChannelSettings,
+    Guild, GuildMember, Invite, Message, NewAttachment, Overwrite, OverwriteKind, Page, Role,
+    RolePatch,
 };
 use crate::permissions::{effective, PermissionContext, Permissions, Rank, Viewpoint};
 use crate::relationship::{Relationship, RelationshipState};
@@ -1857,6 +1859,159 @@ impl Chat {
             ))
             .await;
         Ok(updated)
+    }
+
+    /// Setzt Stelle und Kategorie mehrerer Kanaele in einem Zug.
+    ///
+    /// In einem Zug und nicht einzeln, aus demselben Grund wie bei
+    /// [`Chat::reorder_roles`]: eine Folge von Einzelverschiebungen laeuft
+    /// durch Zustaende, in denen zwei Kanaele dieselbe Stelle beanspruchen,
+    /// und wer dazwischen liest, sieht eine Liste, die niemand so gemeint
+    /// hat.
+    ///
+    /// **Die Kategorie geht mit.** Einen Kanal in eine Kategorie zu ziehen
+    /// ist fuer den Nutzer dieselbe Handlung wie ihn zu verschieben, und sie
+    /// aendert die Stellen seiner neuen Nachbarn mit; ueber
+    /// [`Chat::update_channel`] geschrieben waere das zwei Anfragen und
+    /// zwischen ihnen genau der Zustand, den dieser Weg vermeidet. Dass
+    /// `PATCH /channels/{id}` `position` und `parent_id` weiter annimmt, ist
+    /// kein zweiter Weg zur Ordnung, sondern der Weg fuer **einen** Kanal —
+    /// und die Pruefungen darin sind dieselben, weil beide durch
+    /// [`Chat::pruefe_eltern`] gehen.
+    ///
+    /// **Das Recht wird je Kanal verlangt und nicht einmal auf
+    /// Serverebene.** Eine Kanal-Ueberschreibung darf `MANAGE_CHANNELS`
+    /// hier geben oder nehmen; nur auf Serverebene geprueft waere diese
+    /// Sammelroute der Weg um eine Ueberschreibung herum, die das Recht in
+    /// einem Kanal ausdruecklich entzieht. Gerechnet wird dabei nichts
+    /// Neues: jeder Eintrag geht durch [`Chat::gildenkanal`], also durch
+    /// dieselbe Tuer wie jeder andere Kanalpfad.
+    ///
+    /// **Was es kostet:** eine Mitgliedschafts-, Rollen- und
+    /// Ueberschreibungsabfrage **je Eintrag**, weil [`Chat::gildenkanal`]
+    /// die eine Tuer ist und sie den ganzen Zugang laedt. Dieselbe Rechnung
+    /// wie das N+1 in [`Chat::channels`] und mit derselben Abkuerzung:
+    /// eine Abfrage, sobald der Speicher sie liefert. Den Zugang hier von
+    /// Hand zusammenzusetzen waere schneller und die zweite Stelle, an der
+    /// Kanalzugang entsteht — genau die, gegen die
+    /// [`Chat::kanalzugang`] gebaut ist.
+    ///
+    /// **Was diese Route nicht zusagt:** dass danach keine zwei Kanaele des
+    /// Servers dieselbe Stelle haben. Geprueft wird nur der Koerper gegen
+    /// sich selbst — zwei Eintraege fuer denselben Kanal und zwei
+    /// Eintraege auf derselben Stelle derselben Kategorie. Mehr liesse sich
+    /// heute nicht halten: ein neu angelegter Kanal kommt auf die Stelle,
+    /// die der Aufrufer nennt, und die Oberflaeche nennt 0, also stehen in
+    /// einem gewachsenen Server ohnehin mehrere auf 0. Die Liste bricht
+    /// davon nicht: `ChannelStore::for_guild` sortiert nach Stelle **und
+    /// dann** nach ID, also ist die Ordnung auch bei Gleichstand
+    /// eindeutig. Eine Zusage „alle Stellen sind eindeutig" braeuchte ein
+    /// Durchnummerieren beim Anlegen, und das ist ein eigener Gedanke.
+    ///
+    /// Ein Kanal **ohne** Server wird abgewiesen, ohne dass hier etwas dazu
+    /// stuende: [`Chat::gildenkanal`] vergleicht `channel.guild_id` mit dem
+    /// genannten Server, und `None` ist nie `Some(guild_id)`. Die Antwort
+    /// ist `404` auf den Kanal — ein Kanal ohne Server hat keine Stelle in
+    /// der Liste eines Servers, und wer danach fragt, soll nicht erfahren,
+    /// ob es ihn gibt.
+    ///
+    /// Zurueck kommt die Kanalliste, auf die der Aufrufer sehen darf — die
+    /// Antwort von [`Chat::channels`] und nicht die ungefilterte Liste:
+    /// eine Umsortierung ist kein Grund, einen verborgenen Kanal zu
+    /// zeigen.
+    ///
+    /// # Fehler
+    ///
+    /// [`Error::NotFound`] ohne Mitgliedschaft, wenn es einen der Kanaele
+    /// nicht gibt, er zu einem anderen Server gehoert oder dem Aufrufer
+    /// `VIEW_CHANNEL` darin fehlt; [`Error::Forbidden`] ohne
+    /// `MANAGE_CHANNELS` in einem der Kanaele; [`Error::InvalidArgument`]
+    /// bei einem Kanal zweimal im Koerper, zwei Eintraegen auf derselben
+    /// Stelle derselben Kategorie, einer Kategorie in einer Kategorie und
+    /// einer `parent_id`, die nicht auf eine Kategorie zeigt.
+    pub async fn reorder_channels(
+        &self,
+        guild_id: Snowflake,
+        user_id: Snowflake,
+        positions: &[ChannelPosition],
+    ) -> Result<Vec<Channel>, Error> {
+        // Der Zugang zuerst, und nicht nur fuer die Antwort am Ende: ohne
+        // ihn antwortete ein leerer Koerper auch einem Fremden, und zwar
+        // mit der leeren Kanalliste statt mit `404`.
+        let zugang = self.zugang(guild_id, user_id).await?;
+
+        // Erst alles pruefen, dann schreiben: eine halb angewandte
+        // Umsortierung ist genau der Zwischenzustand, den der eine
+        // Schreibvorgang vermeiden soll.
+        let mut gesehen: HashSet<Snowflake> = HashSet::with_capacity(positions.len());
+        let mut belegt: HashSet<(Option<Snowflake>, i32)> = HashSet::with_capacity(positions.len());
+        let mut geaendert = Vec::with_capacity(positions.len());
+        for eintrag in positions {
+            if !gesehen.insert(eintrag.id) {
+                return Err(Error::invalid(
+                    "id",
+                    "derselbe Kanal steht zweimal in der Liste".to_owned(),
+                ));
+            }
+            // Zwei Eintraege auf derselben Stelle derselben Kategorie sind
+            // ein Widerspruch im Koerper: der Aufrufer sagt zweimal, was
+            // ganz vorn steht. Je Kategorie und nicht ueber alle, weil die
+            // Stelle innerhalb ihrer Kategorie gilt — Stelle 1 in zwei
+            // verschiedenen Kategorien ist kein Gleichstand.
+            if !belegt.insert((eintrag.parent_id, eintrag.position)) {
+                return Err(Error::invalid(
+                    "position",
+                    format!(
+                        "Stelle {} ist in dieser Kategorie zweimal vergeben",
+                        eintrag.position
+                    ),
+                ));
+            }
+
+            let kanal = self.gildenkanal(eintrag.id, guild_id, user_id).await?;
+            verlangt(
+                kanal.rechte(),
+                Permissions::VIEW_CHANNEL.union(Permissions::MANAGE_CHANNELS),
+            )?;
+            // Dieselbe Pruefung wie beim Anlegen und beim Aendern: eine
+            // Kategorie steht nicht in einer Kategorie, und `parent_id`
+            // zeigt auf eine. Dass das Recht im **Zielordner** nicht
+            // geprueft wird, ist die vorhandene Lage und keine Luecke
+            // dieses Wegs: `PATCH /channels/{id}` prueft es auch nicht,
+            // und sie an einer von zwei Stellen einzufuehren waere eine
+            // Regel, die je nach Route anders gilt.
+            self.pruefe_eltern(kanal.channel.kind, eintrag.parent_id)
+                .await?;
+            geaendert.push(Channel {
+                position: eintrag.position,
+                parent_id: eintrag.parent_id,
+                ..kanal.channel
+            });
+        }
+
+        self.channels.set_positions(guild_id, positions).await?;
+        tracing::info!(%guild_id, anzahl = positions.len(), "Kanaele umsortiert");
+
+        // Ein `ChannelUpdate` je verschobenem Kanal und **kein** neues
+        // Sammelereignis: `channel_update` (Feld 12 in `gateway.proto`)
+        // traegt `position` und `parent_id` schon, also braucht eine
+        // Umsortierung keine neue Feldnummer. Fuer einen Client ist sie n
+        // Aenderungen, und jedes Ereignis traegt den ganzen Kanal — das
+        // letzte heilt also auch ein verpasstes davor. Ein eigenes
+        // Ereignis mit der ganzen Liste waere eine zweite Form derselben
+        // Auskunft, und die Reihenfolge, in der ein Client beides
+        // anwendet, waere eine Frage, die niemand beantworten muss.
+        //
+        // Welcher Empfaenger welchen Kanal sehen darf, entscheidet dabei
+        // weiter das Gateway je Verbindung (`Sicht::KanalFrisch`); hier
+        // wird nichts gefiltert, und darum steht hier auch keine zweite
+        // Sichtbarkeitsrechnung.
+        for channel in geaendert {
+            self.events
+                .publish(Envelope::to_guild(guild_id, Event::ChannelUpdate(channel)))
+                .await;
+        }
+        self.sicht.sichtbare_kanaele(&zugang).await
     }
 
     /// Loescht einen Kanal.

@@ -82,10 +82,21 @@ export interface Guild {
  * `recipient_ids` sind die Teilnehmer eines Kanals ohne Server. Bei einem
  * Server-Kanal ist die Liste leer: er hat keine eigenen Teilnehmer, er hat
  * die Mitglieder seines Servers.
+ *
+ * `parent_id` **fehlt**, wenn der Kanal in keiner Kategorie steht -- wie
+ * `guild_id` und aus demselben Grund: der Server laesst das Feld weg, und
+ * ein fehlendes Feld zwingt zur Fallunterscheidung. Eine Kategorie hat nie
+ * eine; sie steht nicht in einer Kategorie.
+ *
+ * `topic` fehlt in diesem Typ, obwohl der Server es schickt: es gibt noch
+ * keine Oberflaeche, die ein Kanalthema zeigt oder setzt, und ein Feld, das
+ * niemand liest, waere eine Zusage ohne Einloesung. Es kommt dazu, wenn es
+ * eine gibt.
  */
 export interface Channel {
   id: Snowflake;
   guild_id?: Snowflake;
+  parent_id?: Snowflake;
   kind: string;
   name: string;
   position: number;
@@ -341,6 +352,23 @@ export interface CreateChannel {
   name: string;
   kind?: string;
   position?: number;
+}
+
+/**
+ * Ein Eintrag der Umsortierung der Kanalliste.
+ *
+ * `parent_id` ist **nicht** auslassbar, anders als in {@link Channel}: dort
+ * heisst ein fehlendes Feld "in keiner Kategorie", hier waere es "keine
+ * Aussage" -- und der Server lehnt den Eintrag ohne das Feld ab. Ein
+ * Eintrag dieser Liste sagt vollstaendig, wo der Kanal danach steht;
+ * `undefined` ist die Form, in der "in keiner Kategorie" herausgeht, und
+ * `JSON.stringify` macht daraus nichts, weshalb {@link Rest.reorderChannels}
+ * es ausdruecklich als `null` schickt.
+ */
+export interface ChannelPosition {
+  id: Snowflake;
+  position: number;
+  parent_id: Snowflake | undefined;
 }
 
 /**
@@ -778,6 +806,43 @@ export class Rest {
       position: 0,
       ...body,
     });
+  }
+
+  /**
+   * Setzt Stelle und Kategorie mehrerer Kanaele in einem Zug.
+   *
+   * Einzeln verschieben waere eine Folge von Zustaenden, in denen zwei
+   * Kanaele dieselbe Stelle beanspruchen -- und wer dazwischen die Liste
+   * laedt, sieht eine Ordnung, die niemand so gemeint hat. Dieselbe Form
+   * wie {@link Rest.reorderRoles} und aus demselben Grund.
+   *
+   * Die Kategorie geht mit: einen Kanal in eine Kategorie zu ziehen ist
+   * dieselbe Handlung wie ihn zu verschieben, und sie aendert die Stellen
+   * seiner neuen Nachbarn mit.
+   *
+   * `parent_id` wird ausgeschrieben auf `null` abgebildet und nicht dem
+   * `JSON.stringify` ueberlassen: das laesst ein `undefined` weg, und ein
+   * fehlendes Feld lehnt der Server ab. Das ist Absicht auf beiden Seiten
+   * -- "fehlt" ist keine Aussage darueber, in welcher Kategorie ein Kanal
+   * steht.
+   *
+   * Zurueck kommt die ganze sichtbare Kanalliste, nicht nur das
+   * Verschobene: der Server hat sie ohnehin gerechnet, und sie
+   * zusammenzusetzen waere eine zweite Ordnung neben seiner.
+   */
+  async reorderChannels(
+    guildId: Snowflake,
+    positionen: readonly ChannelPosition[],
+  ): Promise<Channel[]> {
+    return this.#ruf(
+      "PATCH",
+      `/guilds/${guildId}/channels`,
+      positionen.map((p) => ({
+        id: p.id,
+        position: p.position,
+        parent_id: p.parent_id ?? null,
+      })),
+    );
   }
 
   /**

@@ -11,10 +11,14 @@
 //! beobachtet.
 
 use rookery_chat::store::{
-    BanStore as _, GuildStore as _, InviteStore as _, MemoryBanStore, MemoryGuildStore,
-    MemoryInviteStore, MemoryOverwriteStore, MemoryRoleStore, OverwriteStore as _, RoleStore as _,
+    BanStore as _, ChannelStore as _, GuildStore as _, InviteStore as _, MemoryBanStore,
+    MemoryChannelStore, MemoryGuildStore, MemoryInviteStore, MemoryOverwriteStore, MemoryRoleStore,
+    OverwriteStore as _, RoleStore as _,
 };
-use rookery_chat::{Ban, Guild, Invite, Overwrite, OverwriteKind, Permissions, Role};
+use rookery_chat::{
+    Ban, Channel, ChannelKind, ChannelPosition, Guild, Invite, Overwrite, OverwriteKind,
+    Permissions, Role,
+};
 use rookery_id::{Generator, Snowflake};
 
 fn ids() -> Generator {
@@ -142,6 +146,113 @@ async fn set_positions_setzt_alles_in_einem_zug() {
     // Eine ID, die es nicht gibt, wird uebergangen und reisst den Aufruf
     // nicht mit.
     assert!(store.by_id(gilde_id, fremde).await.unwrap().is_none());
+    store.set_positions(gilde_id, &[]).await.unwrap();
+}
+
+/// Ein Server-Kanal mit allem, was die Liste eines Servers braucht.
+fn kanal(
+    id: Snowflake,
+    guild_id: Snowflake,
+    kind: ChannelKind,
+    name: &str,
+    position: i32,
+) -> Channel {
+    Channel {
+        id,
+        guild_id: Some(guild_id),
+        kind,
+        name: name.to_owned(),
+        topic: String::new(),
+        parent_id: None,
+        position,
+        recipients: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn kanalstellen_setzen_nimmt_die_kategorie_mit() {
+    let g = ids();
+    let gilde_id = g.next_id();
+    let andere = g.next_id();
+    let store = MemoryChannelStore::new();
+
+    let kategorie = kanal(g.next_id(), gilde_id, ChannelKind::Category, "Dach", 0);
+    let a = kanal(g.next_id(), gilde_id, ChannelKind::Text, "a", 1);
+    let b = kanal(g.next_id(), gilde_id, ChannelKind::Text, "b", 2);
+    // Derselbe Name in einem anderen Server, damit die Bedingung auf
+    // `guild_id` etwas zu tun hat.
+    let fremd = kanal(g.next_id(), andere, ChannelKind::Text, "a", 7);
+    for k in [&kategorie, &a, &b, &fremd] {
+        store.insert(k.clone()).await.unwrap();
+    }
+
+    let unbekannt = g.next_id();
+    store
+        .set_positions(
+            gilde_id,
+            &[
+                ChannelPosition {
+                    id: b.id,
+                    position: 1,
+                    parent_id: Some(kategorie.id),
+                },
+                ChannelPosition {
+                    id: a.id,
+                    position: 2,
+                    parent_id: Some(kategorie.id),
+                },
+                // Ein Kanal eines anderen Servers und eine ID, die es nicht
+                // gibt: beide werden uebergangen und reissen den Aufruf
+                // nicht mit. Der Dienst hat vorher geprueft, dass es die
+                // genannten gibt.
+                ChannelPosition {
+                    id: fremd.id,
+                    position: 99,
+                    parent_id: None,
+                },
+                ChannelPosition {
+                    id: unbekannt,
+                    position: 99,
+                    parent_id: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .for_guild(gilde_id)
+            .await
+            .unwrap()
+            .iter()
+            .map(|k| (k.id, k.position, k.parent_id))
+            .collect::<Vec<_>>(),
+        vec![
+            (kategorie.id, 0, None),
+            (b.id, 1, Some(kategorie.id)),
+            (a.id, 2, Some(kategorie.id)),
+        ],
+    );
+    // Der fremde Kanal steht unberuehrt da: eine Kanal-ID aus einem anderen
+    // Server darf dieser Aufruf nicht treffen.
+    assert_eq!(store.by_id(fremd.id).await.unwrap().unwrap().position, 7);
+
+    // Und wieder heraus: `None` heisst „in keiner Kategorie" und wird
+    // geschrieben, nicht uebergangen.
+    store
+        .set_positions(
+            gilde_id,
+            &[ChannelPosition {
+                id: b.id,
+                position: 3,
+                parent_id: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.by_id(b.id).await.unwrap().unwrap().parent_id, None);
+
     store.set_positions(gilde_id, &[]).await.unwrap();
 }
 
